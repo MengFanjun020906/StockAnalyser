@@ -835,6 +835,7 @@ class Config:
     news_no_stock_triage_stock_basic_path: str = ""  # A-share basic CSV; empty uses data/factor_eval_cache/stock_basic_LD.csv
     news_triage_search_sort_enabled: bool = False  # Re-order real-time search news by no_stock triage (order only; no scoring/threshold change)
     news_triage_market_brief_enabled: bool = False  # Inject a display-only market/overseas brief from triaged news into the deep-dive payload
+    stock_news_rank_enabled: bool = False  # Rank stock-anchored realtime news by stock-level importance (order only; no scoring/threshold change)
     news_signal_outcome_settlement_enabled: bool = False  # Allow scheduled/manual news event outcome settlement (data only; never affects selection)
     news_signal_outcome_benchmark: str = "000985.CSI"  # Qualified index code read via index_daily cache
     news_signal_outcome_cost_bps: float = 20.0  # Round-trip cost applied to the stock leg
@@ -1932,6 +1933,10 @@ class Config:
             ),
             news_triage_market_brief_enabled=parse_env_bool(
                 os.getenv('NEWS_TRIAGE_MARKET_BRIEF_ENABLED'),
+                default=False,
+            ),
+            stock_news_rank_enabled=parse_env_bool(
+                os.getenv('STOCK_NEWS_RANK_ENABLED'),
                 default=False,
             ),
             news_signal_outcome_settlement_enabled=parse_env_bool(

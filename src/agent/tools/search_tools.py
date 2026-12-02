@@ -27,6 +27,7 @@ from src.agent.sentiment.news_events import score_news_items
 from src.agent.tools.registry import ToolParameter, ToolDefinition
 from src.data.stock_index_loader import get_index_stock_name
 from src.data.stock_mapping import STOCK_NAME_MAP, is_meaningful_stock_name
+from src.services.news_stock_rank import annotate_and_sort_stock_items
 from src.services.news_triage_input import (
     annotate_and_sort_items,
     build_news_report,
@@ -186,6 +187,19 @@ def _news_triage_sort_enabled() -> bool:
         from src.config import get_config
 
         return bool(getattr(get_config(), "news_triage_search_sort_enabled", False))
+    except Exception:
+        return False
+
+
+def _stock_news_rank_enabled() -> bool:
+    """个股新闻是否按 stock-level 重要度排序（默认关闭）。
+
+    个股锚定 feed 优先走个股线；只影响顺序与附加字段，不改评分/阈值/prompt。
+    """
+    try:
+        from src.config import get_config
+
+        return bool(getattr(get_config(), "stock_news_rank_enabled", False))
     except Exception:
         return False
 
@@ -1500,9 +1514,24 @@ def _handle_search_stock_news(stock_code: str, stock_name: str) -> dict:
 
     verified_items = [_item(result, date_verified=True) for result in verified_results]
     unverified_items = [_item(result, date_verified=False) for result in unverified_results]
+    stock_rank_enabled = _stock_news_rank_enabled()
     sort_enabled = _news_triage_sort_enabled()
-    if sort_enabled:
-        # 分组内排序，保持“已核验 / 待核验”边界不变；0 分沉底，不删除任何条目。
+    if stock_rank_enabled:
+        # 个股锚定 feed 优先走个股线；分组内排序，0 分沉底，不删除任何条目。
+        verified_items = annotate_and_sort_stock_items(
+            verified_items,
+            enabled=True,
+            stock_code=stock_code,
+            stock_name=stock_name,
+        )
+        unverified_items = annotate_and_sort_stock_items(
+            unverified_items,
+            enabled=True,
+            stock_code=stock_code,
+            stock_name=stock_name,
+        )
+    elif sort_enabled:
+        # 市场级 triage 排序保持原有行为。
         verified_items = annotate_and_sort_items(verified_items, enabled=True)
         unverified_items = annotate_and_sort_items(unverified_items, enabled=True)
 
@@ -1520,7 +1549,9 @@ def _handle_search_stock_news(stock_code: str, stock_name: str) -> dict:
         "unverified_results_count": len(unverified_results),
         "results": [*verified_items, *unverified_items],
     }
-    if sort_enabled:
+    if stock_rank_enabled:
+        payload["stock_news_rank_sorted"] = True
+    elif sort_enabled:
         payload["news_triage_sorted"] = True
     return payload
 
@@ -2259,9 +2290,18 @@ def _handle_search_comprehensive_intel(stock_code: str, stock_name: str) -> dict
                 })
 
     sort_enabled = _news_triage_sort_enabled()
+    stock_rank_enabled = _stock_news_rank_enabled()
     if sort_enabled and raw_items:
-        # 排序后再交给 LLM 预处理：LLM 看到的顺序即 triage 顺序，0 分沉底。
+        # 市场级 triage：排序后再交给 LLM 预处理，0 分沉底。
         raw_items = annotate_and_sort_items(raw_items, enabled=True)
+    if stock_rank_enabled and raw_items:
+        # 个股锚定 feed 优先走个股线：最终顺序以 stock_news_rank 为准。
+        raw_items = annotate_and_sort_stock_items(
+            raw_items,
+            enabled=True,
+            stock_code=stock_code,
+            stock_name=stock_name,
+        )
 
     # Lightweight LLM pass → fixed schema; fallback to raw compact list on failure
     intel = _preprocess_intel_with_llm(raw_items, stock_name, timeout_seconds=4.0)
@@ -2307,6 +2347,27 @@ def _handle_search_comprehensive_intel(stock_code: str, stock_name: str) -> dict
         payload["report"] = build_news_report(raw_items)
         payload["news_triage_summary"] = build_triage_summary(raw_items)
         payload["news_triage_sorted"] = True
+    if stock_rank_enabled and raw_items:
+        # 个股线优先：最终顺序以 stock_news_rank.score 为准。
+        rank_by_title = {
+            str(item.get("title") or ""): item.get("stock_news_rank") or {}
+            for item in raw_items
+        }
+
+        def _stock_rank_sort_key(entry: Any) -> tuple:
+            if not isinstance(entry, dict):
+                return (0, 0)
+            rank = rank_by_title.get(str(entry.get("title") or ""), {})
+            return (
+                int(rank.get("score") or 0),
+                len(rank.get("magnitude_flags") or ()),
+            )
+
+        rank_items = intel.get("items") if isinstance(intel, dict) else None
+        if isinstance(rank_items, list):
+            intel = {**intel, "items": sorted(rank_items, key=_stock_rank_sort_key, reverse=True)}
+            payload["intel"] = intel
+        payload["stock_news_rank_sorted"] = True
     return payload
 
 
