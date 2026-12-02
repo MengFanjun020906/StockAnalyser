@@ -28,6 +28,7 @@ from src.agent.pricing.schemas import (
     PriceBarSnapshot,
     PricePlanArtifact,
     PricePlanSnapshot,
+    ScenarioRole,
     TradePlanResult,
 )
 from src.services.signal_lifecycle_service import SignalLifecycleService
@@ -1388,3 +1389,101 @@ def test_plain_context_keeps_risk_profile_separate_from_position_cap() -> None:
 
     assert _risk_profile(context) == "aggressive"
     assert _account_position_cap_pct(context) == Decimal("12.5")
+
+
+def test_merge_fills_model_na_price_rows_with_engine_values() -> None:
+    from src.agent.pricing.schemas import GenerationStatus
+
+    artifact = evaluate_price_plan(_snapshot(), PRICE_PLAN_PARAMS_V1)
+    base = artifact.scenarios[0]
+    primary = base.model_copy(
+        update={
+            "scenario_id": "scenario-primary",
+            "role": ScenarioRole.PRIMARY,
+            "entry_low": Decimal("45.78"),
+            "entry_high": Decimal("46.64"),
+            "entry_reference": Decimal("46.64"),
+            "stop_loss": Decimal("43.93"),
+            "target_1": Decimal("50.70"),
+            "target_2": Decimal("53.09"),
+            "reference_net_rr_1": Decimal("1.39"),
+        }
+    )
+    secondary = base.model_copy(
+        update={
+            "scenario_id": "scenario-secondary",
+            "role": ScenarioRole.SECONDARY,
+            "entry_low": Decimal("44.28"),
+            "entry_high": Decimal("45.04"),
+            "entry_reference": Decimal("45.04"),
+            "stop_loss": Decimal("42.97"),
+            "target_1": Decimal("50.70"),
+            "target_2": Decimal("53.09"),
+            "reference_net_rr_1": Decimal("2.53"),
+        }
+    )
+    artifact = artifact.model_copy(
+        update={
+            "generation_status": GenerationStatus.GENERATED,
+            "scenarios": [primary, secondary],
+        }
+    )
+    content = "\n".join(
+        [
+            "## 三、入场决策表格",
+            "",
+            "| 项目 | 数值 |",
+            "| --- | --- |",
+            "| 理想入场区间 | N/A（由确定性价格引擎生成） |",
+            "| 次优入场区间 | N/A（由确定性价格引擎生成） |",
+            "| 信号有效期 | N/A |",
+            "| 止损位 | N/A |",
+            "| 第一目标位 | N/A |",
+            "| 第二目标位 | N/A |",
+            "| 加仓条件 | 回踩不破关键支撑后放量站上 |",
+        ]
+    )
+    merged = merge_price_plan_into_report(
+        content,
+        TradePlanResult(
+            price_plan=artifact,
+            execution_status="observe_only",
+            reason_codes=[],
+        ),
+    )
+
+    assert "N/A（由确定性价格引擎生成）" not in merged
+    assert "45.78 元 - 46.64 元" in merged
+    assert "44.28 元 - 45.04 元" in merged
+    assert "43.93 元" in merged
+    assert "50.70 元" in merged
+    assert "53.09 元" in merged
+    assert (
+        f"自 {primary.valid_from.isoformat()} 起 "
+        f"{primary.confirmation_valid_trading_days} 个有效交易日"
+    ) in merged
+    # 非价格行的模型文字保持原样
+    assert "回踩不破关键支撑后放量站上" in merged
+
+
+def test_merge_keeps_non_na_price_rows_untouched() -> None:
+    artifact = evaluate_price_plan(_snapshot(), PRICE_PLAN_PARAMS_V1)
+    content = "\n".join(
+        [
+            "| 项目 | 数值 |",
+            "| --- | --- |",
+            "| 理想入场区间 | 等回踩确认后再评估 |",
+        ]
+    )
+    merged = merge_price_plan_into_report(
+        content,
+        TradePlanResult(
+            price_plan=artifact,
+            execution_status="observe_only",
+            reason_codes=[],
+        ),
+    )
+
+    assert "等回踩确认后再评估" in merged
+    assert "N/A" not in merged.split("<!-- deterministic-price-plan:start -->")[0]
+
