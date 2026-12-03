@@ -921,6 +921,17 @@ class StockAnalysisPipeline:
             if result:
                 fill_price_position_if_needed(result, trend_result, realtime_quote)
 
+            # 定时报告也使用数学引擎点位：注入 dashboard.battle_plan，
+            # 避免 main.py --schedule 的 Agent 报告只有 N/A 或模型报价。
+            if result and result.success:
+                self._attach_deterministic_price_plan(
+                    result,
+                    code=code,
+                    query_id=query_id,
+                    agent_result=agent_result,
+                    context=initial_context,
+                )
+
             resolved_stock_name = result.name if result and result.name else stock_name
 
             # 保存新闻情报到数据库（Agent 工具结果仅用于 LLM 上下文，未持久化，Fixes #396）
@@ -1050,6 +1061,136 @@ class StockAnalysisPipeline:
                 result.error_message = "Agent failed to generate a valid decision dashboard" if report_language == "en" else "Agent 未能生成有效的决策仪表盘"
 
         return result
+
+    def _attach_deterministic_price_plan(
+        self,
+        result: AnalysisResult,
+        *,
+        code: str,
+        query_id: Optional[str],
+        agent_result: Any,
+        context: Optional[Dict[str, Any]],
+    ) -> None:
+        """把数学引擎点位注入定时 Agent 报告的 dashboard。
+
+        只写展示字段，不改 action、评分、阈值或否决逻辑；失败时保留原报告。
+        """
+
+        if not getattr(self.config, "agent_deterministic_price_plan_enabled", True):
+            return
+        try:
+            from src.agent.pricing.runtime import (
+                enrich_trade_plan_result,
+                generate_trade_plan,
+            )
+            from src.agent.pricing.schemas import TradePlanResult
+            from src.services.history_loader import get_frozen_target_date
+
+            prebuilt = (context or {}).get("pre_debate_price_plan_result")
+            if isinstance(prebuilt, dict):
+                plan_result = TradePlanResult.model_validate(prebuilt)
+            else:
+                as_of = get_frozen_target_date() or date.today()
+                plan_result = generate_trade_plan(
+                    code,
+                    as_of=as_of,
+                    trace_ref=query_id,
+                    persist=True,
+                )
+
+            status = str(
+                getattr(
+                    plan_result.price_plan.generation_status,
+                    "value",
+                    plan_result.price_plan.generation_status,
+                )
+            )
+            if status == "no_plan":
+                return
+
+            try:
+                plan_result = enrich_trade_plan_result(
+                    plan_result,
+                    agent_result=agent_result,
+                    context=context or {},
+                )
+            except Exception as exc:
+                logger.warning("[%s] 确定性价格计划评审附加失败，保留原始计划: %s", code, exc)
+
+            primary, secondary = self._select_plan_scenarios(plan_result)
+            dashboard = result.dashboard if isinstance(result.dashboard, dict) else None
+            if primary is None or dashboard is None:
+                return
+
+            self._apply_plan_to_dashboard(dashboard, plan_result, primary, secondary)
+            result.dashboard = dashboard
+        except Exception as exc:
+            logger.warning("[%s] 确定性价格计划注入失败: %s", code, exc)
+
+    @staticmethod
+    def _select_plan_scenarios(plan_result: Any) -> Tuple[Any, Any]:
+        scenarios = list(getattr(plan_result.price_plan, "scenarios", []) or [])
+        decision = getattr(plan_result, "account_decision", None)
+        selected_id = getattr(decision, "selected_scenario_id", None)
+
+        def _role(item: Any) -> str:
+            role = getattr(item, "role", "")
+            return str(getattr(role, "value", role))
+
+        primary = next(
+            (item for item in scenarios if getattr(item, "scenario_id", None) == selected_id),
+            None,
+        )
+        if primary is None:
+            primary = next((item for item in scenarios if _role(item) == "primary"), None)
+        if primary is None and scenarios:
+            primary = scenarios[0]
+        secondary = next((item for item in scenarios if _role(item) == "secondary"), None)
+        if secondary is primary:
+            secondary = None
+        return primary, secondary
+
+    @classmethod
+    def _apply_plan_to_dashboard(
+        cls,
+        dashboard: Dict[str, Any],
+        plan_result: Any,
+        primary: Any,
+        secondary: Any,
+    ) -> None:
+        battle = dashboard.get("battle_plan")
+        if not isinstance(battle, dict):
+            battle = {}
+            dashboard["battle_plan"] = battle
+        sniper = battle.get("sniper_points")
+        if not isinstance(sniper, dict):
+            sniper = {}
+            battle["sniper_points"] = sniper
+
+        sniper["ideal_buy"] = cls._format_plan_zone(primary)
+        sniper["secondary_buy"] = cls._format_plan_zone(secondary) if secondary else "N/A"
+        sniper["stop_loss"] = cls._format_plan_price(getattr(primary, "stop_loss", None))
+        sniper["take_profit"] = cls._format_plan_price(getattr(primary, "target_1", None))
+
+        artifact = plan_result.price_plan
+        dashboard["deterministic_price_plan"] = {
+            "source": "deterministic_price_plan",
+            "plan_id": getattr(artifact, "plan_id", ""),
+            "scenario_id": getattr(primary, "scenario_id", ""),
+            "execution_status": getattr(plan_result, "execution_status", ""),
+            "reason_codes": list(getattr(plan_result, "reason_codes", []) or []),
+            "valid_from": primary.valid_from.isoformat(),
+            "valid_until": primary.confirmation_deadline.isoformat(),
+            "target_2": cls._format_plan_price(getattr(primary, "target_2", None)),
+        }
+
+    @staticmethod
+    def _format_plan_zone(scenario: Any) -> str:
+        return f"{scenario.entry_low:.2f} - {scenario.entry_high:.2f}"
+
+    @staticmethod
+    def _format_plan_price(value: Any) -> str:
+        return "N/A" if value is None else f"{value:.2f}"
 
     @staticmethod
     def _resolve_consistent_stock_name(code: str, input_name: str, ai_stock_name: str = "") -> str:

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [改进] 定时 Agent 报告接入确定性价格计划：`main.py --schedule` 的 Agent 结果会把数学引擎主/次场景写入 `dashboard.battle_plan.sniper_points`（理想/次优入场、止损、第一目标），并附加 `deterministic_price_plan` 元数据；只改展示字段，不改 action、评分、阈值或否决逻辑，失败时保留原报告。
+
 - [修复] 单股 Agent 报告合并确定性价格计划时，回填模型表格中的 `N/A（由确定性价格引擎生成）` 价格行：理想/次优入场区间、信号有效期、止损位、第一/第二目标位按引擎主/次场景写入；非 `N/A` 行保持模型原文，未生成正式场景时仍显示 `N/A`，不伪造价格。
 - [修复] 指数基准统一改走 `index_daily` 缓存（默认 `000985.CSI`），修复 `000985` 被当作大庆华科从 `stock_daily` 取数导致的基准失真；新闻结算、paper trading、回测 snapshot、种子池评估、信号评估五处同类路径一并修正。
 - [改进] 新闻事件结算新增 `dataset_version=news_event_outcome.v2`：v1 存量 983 settled / 1,729 unavailable 原值保留，v2 用正确基准重算；唯一索引加入 `dataset_version`。
