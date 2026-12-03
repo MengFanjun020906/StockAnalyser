@@ -3,10 +3,10 @@
 # ===================================
 # 
 # 使用方式:
-#   定时模式: docker-compose -f ./docker/docker-compose.yml up -d
+#   全量模式: docker-compose -f ./docker/docker-compose.yml up -d
 #   FastAPI模式: docker-compose -f ./docker/docker-compose.yml up -d server
-#   同时启动: docker-compose -f ./docker/docker-compose.yml up -d analyzer server
-#   Graphiti/Neo4j: docker-compose -f ./docker/docker-compose.yml --profile graphiti up -d neo4j
+#   同时启动: docker-compose -f ./docker/docker-compose.yml up -d analyzer sentinel server
+#   Graphiti/Neo4j/Ollama: docker-compose -f ./docker/docker-compose.yml --profile graphiti up -d neo4j ollama
 
 name: stockanalyser
 version: '3.8'
@@ -70,16 +70,48 @@ services:
       - neo4j_data:/data
       - neo4j_logs:/logs
 
+  ollama:
+    image: ollama/ollama:latest
+    container_name: stock-graphiti-ollama
+    profiles:
+      - graphiti
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+
   # 定时任务模式
   analyzer:
     <<: *common
     container_name: stock-analyzer
+    environment:
+      - TZ=Asia/Shanghai
+      - WEBUI_HOST=0.0.0.0
+      # 哨兵由独立 sentinel 进程负责，避免重复推送
+      - NEWS_EVENT_SENTINEL_ENABLED=false
+      # Graphiti 容器内地址（需 --profile graphiti 启动 neo4j/ollama）
+      - NEO4J_URI=bolt://neo4j:7687
+      - OLLAMA_API_BASE=http://ollama:11434
+      - GRAPHITI_EMBEDDING_BASE_URL=http://ollama:11434
+
+  # 消息哨兵独立进程
+  sentinel:
+    <<: *common
+    container_name: stock-sentinel
+    command: ["python", "scripts/run_news_event_sentinel.py"]
 
   # FastAPI 模式
   server:
     <<: *common
     container_name: stock-server
     command: ["python", "main.py", "--serve-only", "--host", "0.0.0.0", "--port", "${API_PORT:-8000}"]
+    environment:
+      - TZ=Asia/Shanghai
+      - WEBUI_HOST=0.0.0.0
+      - NEO4J_URI=bolt://neo4j:7687
+      - OLLAMA_API_BASE=http://ollama:11434
+      - GRAPHITI_EMBEDDING_BASE_URL=http://ollama:11434
     # 若使用 network_mode: host，则以下 ports 映射无效，端口由 command 中的 --port 指定
     ports:
       - "${API_PORT:-8000}:${API_PORT:-8000}"
@@ -87,3 +119,4 @@ services:
 volumes:
   neo4j_data:
   neo4j_logs:
+  ollama_data:

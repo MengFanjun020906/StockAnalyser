@@ -45,8 +45,13 @@ vim .env  # 填入真实的 API Key 等配置
 ### 3. 一键启动
 
 ```bash
-# 构建并启动（同时包含定时分析和 Web 界面服务）
+# 构建并启动（定时分析 + 消息哨兵 + Web 界面服务）
 docker-compose -f ./docker/docker-compose.yml up -d
+
+# 如启用 Graphiti，需同时启动 Neo4j 与 Ollama（首次需拉取模型）
+docker-compose -f ./docker/docker-compose.yml --profile graphiti up -d
+docker exec stock-graphiti-ollama ollama pull qwen3:8b
+docker exec stock-graphiti-ollama ollama pull mxbai-embed-large
 
 # 查看日志
 docker-compose -f ./docker/docker-compose.yml logs -f
@@ -54,6 +59,32 @@ docker-compose -f ./docker/docker-compose.yml logs -f
 # 查看运行状态
 docker-compose -f ./docker/docker-compose.yml ps
 ```
+
+`analyzer` 负责每日分析与后台任务；`sentinel` 是独立消息哨兵进程（compose 已给
+analyzer 设置 `NEWS_EVENT_SENTINEL_ENABLED=false`，避免重复推送；哨兵进程本身是否
+运行由 `sentinel` 服务启停控制，不读取该开关）；`server` 只提供 Web/API。需要对公网
+开放时，务必先启用管理员登录并配置反向代理：
+
+```bash
+# .env
+ADMIN_AUTH_ENABLED=true
+CORS_ALLOW_ALL=false
+CORS_ORIGINS=https://你的域名
+# 服务器上推荐关闭“启动即分析”，避免重启触发全量任务
+SCHEDULE_RUN_IMMEDIATELY=false
+# 定时任务也走 Agent 链路（含确定性价格计划）
+AGENT_MODE=true
+```
+
+全市场日线、复权因子、财务快照和新闻维护不在 `--schedule` 内，建议宿主机 cron
+在每个交易日收盘后执行（需早于 18:00 的每日分析）：
+
+```bash
+# crontab -e
+30 16 * * 1-5 cd /opt/stock-analyzer && docker exec stock-analyzer bash /app/scripts/daily_run.sh >> logs/daily_run.log 2>&1
+```
+
+`daily_run.sh` 幂等且支持断点续跑；上游尚未发布当日数据时会告警并在下次运行自动补齐。
 
 启动成功后，在浏览器输入 `http://服务器公网IP:8000` 即可打开 Web 管理界面。如果打不开，记得先在云服务器控制台的「安全组」里放行 8000 端口。
 
@@ -94,9 +125,9 @@ docker-compose -f ./docker/docker-compose.yml exec stock-analyzer python main.py
 ### 1. 安装 Python 环境
 
 ```bash
-# 安装 Python 3.10+
+# 安装 Python 3.11+（代码依赖 enum.StrEnum）
 sudo apt update
-sudo apt install -y python3.10 python3.10-venv python3-pip
+sudo apt install -y python3.11 python3.11-venv python3-pip
 
 # 创建虚拟环境
 python3.10 -m venv /opt/stock-analyzer/venv

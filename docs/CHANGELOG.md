@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [新功能] 新增独立消息哨兵进程 `scripts/run_news_event_sentinel.py`：按配置间隔循环调用 `NewsEventSentinel.run_once()`，支持 `--once` 与 SIGTERM 优雅退出；Docker Compose 新增 `sentinel` 服务并给 `analyzer` 设置 `NEWS_EVENT_SENTINEL_ENABLED=false`，避免同一份 `.env` 下重复推送。
+- [改进] 定时 Agent 报告接入确定性价格计划：`main.py --schedule` 的 Agent 结果会把数学引擎主/次场景写入 `dashboard.battle_plan.sniper_points`（理想/次优入场、止损、第一目标），并附加 `deterministic_price_plan` 元数据；只改展示字段，不改 action、评分、阈值或否决逻辑，失败时保留原报告。
+- [改进] Docker 镜像补齐 `scripts/` 目录，容器内可执行 `daily_run.sh`、回填/结算脚本与独立哨兵；compose 增加 `ollama` 服务、`ollama_data` 卷，并为 analyzer/server 注入容器内 `NEO4J_URI`、`OLLAMA_API_BASE`、`GRAPHITI_EMBEDDING_BASE_URL`。
+- [测试] 新增 `tests/test_news_event_sentinel_runner.py` 与 `tests/test_agent_pipeline.py` 中的价格计划注入用例，覆盖单轮/循环次数、间隔钳制、LLM 报价覆盖与场景选择。
+- [文档] `docs/deployment/DEPLOY.md` 更新服务器拓扑、Graphiti/Ollama 启动与模型拉取、每日维护 cron、管理员鉴权；裸机 Python 版本修正为 3.11+；`.env.example` 补充独立哨兵与 Docker 内 Neo4j 地址说明。
+
+- [修复] 单股 Agent 报告合并确定性价格计划时，回填模型表格中的 `N/A（由确定性价格引擎生成）` 价格行：理想/次优入场区间、信号有效期、止损位、第一/第二目标位按引擎主/次场景写入；非 `N/A` 行保持模型原文，未生成正式场景时仍显示 `N/A`，不伪造价格。
 - [修复] 指数基准统一改走 `index_daily` 缓存（默认 `000985.CSI`），修复 `000985` 被当作大庆华科从 `stock_daily` 取数导致的基准失真；新闻结算、paper trading、回测 snapshot、种子池评估、信号评估五处同类路径一并修正。
 - [改进] 新闻事件结算新增 `dataset_version=news_event_outcome.v2`：v1 存量 983 settled / 1,729 unavailable 原值保留，v2 用正确基准重算；唯一索引加入 `dataset_version`。
 - [改进] 新增 `INDEX_BENCHMARK_TS_CODE` / `INDEX_BENCHMARK_CACHE_DIR` / `INDEX_BENCHMARK_ALLOW_FETCH` 配置；`NEWS_SIGNAL_OUTCOME_BENCHMARK`、`AGENT_PAPER_TRADING_BENCHMARK` 默认值改为 `000985.CSI`。
@@ -21,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [新功能] 新增 `src/services/news_triage_input.py`：复用 `news_no_stock_triage.triage_news_item` 对实时搜索结果（`search_stock_news` / `search_comprehensive_intel`）现算分类与分数，按 `priority`/`score` 稳定降序、0 分沉底且不删除任何条目；`search_comprehensive_intel` 开启时填充既有 `report`/`summary` 输入槽位，使 `news_event` 维度不再永久 `missing_fields=["report"]`。
 - [新功能] 新增“当日外盘/宏观环境”摘要：读取 `raw_news_episodes.no_stock_triage_json` 中 `priority>0` 的新闻，按 `signal_date` 与通道聚合后注入深挖 payload 的 `market_env_brief`；只作背景输入，不参与评分、阈值、规则 8 或点位。
 - [改进] 新增开关 `NEWS_TRIAGE_SEARCH_SORT_ENABLED` 与 `NEWS_TRIAGE_MARKET_BRIEF_ENABLED`（均默认 `false`）；关闭时工具输出与深挖 payload 与既有完全一致。
+- [新功能] 新增个股新闻重要度排序 `src/services/news_stock_rank.py`：个股锚定 feed 按 11 类事件基础分 + 来源可信度（公告/权威媒体/门户/研报/传闻）+ 金额比例与重大定性词信号打分，`score = clamp(base + source_adjustment + magnitude_adjustment, 0, 100)`；复用 `news_event_foundation.classify_event_category` 与 `news_events.classify_news_item`，不新增关键词规则，只影响 `search_stock_news` / `search_comprehensive_intel` 的条目顺序与 `stock_news_rank` 展示字段，不参与评分、阈值、规则 8、点位与 prompt 判定。
+- [改进] 新增开关 `STOCK_NEWS_RANK_ENABLED`（默认 `false`）；个股线优先于市场 triage，两者同时开启时个股锚定 feed 以 `stock_news_rank.score` 排序；关闭时工具输出与既有完全一致。
+- [测试] 新增 `tests/test_news_stock_rank.py`：事件分类取最高基础分、来源分层与金额/定性词调整、未知来源零调整、稳定排序与关闭原样返回、两个搜索工具开关优先级，共 7 例。
+- [文档] `.env.example` 补充 `STOCK_NEWS_RANK_ENABLED` 说明；权重口径与局限见 `.trae/documents/stock-news-rank-design.md`（经验规则、未经收益验证）。
 - [测试] 新增 `tests/test_news_triage_input.py` 与 `scripts/compare_news_triage_ab.py`：覆盖关闭原样返回、稳定排序与 0 分沉底、report/summary、当日摘要聚合，并提供开/关顺序对照与历史候选回放（≥2 维缺失 → 放行数量）。
 - [文档] `.env.example` 与 `docs/research/no-stock-news-triage.md` 补充实时搜索接入、`report` 字段桥接与回放口径说明。
 - [新功能] 新增无个股新闻分类与排序模块 `src/services/news_no_stock_triage.py`：按 `docs/research/no-stock-news-triage.md` §6 的关键词与地区规则，把 `stock_scope=no_stock` 新闻归到 `us_index` / `us_chain` / `jpkr_chain` / `commodity` / `industrial_policy` / `major_macro` 等通道；分数唯一来源为报告 §4 前瞻性实测效应量，公式 `score=round(100*min(1,|t|/6.8))`（标尺取纳指→电子 t=6.8），`|t|<2.0` 记 0；每条结果携带 `evidence`（β/t/R²/样本量/出处），无实测或无次日预测力的类别（欧洲、商品含同期 β、商品滞后一日、LPR/PMI/CPI、产业政策、重大宏观、复盘等）权重 0、仅保留展示，商品同期 β/t/R² 仅作参考不计分。

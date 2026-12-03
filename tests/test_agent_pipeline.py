@@ -15,6 +15,8 @@ import types
 import unittest
 import sys
 import os
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch, PropertyMock
@@ -1680,6 +1682,164 @@ class TestSkillActivation(unittest.TestCase):
                 agent_result, "600519", "TestCo", ReportType.SIMPLE, "q1"
             )
             self.assertEqual(result.sentiment_score, 80)
+
+
+class TestDeterministicPlanInjection(unittest.TestCase):
+    """数学引擎点位写入 dashboard.battle_plan，覆盖模型报价。"""
+
+    @staticmethod
+    def _scenario(**overrides):
+        values = {
+            "scenario_id": "s-primary",
+            "role": "primary",
+            "entry_low": Decimal("45.78"),
+            "entry_high": Decimal("46.64"),
+            "stop_loss": Decimal("43.93"),
+            "target_1": Decimal("50.70"),
+            "target_2": Decimal("53.09"),
+            "valid_from": date(2026, 12, 2),
+            "confirmation_deadline": date(2026, 12, 8),
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def test_apply_plan_overwrites_llm_prices(self):
+        from src.core.pipeline import StockAnalysisPipeline
+
+        primary = self._scenario()
+        secondary = self._scenario(
+            scenario_id="s-secondary",
+            role="secondary",
+            entry_low=Decimal("44.28"),
+            entry_high=Decimal("45.04"),
+        )
+        plan_result = SimpleNamespace(
+            price_plan=SimpleNamespace(
+                plan_id="plan-1",
+                generation_status="generated",
+                scenarios=[primary, secondary],
+            ),
+            account_decision=None,
+            execution_status="observe_only",
+            reason_codes=["RISK_REWARD_BELOW_MINIMUM"],
+        )
+        dashboard = {
+            "battle_plan": {
+                "sniper_points": {
+                    "ideal_buy": "999.99",
+                    "secondary_buy": "888.88",
+                    "stop_loss": "777.77",
+                    "take_profit": "666.66",
+                }
+            }
+        }
+
+        StockAnalysisPipeline._apply_plan_to_dashboard(
+            dashboard, plan_result, primary, secondary
+        )
+
+        sniper = dashboard["battle_plan"]["sniper_points"]
+        self.assertEqual(sniper["ideal_buy"], "45.78 - 46.64")
+        self.assertEqual(sniper["secondary_buy"], "44.28 - 45.04")
+        self.assertEqual(sniper["stop_loss"], "43.93")
+        self.assertEqual(sniper["take_profit"], "50.70")
+        meta = dashboard["deterministic_price_plan"]
+        self.assertEqual(meta["source"], "deterministic_price_plan")
+        self.assertEqual(meta["plan_id"], "plan-1")
+        self.assertEqual(meta["scenario_id"], "s-primary")
+        self.assertEqual(meta["target_2"], "53.09")
+        self.assertEqual(meta["execution_status"], "observe_only")
+
+    def test_select_plan_prefers_account_selected_scenario(self):
+        from src.core.pipeline import StockAnalysisPipeline
+
+        primary = self._scenario()
+        secondary = self._scenario(scenario_id="s-secondary", role="secondary")
+        plan_result = SimpleNamespace(
+            price_plan=SimpleNamespace(scenarios=[primary, secondary]),
+            account_decision=SimpleNamespace(selected_scenario_id="s-secondary"),
+        )
+
+        chosen, fallback = StockAnalysisPipeline._select_plan_scenarios(plan_result)
+
+        self.assertIs(chosen, secondary)
+        self.assertIsNone(fallback)
+
+    def test_attach_plan_skips_no_plan(self):
+        from src.agent.pricing.schemas import GenerationStatus
+        from src.core.pipeline import StockAnalysisPipeline
+
+        pipeline = TestAgentResultConversion()._make_pipeline()
+        result = SimpleNamespace(dashboard={"battle_plan": {"sniper_points": {}}})
+        plan_result = SimpleNamespace(
+            price_plan=SimpleNamespace(
+                generation_status=GenerationStatus.NO_PLAN,
+                scenarios=[],
+            ),
+            account_decision=None,
+            execution_status="no_plan",
+            reason_codes=["NO_ELIGIBLE_ANCHORS"],
+        )
+
+        with patch(
+            "src.agent.pricing.runtime.generate_trade_plan",
+            return_value=plan_result,
+        ):
+            pipeline._attach_deterministic_price_plan(
+                result,
+                code="600519",
+                query_id="q1",
+                agent_result=SimpleNamespace(),
+                context={},
+            )
+
+        self.assertEqual(result.dashboard["battle_plan"]["sniper_points"], {})
+
+    def test_attach_plan_injects_engine_prices(self):
+        from src.core.pipeline import StockAnalysisPipeline
+
+        pipeline = TestAgentResultConversion()._make_pipeline()
+        primary = self._scenario()
+        secondary = self._scenario(
+            scenario_id="s-secondary",
+            role="secondary",
+            entry_low=Decimal("44.28"),
+            entry_high=Decimal("45.04"),
+        )
+        plan_result = SimpleNamespace(
+            price_plan=SimpleNamespace(
+                plan_id="plan-1",
+                generation_status="generated",
+                scenarios=[primary, secondary],
+            ),
+            account_decision=None,
+            execution_status="observe_only",
+            reason_codes=["RISK_REWARD_BELOW_MINIMUM"],
+        )
+        result = SimpleNamespace(dashboard={"battle_plan": {"sniper_points": {}}})
+
+        with patch(
+            "src.agent.pricing.runtime.generate_trade_plan",
+            return_value=plan_result,
+        ), patch(
+            "src.agent.pricing.runtime.enrich_trade_plan_result",
+            side_effect=lambda value, **kwargs: value,
+        ):
+            pipeline._attach_deterministic_price_plan(
+                result,
+                code="600519",
+                query_id="q1",
+                agent_result=SimpleNamespace(),
+                context={},
+            )
+
+        sniper = result.dashboard["battle_plan"]["sniper_points"]
+        self.assertEqual(sniper["ideal_buy"], "45.78 - 46.64")
+        self.assertEqual(sniper["stop_loss"], "43.93")
+        self.assertEqual(sniper["take_profit"], "50.70")
+        self.assertEqual(
+            result.dashboard["deterministic_price_plan"]["plan_id"], "plan-1"
+        )
 
 
 if __name__ == '__main__':

@@ -33,6 +33,17 @@ _NARRATIVE_PRICE_LINE_PATTERN = re.compile(
     flags=re.IGNORECASE,
 )
 
+# 模型被要求把价格写成 N/A；引擎生成后只回填这些固定表格行，避免报告自相矛盾。
+_ENTRY_TABLE_PRICE_LABELS = (
+    "理想入场区间",
+    "次优入场区间",
+    "首仓比例",
+    "信号有效期",
+    "止损位",
+    "第一目标位",
+    "第二目标位",
+)
+
 _ROLE_LABELS = {
     ScenarioRole.PRIMARY: "主场景",
     ScenarioRole.SECONDARY: "次场景",
@@ -284,8 +295,88 @@ def merge_price_plan_into_report(content: str, result: TradePlanResult) -> str:
     """Replace the previous authoritative block and append the current one."""
     narrative = _BLOCK_PATTERN.sub("\n", content or "").strip()
     narrative = _strip_unauthorized_price_content(narrative)
+    narrative = _fill_entry_table_from_plan(narrative, result)
     rendered = render_price_plan_markdown(result)
     return f"{narrative}\n\n{rendered}".strip() if narrative else rendered
+
+
+def _fill_entry_table_from_plan(content: str, result: TradePlanResult) -> str:
+    """用引擎计划回填模型表格中的固定价格行；非 N/A 内容不覆盖。"""
+
+    primary, secondary = _report_scenarios(result)
+    values: dict[str, str] = {}
+    if primary is not None:
+        values["理想入场区间"] = _zone_label(primary)
+        values["信号有效期"] = (
+            f"自 {primary.valid_from.isoformat()} 起 "
+            f"{primary.confirmation_valid_trading_days} 个有效交易日"
+            f"（预计至 {primary.confirmation_deadline.isoformat()}）"
+        )
+        if primary.stop_loss is not None:
+            values["止损位"] = _price(primary.stop_loss)
+        if primary.target_1 is not None:
+            values["第一目标位"] = _price(primary.target_1)
+        if primary.target_2 is not None:
+            values["第二目标位"] = _price(primary.target_2)
+    if secondary is not None:
+        values["次优入场区间"] = _zone_label(secondary)
+
+    decision = result.account_decision
+    if decision is not None and decision.target_position_pct is not None:
+        values["首仓比例"] = f"{decision.target_position_pct.quantize(Decimal('0.01'))}%"
+
+    for label in _ENTRY_TABLE_PRICE_LABELS:
+        value = values.get(label)
+        if value:
+            content = _replace_na_table_cell(content, label, value)
+    return content
+
+
+def _report_scenarios(
+    result: TradePlanResult,
+) -> tuple[ZoneScenario | None, ZoneScenario | None]:
+    """选出报告主/次场景：优先账户决策选中的场景，其次按角色。"""
+
+    scenarios = list(result.price_plan.scenarios)
+    selected_id = (
+        result.account_decision.selected_scenario_id
+        if result.account_decision is not None
+        else None
+    )
+    primary = next((item for item in scenarios if item.scenario_id == selected_id), None)
+    if primary is None:
+        primary = next(
+            (item for item in scenarios if item.role is ScenarioRole.PRIMARY),
+            None,
+        )
+    if primary is None and scenarios:
+        primary = scenarios[0]
+    secondary = next(
+        (item for item in scenarios if item.role is ScenarioRole.SECONDARY),
+        None,
+    )
+    if secondary is primary:
+        secondary = None
+    return primary, secondary
+
+
+def _zone_label(scenario: ZoneScenario) -> str:
+    return f"{_price(scenario.entry_low)} - {_price(scenario.entry_high)}"
+
+
+def _replace_na_table_cell(content: str, label: str, value: str) -> str:
+    """只替换 ``| 标签 | N/A... |`` 单元格，保留模型的其它文字。"""
+
+    pattern = re.compile(rf"(?m)^(\|\s*{re.escape(label)}\s*\|\s*)([^|\n]*?)(\s*\|)")
+
+    def replacement(match: re.Match[str]) -> str:
+        cell = match.group(2)
+        if "N/A" not in cell.upper():
+            return match.group(0)
+        return f"{match.group(1)}{value}{match.group(3)}"
+
+    return pattern.sub(replacement, content)
+
 
 
 def _strip_unauthorized_price_content(content: str) -> str:
