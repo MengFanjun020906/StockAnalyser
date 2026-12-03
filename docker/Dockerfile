@@ -49,6 +49,7 @@ COPY bot/ ./bot/
 COPY patch/ ./patch/
 COPY src/ ./src/
 COPY strategies/ ./strategies/
+COPY scripts/ ./scripts/
 COPY --from=web-builder /app/static ./static/
 
 # 创建数据目录

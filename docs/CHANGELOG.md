@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [新功能] 新增独立消息哨兵进程 `scripts/run_news_event_sentinel.py`：按配置间隔循环调用 `NewsEventSentinel.run_once()`，支持 `--once` 与 SIGTERM 优雅退出；Docker Compose 新增 `sentinel` 服务并给 `analyzer` 设置 `NEWS_EVENT_SENTINEL_ENABLED=false`，避免同一份 `.env` 下重复推送。
 - [改进] 定时 Agent 报告接入确定性价格计划：`main.py --schedule` 的 Agent 结果会把数学引擎主/次场景写入 `dashboard.battle_plan.sniper_points`（理想/次优入场、止损、第一目标），并附加 `deterministic_price_plan` 元数据；只改展示字段，不改 action、评分、阈值或否决逻辑，失败时保留原报告。
+- [改进] Docker 镜像补齐 `scripts/` 目录，容器内可执行 `daily_run.sh`、回填/结算脚本与独立哨兵；compose 增加 `ollama` 服务、`ollama_data` 卷，并为 analyzer/server 注入容器内 `NEO4J_URI`、`OLLAMA_API_BASE`、`GRAPHITI_EMBEDDING_BASE_URL`。
+- [测试] 新增 `tests/test_news_event_sentinel_runner.py` 与 `tests/test_agent_pipeline.py` 中的价格计划注入用例，覆盖单轮/循环次数、间隔钳制、LLM 报价覆盖与场景选择。
+- [文档] `docs/deployment/DEPLOY.md` 更新服务器拓扑、Graphiti/Ollama 启动与模型拉取、每日维护 cron、管理员鉴权；裸机 Python 版本修正为 3.11+；`.env.example` 补充独立哨兵与 Docker 内 Neo4j 地址说明。
 
 - [修复] 单股 Agent 报告合并确定性价格计划时，回填模型表格中的 `N/A（由确定性价格引擎生成）` 价格行：理想/次优入场区间、信号有效期、止损位、第一/第二目标位按引擎主/次场景写入；非 `N/A` 行保持模型原文，未生成正式场景时仍显示 `N/A`，不伪造价格。
 - [修复] 指数基准统一改走 `index_daily` 缓存（默认 `000985.CSI`），修复 `000985` 被当作大庆华科从 `stock_daily` 取数导致的基准失真；新闻结算、paper trading、回测 snapshot、种子池评估、信号评估五处同类路径一并修正。
