@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [修复] 后端返回 SPA 入口 `index.html` 时补充 `Cache-Control: no-cache, no-store, must-revalidate`、`Pragma: no-cache` 和 `Expires: 0`，避免前端重新构建后浏览器仍加载旧入口；`/assets/` 下带 hash 的静态资源保持原有校验与缓存策略。
+- [新功能] Agent Trace 支持会话复用：同一 session 内可连续追问、切换查看历史轮次，并新增「新建会话」按钮；每轮按规则抽取上一轮问题、关键事实卡片、结论与风险门写入 `session_memory.json`，下一轮自动注入上下文但要求重新取证，不直接照搬旧结论。新增 `GET /api/v1/agent/trace/threads` 与 `GET /api/v1/agent/trace/runs/{run_id}`。
+- [改进] Graphiti outbox 队列改为优先处理最新新闻卡片，避免历史积压阻塞当日消息入图；删除与边投影任务仍保持最高优先级。
+- [修复] Graphiti 入库不再把最近 10 条 episode 作为上下文（`previous_episode_uuids=[]`），并对 analysis/trace episode 正文和搜索结果中的 episode 内容做长度上限，避免历史超大 trace 撑爆 LLM 上下文导致新闻卡片长期入图失败。
+- [新功能] 新增每日自动选股调度：开启 `AGENT_DAILY_SELECTION_ENABLED` 后，`main.py --schedule` 改为运行 Agent 选股流水线并把最终报告推送飞书；关闭时保持原有 `STOCK_LIST` 固定自选股分析。新增 `AGENT_DAILY_SELECTION_TASK` / `AGENT_DAILY_SELECTION_NOTIFY` 配置与 `src/services/daily_selection_service.py`。
+- [改进] 单股 Agent 与问答提示词在情报阶段增加 `search_knowledge_graph`：需要历史分析结论或关联事件时可检索 Graphiti，图谱为空或 degraded 时记录缺失，不阻断主流程。
+- [文档] `.env.example` 与 `docs/deployment/DEPLOY.md` 补充每日自动选股、影子账本开关及与 `STOCK_LIST` 的互斥关系。
 - [新功能] 新增独立消息哨兵进程 `scripts/run_news_event_sentinel.py`：按配置间隔循环调用 `NewsEventSentinel.run_once()`，支持 `--once` 与 SIGTERM 优雅退出；Docker Compose 新增 `sentinel` 服务并给 `analyzer` 设置 `NEWS_EVENT_SENTINEL_ENABLED=false`，避免同一份 `.env` 下重复推送。
 - [改进] 定时 Agent 报告接入确定性价格计划：`main.py --schedule` 的 Agent 结果会把数学引擎主/次场景写入 `dashboard.battle_plan.sniper_points`（理想/次优入场、止损、第一目标），并附加 `deterministic_price_plan` 元数据；只改展示字段，不改 action、评分、阈值或否决逻辑，失败时保留原报告。
 - [改进] Docker 镜像补齐 `scripts/` 目录，容器内可执行 `daily_run.sh`、回填/结算脚本与独立哨兵；compose 增加 `ollama` 服务、`ollama_data` 卷，并为 analyzer/server 注入容器内 `NEO4J_URI`、`OLLAMA_API_BASE`、`GRAPHITI_EMBEDDING_BASE_URL`。

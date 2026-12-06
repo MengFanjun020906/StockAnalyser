@@ -150,6 +150,7 @@ class GraphitiServiceTestCase(unittest.TestCase):
         self.assertEqual(kwargs["group_id"], "StockAnalyser")
         self.assertIsInstance(kwargs["episode_body"], str)
         self.assertIn("600519", kwargs["episode_body"])
+        self.assertEqual(kwargs["previous_episode_uuids"], [])
 
     def test_market_group_id_uses_graphiti_safe_characters(self):
         with patch("src.services.graphiti.graph_service.get_config") as mock_get_config:
@@ -185,6 +186,7 @@ class GraphitiServiceTestCase(unittest.TestCase):
         self.assertEqual(kwargs["group_id"], "market_cn")
         self.assertEqual(kwargs["source_description"], "agent_trace")
         self.assertIn("trace-123", kwargs["episode_body"])
+        self.assertEqual(kwargs["previous_episode_uuids"], [])
 
     def test_ingest_news_signal_card_serializes_event_episode(self):
         with patch("src.services.graphiti.graph_service.get_config") as mock_get_config:
@@ -241,6 +243,58 @@ class GraphitiServiceTestCase(unittest.TestCase):
         self.assertIn("原始消息: raw:macro:1", body)
         self.assertNotIn('"schema_version"', body)
         self.assertNotIn('{"card"', body)
+        self.assertEqual(kwargs["previous_episode_uuids"], [])
+
+    def test_ingest_trace_caps_oversized_episode_body(self):
+        with patch("src.services.graphiti.graph_service.get_config") as mock_get_config:
+            cfg = mock_get_config.return_value
+            cfg.graphiti_enabled = False
+            cfg.graphiti_group_strategy = "market"
+            service = GraphitiService()
+
+        service.enabled = True
+        service._client = AsyncMock()
+
+        asyncio.run(service.ingest_trace(
+            session_id="trace-huge",
+            trace_type="single_stock_analysis",
+            title="芯联集成",
+            result={"raw": "x" * 50000},
+            context={"stock_code": "688469"},
+            market="cn",
+        ))
+
+        body = service._client.add_episode.await_args.kwargs["episode_body"]
+        self.assertLessEqual(len(body), 20000)
+        self.assertTrue(body.endswith("... [episode truncated]"))
+
+    def test_search_truncates_oversized_episode_content(self):
+        with patch("src.services.graphiti.graph_service.get_config") as mock_get_config:
+            cfg = mock_get_config.return_value
+            cfg.graphiti_enabled = False
+            cfg.graphiti_group_strategy = "market"
+            service = GraphitiService()
+
+        huge_episode = {
+            "uuid": "episode-1",
+            "name": "trace:huge",
+            "group_id": "market_cn",
+            "content": "y" * 10000,
+        }
+        search_result = type(
+            "SearchResult",
+            (),
+            {"edges": [], "nodes": [], "episodes": [huge_episode]},
+        )()
+        service.enabled = True
+        service._client = AsyncMock()
+        service._client.search_.return_value = search_result
+
+        result = asyncio.run(service.search("芯联集成"))
+
+        content = result["episodes"][0]["content"]
+        self.assertLessEqual(len(content), 2000)
+        self.assertTrue(content.endswith("..."))
 
     def test_ingest_trace_initializes_indices_before_episode_write(self):
         with patch("src.services.graphiti.graph_service.get_config") as mock_get_config:

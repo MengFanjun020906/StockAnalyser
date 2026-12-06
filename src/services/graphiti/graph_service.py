@@ -85,11 +85,43 @@ def _parse_reference_time(value: Any) -> datetime:
     return datetime.now(timezone.utc)
 
 
+_EPISODE_MAX_CHARS = 20_000
+_SEARCH_EPISODE_CONTENT_LIMIT = 2_000
+
+
 def _trim_text(value: Any, limit: int = 1200) -> str:
     text = str(value or "").strip()
     if len(text) <= limit:
         return text
     return text[: max(0, limit - 3)].rstrip() + "..."
+
+
+def _serialize_episode_body(payload: Any, *, max_chars: int = _EPISODE_MAX_CHARS) -> str:
+    """Serialize an episode and cap its size.
+
+    Oversized analysis traces previously produced multi-megabyte episodes that
+    Graphiti then fed back as ``previous_episodes`` context, blowing the LLM
+    context window for every later write in the same group.
+    """
+    return _cap_episode_text(
+        json.dumps(_safe_jsonable(payload), ensure_ascii=False, default=str),
+        max_chars=max_chars,
+    )
+
+
+def _cap_episode_text(text: str, *, max_chars: int = _EPISODE_MAX_CHARS) -> str:
+    if len(text) <= max_chars:
+        return text
+    suffix = "... [episode truncated]"
+    return text[: max(0, max_chars - len(suffix))].rstrip() + suffix
+
+
+def _search_episode_payload(value: Any) -> Any:
+    """Trim episode content so search results cannot overflow the agent context."""
+    payload = _safe_jsonable(value)
+    if isinstance(payload, dict) and isinstance(payload.get("content"), str):
+        payload["content"] = _trim_text(payload["content"], _SEARCH_EPISODE_CONTENT_LIMIT)
+    return payload
 
 
 def _join_values(values: Any, *, limit: int = 12) -> str:
@@ -444,11 +476,12 @@ class GraphitiService:
 
             await self._client.add_episode(
                 name=episode_name,
-                episode_body=json.dumps(_safe_jsonable(episode_body), ensure_ascii=False, default=str),
+                episode_body=_serialize_episode_body(episode_body),
                 source_description="stock_analysis_pipeline",
                 reference_time=datetime.now(timezone.utc),
                 group_id=group_id,
                 entity_types=DEFAULT_ENTITY_TYPES,
+                previous_episode_uuids=[],
             )
             logger.info("Graphiti ingested analysis episode for %s (group_id=%s)", code, group_id)
         except Exception as exc:
@@ -487,11 +520,12 @@ class GraphitiService:
 
             await self._client.add_episode(
                 name=episode_name,
-                episode_body=json.dumps(_safe_jsonable(episode_body), ensure_ascii=False, default=str),
+                episode_body=_serialize_episode_body(episode_body),
                 source_description="agent_trace",
                 reference_time=datetime.now(timezone.utc),
                 group_id=group_id,
                 entity_types=DEFAULT_ENTITY_TYPES,
+                previous_episode_uuids=[],
             )
             logger.info("Graphiti ingested trace episode for %s (group_id=%s)", session_id, group_id)
         except Exception as exc:
@@ -526,11 +560,12 @@ class GraphitiService:
 
             await self._client.add_episode(
                 name=episode_name,
-                episode_body=json.dumps(_safe_jsonable(episode_body), ensure_ascii=False, default=str),
+                episode_body=_serialize_episode_body(episode_body),
                 source_description="event_impact_candidate_discovery",
                 reference_time=datetime.now(timezone.utc),
                 group_id=group_id,
                 entity_types=DEFAULT_ENTITY_TYPES,
+                previous_episode_uuids=[],
             )
             logger.info("Graphiti ingested market event %s (group_id=%s)", event_id, group_id)
         except Exception as exc:
@@ -581,11 +616,12 @@ class GraphitiService:
 
             await self._client.add_episode(
                 name=episode_name,
-                episode_body=episode_body,
+                episode_body=_cap_episode_text(episode_body),
                 source_description="news_signal_card",
                 reference_time=reference_time,
                 group_id=group_id,
                 entity_types=DEFAULT_ENTITY_TYPES,
+                previous_episode_uuids=[],
             )
             logger.info("Graphiti ingested news signal card %s (group_id=%s)", card_id, group_id)
             return {"status": "synced", "group_id": group_id, "episode_name": episode_name}
@@ -880,7 +916,7 @@ class GraphitiService:
                 "query": query,
                 "edges": [_safe_jsonable(edge) for edge in edges[:limit]],
                 "nodes": [_safe_jsonable(node) for node in nodes[:limit]],
-                "episodes": [_safe_jsonable(item) for item in episodes[:limit]],
+                "episodes": [_search_episode_payload(item) for item in episodes[:limit]],
             }
         except Exception as exc:
             logger.warning("Graphiti search failed for query=%r: %s", query, exc, exc_info=True)

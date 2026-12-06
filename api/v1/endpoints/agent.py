@@ -266,6 +266,11 @@ def _build_trace_context(
             resume_artifact_dir,
             source_trace_id=resume_session_id,
         )
+    memory_session_id = resume_session_id or _normalize_trace_session_id(request.session_id)
+    if memory_session_id:
+        session_memory = _load_trace_session_memory(memory_session_id)
+        if session_memory:
+            context["trace_session_memory"] = session_memory
     explicit_stock_code = (
         request.stock_code
         or context.get("stock_code")
@@ -956,6 +961,59 @@ def _find_trace_artifact_dir(session_id: str) -> Optional[Path]:
     return max(matches, key=lambda path: path.stat().st_mtime)
 
 
+def _trace_artifact_dirs() -> List[Path]:
+    """Return trace artifact directories sorted newest-first by directory name."""
+    root = _trace_artifact_root()
+    if not root.exists():
+        return []
+    directories = [
+        path
+        for path in root.iterdir()
+        if path.is_dir() and _trace_session_id_from_artifact_dir(path) is not None
+    ]
+    directories.sort(key=lambda path: path.name, reverse=True)
+    return directories
+
+
+def _trace_session_round_index(session_id: str, artifact_dir: Path) -> int:
+    """Return the 1-based round index of one artifact within its session."""
+    safe_session = _safe_trace_session_suffix(session_id)
+    if not safe_session:
+        return 1
+    root = _trace_artifact_root()
+    if not root.exists():
+        return 1
+    matches = sorted(
+        [path for path in root.glob(f"*-{safe_session}") if path.is_dir()],
+        key=lambda path: path.name,
+    )
+    for index, path in enumerate(matches, start=1):
+        if path == artifact_dir:
+            return index
+    return len(matches) or 1
+
+
+def _load_trace_session_memory(session_id: str) -> Optional[Dict[str, Any]]:
+    """Load the most recent rule-extracted memory for a trace session."""
+    normalized = _normalize_trace_session_id(session_id)
+    safe_session = _safe_trace_session_suffix(normalized)
+    if not safe_session:
+        return None
+    root = _trace_artifact_root()
+    if not root.exists():
+        return None
+    matches = sorted(
+        [path for path in root.glob(f"*-{safe_session}") if path.is_dir()],
+        key=lambda path: path.name,
+        reverse=True,
+    )
+    for path in matches:
+        payload = _read_trace_json_file(path / "session_memory.json", None)
+        if isinstance(payload, dict):
+            return payload
+    return None
+
+
 def _build_planning_ledger_reuse_summary(artifact_dir: Path, *, source_trace_id: str) -> Dict[str, Any]:
     """Return a compact, prompt-safe summary of a previous trace todo.md."""
     todo_path = artifact_dir / "todo.md"
@@ -1323,6 +1381,8 @@ def _trace_history_item_from_artifact(session_id: str, path: Path) -> Dict[str, 
     stock_code = str(target_conflict["expected_symbol"] if target_conflict else request_payload.get("stock_code") or "")
     return {
         "id": session_id,
+        "run_id": path.name,
+        "session_id": session_id,
         "createdAt": datetime.fromtimestamp(path.stat().st_mtime).isoformat(),
         "message": message,
         "stockCode": stock_code,
@@ -1403,6 +1463,8 @@ def _trace_history_list_item(path: Path) -> Dict[str, Any]:
     stock_code = str(expected_symbol or request_payload.get("stock_code") or "")
     return {
         "id": session_id,
+        "run_id": path.name,
+        "session_id": session_id,
         "createdAt": datetime.fromtimestamp(path.stat().st_mtime).isoformat(),
         "message": str(request_payload.get("message") or ""),
         "stockCode": stock_code,
@@ -1464,6 +1526,82 @@ async def list_agent_trace_sessions(limit: int = 20):
         for path in candidates[:safe_limit]
     ]
     return {"sessions": sessions}
+
+
+def _trace_run_summary(path: Path) -> Dict[str, Any]:
+    """Build a lightweight run descriptor for one artifact directory."""
+    session_id = _trace_session_id_from_artifact_dir(path) or path.name
+    summary = _read_trace_json_file(path / "summary.json", {}) or {}
+    request_payload = _read_trace_json_file(path / "request.json", {}) or {}
+    target_conflict = _stored_trace_target_conflict(path)
+    success = bool(summary.get("success")) and not target_conflict
+    expected_symbol = target_conflict["expected_symbol"] if target_conflict else None
+    return {
+        "run_id": path.name,
+        "session_id": session_id,
+        "created_at": datetime.fromtimestamp(path.stat().st_mtime).isoformat(),
+        "message": str(request_payload.get("message") or ""),
+        "stock_code": str(expected_symbol or request_payload.get("stock_code") or ""),
+        "account_id": request_payload.get("account_id"),
+        "status": "success" if success else "error",
+        "artifact_dir": str(path),
+    }
+
+
+@router.get("/trace/threads")
+async def list_agent_trace_threads(limit: int = 20, runs_per_thread: int = 30):
+    """List Agent Trace sessions grouped as chat-like threads."""
+    safe_limit = max(1, min(int(limit or 20), 50))
+    safe_runs = max(1, min(int(runs_per_thread or 30), 100))
+    grouped: Dict[str, List[Path]] = {}
+    for path in _trace_artifact_dirs():
+        session_id = _trace_session_id_from_artifact_dir(path)
+        if not session_id:
+            continue
+        grouped.setdefault(session_id, []).append(path)
+
+    threads: List[Dict[str, Any]] = []
+    for session_id, paths in grouped.items():
+        ordered = sorted(paths, key=lambda item: item.name)
+        runs = [_trace_run_summary(path) for path in ordered[-safe_runs:]]
+        if not runs:
+            continue
+        latest = runs[-1]
+        title = latest["message"] or next(
+            (run["message"] for run in reversed(runs) if run["message"]),
+            session_id,
+        )
+        threads.append({
+            "session_id": session_id,
+            "title": title,
+            "round_count": len(ordered),
+            "latest_status": latest["status"],
+            "latest_run_id": latest["run_id"],
+            "created_at": runs[0]["created_at"],
+            "last_active": latest["created_at"],
+            "runs": runs,
+        })
+    threads.sort(key=lambda item: item["last_active"], reverse=True)
+    return {"threads": threads[:safe_limit]}
+
+
+@router.get("/trace/runs/{run_id}")
+async def get_agent_trace_run(run_id: str):
+    """Load one completed Agent Trace run by its artifact directory name."""
+    normalized = str(run_id or "").strip()
+    if not re.match(r"^\d{8}-\d{6}-trace-[A-Za-z0-9_-]+$", normalized):
+        raise HTTPException(status_code=400, detail={"error": "invalid_run_id"})
+    root = _trace_artifact_root().resolve()
+    path = (root / normalized).resolve()
+    if path.parent != root or not path.is_dir():
+        raise HTTPException(
+            status_code=404,
+            detail={"error": "not_found", "message": f"未找到 Trace run {normalized}"},
+        )
+    session_id = _trace_session_id_from_artifact_dir(path)
+    if not session_id:
+        raise HTTPException(status_code=404, detail={"error": "not_found", "message": "Trace run 目录格式无效"})
+    return _trace_history_item_from_artifact(session_id, path)
 
 
 @router.get("/trace/sessions/{session_id}")
@@ -3024,6 +3162,233 @@ def _build_judge_sanity_summary(stock_selection: Optional[Dict[str, Any]]) -> Op
     }
 
 
+TRACE_SESSION_MEMORY_FILENAME = "session_memory.json"
+TRACE_SESSION_MEMORY_MAX_QUESTION_CHARS = 600
+TRACE_SESSION_MEMORY_MAX_CONCLUSION_CHARS = 1600
+TRACE_SESSION_MEMORY_MAX_FACT_CHARS = 360
+TRACE_SESSION_MEMORY_MAX_TOOL_FACTS = 8
+TRACE_SESSION_MEMORY_DIMENSION_LABELS = {
+    "technical": "技术面",
+    "capital": "资金面",
+    "intel": "消息面",
+    "fundamental": "基本面",
+    "market": "市场面",
+    "other": "其他",
+}
+
+
+def _compact_trace_memory_text(value: Any, *, max_chars: int = TRACE_SESSION_MEMORY_MAX_FACT_CHARS) -> str:
+    """Collapse a value into a short single-line memory fragment."""
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list, tuple)):
+        try:
+            text = json.dumps(value, ensure_ascii=False, default=str)
+        except Exception:
+            text = str(value)
+    else:
+        text = str(value)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) <= max_chars:
+        return text
+    return text[: max_chars - 1].rstrip() + "…"
+
+
+def _compact_trace_fact_payload(preview: Any) -> str:
+    """Keep only high-value scalar fields from one tool result preview."""
+    payload = _parse_result_preview(preview)
+    if isinstance(payload, dict):
+        compact: Dict[str, Any] = {}
+        for key, value in payload.items():
+            if len(compact) >= 12:
+                break
+            if isinstance(value, (str, int, float, bool)) or value is None:
+                text = _compact_trace_memory_text(value, max_chars=120)
+                if text:
+                    compact[str(key)] = text
+            elif isinstance(value, (list, tuple)):
+                compact[str(key)] = f"list[{len(value)}]"
+            elif isinstance(value, dict):
+                compact[str(key)] = "object{" + ",".join(list(value)[:6]) + "}"
+        if compact:
+            return _compact_trace_memory_text(compact)
+    return _compact_trace_memory_text(preview)
+
+
+def _build_trace_memory_fact_cards(
+    tool_calls: List[Dict[str, Any]],
+    dimension_evidence: Any,
+) -> List[Dict[str, Any]]:
+    """Build compact, auditable fact cards from dimensions and tool evidence."""
+    cards: List[Dict[str, Any]] = []
+    if isinstance(dimension_evidence, dict):
+        for dimension in ("technical", "capital", "intel", "fundamental", "market", "other"):
+            detail = dimension_evidence.get(dimension)
+            if not isinstance(detail, dict):
+                continue
+            quality_payload = detail.get("tool_evidence")
+            if not isinstance(quality_payload, dict):
+                quality_payload = detail.get("quality") if isinstance(detail.get("quality"), dict) else {}
+            opinion = detail.get("opinion") if isinstance(detail.get("opinion"), dict) else {}
+            quality = str(
+                quality_payload.get("quality")
+                or opinion.get("quality")
+                or detail.get("status")
+                or "unknown"
+            )
+            tools = _string_list(
+                list(quality_payload.get("available_tools") or [])
+                + list(quality_payload.get("partial_tools") or [])
+            )
+            missing = _string_list(list(quality_payload.get("missing_evidence") or []))
+            cards.append({
+                "type": "dimension",
+                "dimension": dimension,
+                "label": TRACE_SESSION_MEMORY_DIMENSION_LABELS.get(dimension, dimension),
+                "quality": quality,
+                "tools": tools[:6],
+                "missing": missing[:6],
+                "summary": _compact_trace_memory_text(
+                    opinion.get("summary")
+                    or opinion.get("conclusion")
+                    or opinion.get("narrative")
+                    or ""
+                ),
+            })
+
+    seen_tools: set[str] = set()
+    tool_cards: List[Dict[str, Any]] = []
+    for call in reversed(tool_calls or []):
+        if not isinstance(call, dict):
+            continue
+        tool = str(call.get("tool") or "").strip()
+        if not tool or tool in seen_tools:
+            continue
+        seen_tools.add(tool)
+        status = _tool_call_status(call)
+        tool_cards.append({
+            "type": "tool",
+            "tool": tool,
+            "label": tool,
+            "status": status,
+            "fact": (
+                _compact_trace_fact_payload(call.get("result_preview"))
+                if status == "success"
+                else _compact_trace_memory_text(call.get("result_preview"))
+            ),
+        })
+        if len(tool_cards) >= TRACE_SESSION_MEMORY_MAX_TOOL_FACTS:
+            break
+    cards.extend(tool_cards)
+    return cards
+
+
+def _extract_trace_conclusion(content: str) -> str:
+    """Extract the final conclusion section from a rendered trace report."""
+    text = str(content or "").strip()
+    if not text:
+        return ""
+    heading = re.search(r"(?m)^#{1,6}\s*(?:最终结论|综合结论|决策结论|结论)\s*$", text)
+    if heading:
+        segment = text[heading.end():]
+        next_heading = re.search(r"(?m)^#{1,6}\s+\S", segment)
+        if next_heading:
+            segment = segment[: next_heading.start()]
+        text = segment.strip() or text
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if len(text) <= TRACE_SESSION_MEMORY_MAX_CONCLUSION_CHARS:
+        return text
+    return text[: TRACE_SESSION_MEMORY_MAX_CONCLUSION_CHARS - 1].rstrip() + "…"
+
+
+def _compact_trace_memory_mapping(payload: Any, *, keys: tuple[str, ...]) -> Dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {}
+    compact: Dict[str, Any] = {}
+    for key in keys:
+        value = payload.get(key)
+        if value in (None, "", [], {}):
+            continue
+        compact[key] = _compact_trace_memory_text(value, max_chars=240)
+    return compact
+
+
+def _build_trace_session_memory(
+    *,
+    session_id: str,
+    artifact_dir: Path,
+    request: AgentTraceRunRequest,
+    context: Dict[str, Any],
+    result: Any,
+    tool_calls: List[Dict[str, Any]],
+    dimension_evidence: Any,
+    composite_verdict: Any,
+    risk_gate: Any,
+    final_content: str,
+    error: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build the deterministic one-round memory injected into the next turn."""
+    intent_resolution = context.get("_trace_intent_resolution")
+    intent = ""
+    if isinstance(intent_resolution, dict):
+        intent = str(intent_resolution.get("intent") or "")
+    conclusion = _extract_trace_conclusion(final_content)
+    if not conclusion and error:
+        conclusion = _compact_trace_memory_text(
+            error,
+            max_chars=TRACE_SESSION_MEMORY_MAX_CONCLUSION_CHARS,
+        )
+    return {
+        "schema_version": 1,
+        "session_id": session_id,
+        "round": _trace_session_round_index(session_id, artifact_dir),
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "artifact_dir": str(artifact_dir),
+        "question": _compact_trace_memory_text(
+            request.message,
+            max_chars=TRACE_SESSION_MEMORY_MAX_QUESTION_CHARS,
+        ),
+        "stock_code": str(context.get("stock_code") or request.stock_code or "").strip(),
+        "intent": intent,
+        "success": bool(getattr(result, "success", False)) if result is not None else False,
+        "error": _compact_trace_memory_text(
+            error or (getattr(result, "error", "") if result is not None else ""),
+            max_chars=300,
+        ),
+        "fact_cards": _build_trace_memory_fact_cards(tool_calls, dimension_evidence),
+        "conclusion": conclusion,
+        "risk_gate": _compact_trace_memory_mapping(
+            risk_gate,
+            keys=(
+                "status",
+                "decision",
+                "action",
+                "risk_level",
+                "summary",
+                "reason",
+                "reasons",
+                "veto_reasons",
+                "warnings",
+                "blocked_by",
+                "missing_data",
+            ),
+        ),
+        "composite_verdict": _compact_trace_memory_mapping(
+            composite_verdict,
+            keys=(
+                "status",
+                "score",
+                "label",
+                "summary",
+                "action",
+                "confidence",
+                "reasons",
+                "risk_flags",
+            ),
+        ),
+    }
+
+
 class TraceArtifactWriter:
     """Best-effort file writer for developer trace artifacts."""
 
@@ -3267,6 +3632,25 @@ class TraceArtifactWriter:
                 encoding="utf-8",
             )
         if request is not None and context is not None:
+            try:
+                _write_trace_json(
+                    self.path / TRACE_SESSION_MEMORY_FILENAME,
+                    _build_trace_session_memory(
+                        session_id=self.session_id,
+                        artifact_dir=self.path,
+                        request=request,
+                        context=context,
+                        result=result,
+                        tool_calls=tool_calls,
+                        dimension_evidence=stored_dimensions,
+                        composite_verdict=composite_verdict,
+                        risk_gate=risk_gate,
+                        final_content=final_content,
+                        error=error,
+                    ),
+                )
+            except Exception as exc:
+                logger.warning("Agent trace session memory write failed: %s", exc)
             _ingest_trace_to_graphiti(
                 session_id=self.session_id,
                 artifact_dir=str(self.path),

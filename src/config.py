@@ -843,6 +843,9 @@ class Config:
     index_benchmark_ts_code: str = "000985.CSI"  # Default qualified CN index for benchmark reads
     index_benchmark_cache_dir: str = ""  # Benchmark CSV cache dir; empty uses data/factor_eval_cache
     index_benchmark_allow_fetch: bool = False  # Allow Tushare index_daily top-up on cache miss (non-fatal)
+    agent_daily_selection_enabled: bool = False  # Run the Agent stock-selection pipeline in the daily scheduler
+    agent_daily_selection_task: str = ""  # Daily selection task text; empty uses the built-in default
+    agent_daily_selection_notify: bool = True  # Push the daily selection report through NotificationService
     agent_paper_trading_enabled: bool = False  # Persistent paper-trading shadow books (isolated SQLite; never touches portfolio_* tables)
     agent_paper_trading_db_dir: str = ""  # Shadow DB dir; empty uses <DATABASE_PATH dir>/paper_trading (a.db / b.db)
     agent_paper_trading_trace_dir: str = ""  # Selection trace artifacts dir; empty uses <DATABASE_PATH dir>/agent_traces
@@ -1975,6 +1978,15 @@ class Config:
                 60,
                 field_name='AGENT_PRICING_SHADOW_MAX_CODES',
                 minimum=0,
+            ),
+            agent_daily_selection_enabled=parse_env_bool(
+                os.getenv('AGENT_DAILY_SELECTION_ENABLED'),
+                False,
+            ),
+            agent_daily_selection_task=os.getenv('AGENT_DAILY_SELECTION_TASK', '').strip(),
+            agent_daily_selection_notify=parse_env_bool(
+                os.getenv('AGENT_DAILY_SELECTION_NOTIFY'),
+                True,
             ),
             agent_paper_trading_enabled=parse_env_bool(
                 os.getenv('AGENT_PAPER_TRADING_ENABLED'),

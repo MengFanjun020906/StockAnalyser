@@ -176,6 +176,26 @@ def test_missing_asset_returns_safe_404_content_types(tmp_path: Path) -> None:
     assert html_response.headers["content-type"].startswith("text/plain")
 
 
+def test_index_html_is_served_with_no_cache_headers(tmp_path: Path) -> None:
+    from api.app import create_app
+
+    static_dir = tmp_path / "static"
+    assets_dir = static_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (assets_dir / "index-abc.js").write_text("// ok", encoding="utf-8")
+    (assets_dir / "index-abc.css").write_text("/* ok */", encoding="utf-8")
+    _write_index(static_dir, _vite_index("index-abc.js", "index-abc.css"))
+
+    client = TestClient(create_app(static_dir=static_dir))
+
+    for path in ("/", "/agent-trace/trace-demo"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-cache, no-store, must-revalidate"
+        assert response.headers["pragma"] == "no-cache"
+        assert response.headers["expires"] == "0"
+
+
 def test_existing_asset_is_served_from_explicit_assets_route(tmp_path: Path) -> None:
     from api.app import create_app
 

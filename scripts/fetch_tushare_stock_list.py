@@ -67,7 +67,9 @@ def get_tushare_api() -> Optional[ts.pro_api]:
         return None
 
     try:
-        api = ts.pro_api(TUSHARE_TOKEN)
+        from data_provider.tushare_client import build_tushare_sdk_client
+
+        _ts, api = build_tushare_sdk_client(TUSHARE_TOKEN)
         # 测试连接
         api.trade_cal(exchange='SSE', start_date='20240101', end_date='20240101')
         print("✓ Tushare API 连接成功")

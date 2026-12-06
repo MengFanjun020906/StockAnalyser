@@ -916,7 +916,17 @@ def main() -> int:
 
             def scheduled_task():
                 runtime_config = _reload_runtime_config()
-                run_full_analysis(runtime_config, args, scheduled_stock_codes)
+                if getattr(runtime_config, "agent_daily_selection_enabled", False):
+                    from src.services.daily_selection_service import run_daily_stock_selection
+
+                    outcome = run_daily_stock_selection(
+                        config=runtime_config,
+                        notify=not args.no_notify,
+                        dry_run=args.dry_run,
+                    )
+                    logger.info("[DailySelection] 调度结果: %s", outcome)
+                else:
+                    run_full_analysis(runtime_config, args, scheduled_stock_codes)
 
             background_tasks = []
             from src.services.news_signal_scheduler import build_news_signal_background_tasks

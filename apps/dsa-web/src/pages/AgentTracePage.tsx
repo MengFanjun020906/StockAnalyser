@@ -9,6 +9,7 @@ import {
   History,
   Loader2,
   Play,
+  Plus,
   RotateCcw,
   Trash2,
   Wrench,
@@ -16,7 +17,14 @@ import {
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useNavigate, useParams } from 'react-router-dom';
-import { agentApi, type AgentTraceHistoryItemResponse, type AgentTraceRunResponse, type AgentTraceToolCall } from '../api/agent';
+import {
+  agentApi,
+  type AgentTraceHistoryItemResponse,
+  type AgentTraceRunResponse,
+  type AgentTraceThread,
+  type AgentTraceThreadRun,
+  type AgentTraceToolCall,
+} from '../api/agent';
 import { portfolioApi } from '../api/portfolio';
 import { CandidateDecisionTable, type CandidateDecisionRow, type CandidateDecisionTone } from '../components/candidates/CandidateDecisionTable';
 import { TraceStepNav, type TraceNavStep } from '../components/agent/TraceStepNav';
@@ -90,6 +98,7 @@ type TraceStreamEvent = Record<string, unknown> & {
 };
 type TraceHistoryItem = {
   id: string;
+  run_id?: string;
   createdAt: string;
   message: string;
   stockCode: string;
@@ -547,6 +556,12 @@ const compactTraceHistoryItem = (item: TraceHistoryItem): TraceHistoryItem => {
 const shouldLoadFullTraceFromBackend = (item: TraceHistoryItem | undefined): boolean => (
   Boolean(item?.isCompact && item.result?.artifact_dir && item.result?.session_id)
 );
+
+const traceRunIdFromArtifactDir = (artifactDir: string | null | undefined): string => {
+  const raw = String(artifactDir || '').trim();
+  if (!raw) return '';
+  return raw.split(/[\\/]/).filter(Boolean).pop() || '';
+};
 
 const truncateText = (value: string, maxChars: number): string => {
   if (!value || value.length <= maxChars) return value;
@@ -2172,20 +2187,6 @@ const inferTraceRoute = (result: AgentTraceRunResponse, fallbackStockCode = ''):
   return fallbackStockCode.trim() ? 'single' : 'selection';
 };
 
-const traceHistoryStockCode = (item: TraceHistoryItem): string => {
-  if (item.stockCode.trim()) return item.stockCode.trim();
-  const fromMessage = extractStockCodeFromMessage(item.message);
-  if (fromMessage) return fromMessage;
-  const report = asRecord(asRecord(item.result.agent_user_context)?.report);
-  const planner = asRecord(item.result.planner);
-  const target = asRecord(asRecord(item.result.context_summary)?.target_position);
-  return String(report?.primary_symbol || planner?.primary_symbol || target?.symbol || '');
-};
-
-const traceHistoryRoute = (item: TraceHistoryItem): 'selection' | 'single' => (
-  item.route || inferTraceRoute(item.result, traceHistoryStockCode(item))
-);
-
 const traceRouteLabel = (route: 'selection' | 'single' | null, intent?: string): string => {
   if (route === 'selection') return '选股 · 候选池';
   if (route === 'single') return '单股 · ' + (TRACE_INTENT_LABELS[String(intent || '')] || '个股分析');
@@ -2315,6 +2316,9 @@ const AgentTracePage: React.FC = () => {
   const [activeStep, setActiveStep] = useState('L4');
   const [statusMessage, setStatusMessage] = useState('等待运行');
   const [historyItems, setHistoryItems] = useState<TraceHistoryItem[]>([]);
+  const [threads, setThreads] = useState<AgentTraceThread[]>([]);
+  const [threadRuns, setThreadRuns] = useState<AgentTraceThreadRun[]>([]);
+  const [activeRunId, setActiveRunId] = useState('');
   const [showConfig, setShowConfig] = useState(false);
   const [runtimeConfig, setRuntimeConfig] = useState<Record<string, unknown> | null>(null);
   const activeRunSessionIdRef = useRef<string | null>(null);
@@ -2348,6 +2352,7 @@ const AgentTracePage: React.FC = () => {
         setError(null);
         setTraceStatus(next.status === 'success' ? 'done' : 'error');
         setStatusMessage(next.status === 'success' ? '已从后端加载 Trace' : '已从后端加载失败记录');
+        setActiveRunId(next.run_id || traceRunIdFromArtifactDir(next.result.artifact_dir));
         setMessage(next.message);
         setStockCode(next.stockCode);
         setAnalysisRoute(next.route || inferTraceRoute(next.result, next.stockCode));
@@ -2373,9 +2378,20 @@ const AgentTracePage: React.FC = () => {
       });
   }, []);
 
+  const refreshTraceThreads = useCallback(async () => {
+    if (typeof agentApi.listTraceThreads !== 'function') return;
+    try {
+      const response = await agentApi.listTraceThreads(TRACE_HISTORY_LIMIT);
+      setThreads(Array.isArray(response?.threads) ? response.threads : []);
+    } catch {
+      // Thread grouping is an enhancement; keep the local index when it is unavailable.
+    }
+  }, []);
+
   useEffect(() => {
     document.title = 'Agent 追踪';
     setHistoryItems(loadTraceHistory());
+    void refreshTraceThreads();
     let alive = true;
     agentApi.listTraceSessions(TRACE_HISTORY_LIMIT)
       .then((response) => {
@@ -2391,7 +2407,7 @@ const AgentTracePage: React.FC = () => {
         // Server history is a recovery path; keep the local index if it is unavailable.
       });
     return () => { alive = false; };
-  }, []);
+  }, [refreshTraceThreads]);
 
   useEffect(() => {
     const sessionId = normalizeTraceSessionId(routeSessionId);
@@ -2413,6 +2429,59 @@ const AgentTracePage: React.FC = () => {
     setReportIntent(getTraceReportIntent(historyItem.result) || 'auto');
     setSelectedAccountId(historyItem.accountId ? String(historyItem.accountId) : '');
   }, [routeSessionId, hydrateTraceSessionFromBackend]);
+
+  const activeSessionId = normalizeTraceSessionId(routeSessionId) || result?.session_id || '';
+
+  useEffect(() => {
+    if (!activeSessionId) {
+      setThreadRuns([]);
+      setActiveRunId('');
+      return;
+    }
+    const thread = threads.find((item) => item.session_id === activeSessionId);
+    if (!thread) return;
+    setThreadRuns(thread.runs);
+    setActiveRunId((current) => (
+      current && thread.runs.some((run) => run.run_id === current) ? current : thread.latest_run_id
+    ));
+  }, [threads, activeSessionId]);
+
+  const displayThreads = useMemo<AgentTraceThread[]>(() => {
+    if (threads.length) return threads;
+    const grouped = new Map<string, TraceHistoryItem[]>();
+    historyItems.forEach((item) => {
+      const sessionId = item.result.session_id || item.id;
+      if (!sessionId) return;
+      const bucket = grouped.get(sessionId) || [];
+      bucket.push(item);
+      grouped.set(sessionId, bucket);
+    });
+    return [...grouped.entries()]
+      .map(([sessionId, items]) => {
+        const ordered = [...items].sort((a, b) => traceHistoryTimestamp(a) - traceHistoryTimestamp(b));
+        const latest = ordered[ordered.length - 1];
+        return {
+          session_id: sessionId,
+          title: latest.message,
+          round_count: ordered.length,
+          latest_status: latest.status,
+          latest_run_id: latest.run_id || traceRunIdFromArtifactDir(latest.result.artifact_dir),
+          created_at: ordered[0].createdAt,
+          last_active: latest.createdAt,
+          runs: ordered.map((item) => ({
+            run_id: item.run_id || traceRunIdFromArtifactDir(item.result.artifact_dir) || `${sessionId}-${item.createdAt}`,
+            session_id: sessionId,
+            created_at: item.createdAt,
+            message: item.message,
+            stock_code: item.stockCode,
+            account_id: item.accountId,
+            status: item.status,
+            artifact_dir: item.result.artifact_dir || '',
+          })),
+        };
+      })
+      .sort((a, b) => new Date(b.last_active).getTime() - new Date(a.last_active).getTime());
+  }, [threads, historyItems]);
 
   const resultSessionId = result?.session_id;
   const resultContent = result?.content;
@@ -2479,16 +2548,34 @@ const AgentTracePage: React.FC = () => {
       ? '单股模式：围绕一只股票分析；请在问题里写明代码，或在配置里填写股票代码。'
       : '自动模式：由后端根据问题判断是选股还是单股；运行后会显示实际路由。';
 
+  const handleNewSession = () => {
+    if (running) return;
+    activeRunSessionIdRef.current = null;
+    setResult(null);
+    setSelectedToolIndex(0);
+    setError(null);
+    setTraceStatus('idle');
+    setStatusMessage('等待运行');
+    setThreadRuns([]);
+    setActiveRunId('');
+    navigate('/agent-trace', { replace: false });
+  };
+
   const handleRun = async (options?: {
     resumeFromSessionId?: string;
+    sessionIdOverride?: string;
     messageOverride?: string;
     stockCodeOverride?: string;
     accountIdOverride?: number | null;
     routeOverride?: TraceRoute;
     reportIntentOverride?: string;
   }) => {
-    const sessionId = createTraceSessionId();
+    const sessionId = options?.sessionIdOverride
+      || normalizeTraceSessionId(routeSessionId)
+      || result?.session_id
+      || createTraceSessionId();
     activeRunSessionIdRef.current = sessionId;
+    setActiveRunId('');
     const runMessage = options?.messageOverride ?? message;
     const runStockCode = options?.stockCodeOverride ?? stockCode;
     const runRoute = options?.routeOverride ?? analysisRoute;
@@ -2546,20 +2633,32 @@ const AgentTracePage: React.FC = () => {
   const handleResumeCurrentTrace = async () => {
     const sourceSessionId = result?.session_id || normalizeTraceSessionId(routeSessionId);
     if (!sourceSessionId || running) return;
-    await handleRun({ resumeFromSessionId: sourceSessionId });
+    await handleRun({
+      sessionIdOverride: sourceSessionId,
+      resumeFromSessionId: sourceSessionId,
+    });
   };
 
-  const handleResumeHistory = async (item: TraceHistoryItem) => {
-    const sourceSessionId = item.result.session_id || item.id;
-    if (!sourceSessionId || running) return;
-    await handleRun({
-      resumeFromSessionId: sourceSessionId,
-      messageOverride: item.message,
-      stockCodeOverride: item.stockCode,
-      accountIdOverride: item.accountId ?? null,
-      routeOverride: item.route || inferTraceRoute(item.result, item.stockCode),
-      reportIntentOverride: getTraceReportIntent(item.result) || undefined,
-    });
+  const applyTraceHistoryItem = (item: TraceHistoryItem, runId?: string) => {
+    setResult({ ...item.result, runtime_config: runtimeConfigRef.current || runtimeConfig || item.result.runtime_config });
+    setSelectedToolIndex(0);
+    setError(null);
+    setTraceStatus(item.status === 'success' ? 'done' : 'error');
+    setStatusMessage(item.status === 'success' ? '已加载历史' : '已加载失败记录');
+    setMessage(item.message);
+    setStockCode(item.stockCode);
+    setAnalysisRoute(item.route || inferTraceRoute(item.result, item.stockCode));
+    setSelectedAccountId(item.accountId ? String(item.accountId) : '');
+    if (runId) setActiveRunId(runId);
+    const investor = (item.result.context_summary?.investor || {}) as Record<string, unknown>;
+    const plannerIntent = item.result.planner?.intent;
+    setReportIntent(typeof plannerIntent === 'string' ? plannerIntent : (getTraceReportIntent(item.result) || 'auto'));
+    setRiskPreference(typeof investor.risk_preference === 'string' ? investor.risk_preference : 'balanced');
+    setTradingHorizon(typeof investor.trading_horizon === 'string' ? investor.trading_horizon : 'long_term');
+    setMaxSinglePositionPct(formatPercentInput(investor.max_single_position_pct));
+    setMaxTotalEquityExposurePct(formatPercentInput(investor.max_total_equity_exposure_pct));
+    setMaxAcceptableDrawdownPct(formatPercentInput(investor.max_acceptable_drawdown_pct));
+    setDefaultStopLossPct(formatPercentInput(investor.default_stop_loss_pct));
   };
 
   const handleSelectHistory = (item: TraceHistoryItem) => {
@@ -2571,24 +2670,66 @@ const AgentTracePage: React.FC = () => {
       hydrateTraceSessionFromBackend(sessionId, item);
       return;
     }
-    setResult({ ...item.result, runtime_config: runtimeConfigRef.current || runtimeConfig || item.result.runtime_config });
-    setSelectedToolIndex(0);
-    setError(null);
-    setTraceStatus(item.status === 'success' ? 'done' : 'error');
-    setStatusMessage(item.status === 'success' ? '已加载历史' : '已加载失败记录');
-    setMessage(item.message);
-    setStockCode(item.stockCode);
-    setAnalysisRoute(item.route || inferTraceRoute(item.result, item.stockCode));
-    setSelectedAccountId(item.accountId ? String(item.accountId) : '');
-    const investor = (item.result.context_summary?.investor || {}) as Record<string, unknown>;
-    const plannerIntent = item.result.planner?.intent;
-    setReportIntent(typeof plannerIntent === 'string' ? plannerIntent : (getTraceReportIntent(item.result) || 'auto'));
-    setRiskPreference(typeof investor.risk_preference === 'string' ? investor.risk_preference : 'balanced');
-    setTradingHorizon(typeof investor.trading_horizon === 'string' ? investor.trading_horizon : 'long_term');
-    setMaxSinglePositionPct(formatPercentInput(investor.max_single_position_pct));
-    setMaxTotalEquityExposurePct(formatPercentInput(investor.max_total_equity_exposure_pct));
-    setMaxAcceptableDrawdownPct(formatPercentInput(investor.max_acceptable_drawdown_pct));
-    setDefaultStopLossPct(formatPercentInput(investor.default_stop_loss_pct));
+    applyTraceHistoryItem(item, item.run_id);
+  };
+
+  const findLocalHistoryItem = (sessionId: string): TraceHistoryItem | undefined => (
+    historyItems.find((item) => (item.result.session_id || item.id) === sessionId)
+  );
+
+  const loadThreadRunFromBackend = (thread: AgentTraceThread, run: AgentTraceThreadRun): boolean => {
+    if (typeof agentApi.getTraceRun !== 'function') return false;
+    agentApi.getTraceRun(run.run_id)
+      .then((item) => {
+        applyTraceHistoryItem({ ...item, accountId: item.accountId ?? undefined }, run.run_id);
+      })
+      .catch(() => {
+        const localItem = findLocalHistoryItem(thread.session_id);
+        if (localItem) {
+          handleSelectHistory(localItem);
+          if (run.run_id) setActiveRunId(run.run_id);
+        } else {
+          hydrateTraceSessionFromBackend(thread.session_id);
+        }
+      });
+    return true;
+  };
+
+  const handleSelectThread = (thread: AgentTraceThread) => {
+    if (running) return;
+    navigate(`/agent-trace/${encodeURIComponent(thread.session_id)}`, { replace: false });
+    setThreadRuns(thread.runs);
+    const latestRun = thread.runs[thread.runs.length - 1];
+    setActiveRunId(latestRun?.run_id || '');
+    if (latestRun?.run_id && latestRun.artifact_dir && loadThreadRunFromBackend(thread, latestRun)) return;
+    const localItem = findLocalHistoryItem(thread.session_id);
+    if (localItem) {
+      handleSelectHistory(localItem);
+      return;
+    }
+    hydrateTraceSessionFromBackend(thread.session_id);
+  };
+
+  const handleSelectThreadRun = (thread: AgentTraceThread, run: AgentTraceThreadRun) => {
+    if (running) return;
+    navigate(`/agent-trace/${encodeURIComponent(thread.session_id)}`, { replace: false });
+    setThreadRuns(thread.runs);
+    setActiveRunId(run.run_id);
+    if (run.run_id && run.artifact_dir && loadThreadRunFromBackend(thread, run)) return;
+    hydrateTraceSessionFromBackend(thread.session_id);
+  };
+
+  const handleResumeThread = async (thread: AgentTraceThread) => {
+    if (running) return;
+    const latestRun = thread.runs[thread.runs.length - 1];
+    if (!latestRun) return;
+    await handleRun({
+      sessionIdOverride: thread.session_id,
+      resumeFromSessionId: latestRun.artifact_dir ? thread.session_id : undefined,
+      messageOverride: latestRun.message,
+      stockCodeOverride: latestRun.stock_code,
+      accountIdOverride: latestRun.account_id ?? null,
+    });
   };
 
   const consumeTraceStream = async (response: Response) => {
@@ -2681,6 +2822,10 @@ const AgentTracePage: React.FC = () => {
       setTraceStatus(event.success ? 'done' : 'error');
       setStatusMessage(event.success ? '分析完成' : String(event.error || '失败'));
       setError(event.success ? null : getParsedApiError(String(event.error || '失败')));
+      const completedRunId = traceRunIdFromArtifactDir(
+        typeof event.artifact_dir === 'string' ? event.artifact_dir : '',
+      );
+      if (completedRunId) setActiveRunId(completedRunId);
       setResult((prev) => {
         const cur = prev || createEmptyTraceResult();
         const next = {
@@ -2707,7 +2852,8 @@ const AgentTracePage: React.FC = () => {
           runtime_config: asRecord(event.runtime_config) || cur.runtime_config || runtimeConfig,
         };
         setHistoryItems((items) => persistTraceHistory(items, {
-          id: next.session_id || `${Date.now()}`, createdAt: activeRunMetaRef.current.startedAt || new Date().toISOString(),
+          id: next.session_id || `${Date.now()}`, run_id: completedRunId || undefined,
+          createdAt: activeRunMetaRef.current.startedAt || new Date().toISOString(),
           message: activeRunMetaRef.current.message,
           stockCode: shouldSendStockCode(activeRunMetaRef.current.message, activeRunMetaRef.current.stockCode)
             ? activeRunMetaRef.current.stockCode.trim()
@@ -2718,6 +2864,7 @@ const AgentTracePage: React.FC = () => {
         }));
         return next;
       });
+      void refreshTraceThreads();
       return;
     }
     if (type === 'error') {
@@ -2739,6 +2886,7 @@ const AgentTracePage: React.FC = () => {
         }));
         return next;
       });
+      void refreshTraceThreads();
     }
   };
 
@@ -3005,6 +3153,10 @@ const AgentTracePage: React.FC = () => {
               placeholder="输入你的问题..."
             />
             <div className="flex flex-col gap-2">
+              <Button type="button" onClick={handleNewSession} disabled={running} size="sm" variant="secondary">
+                <Plus className="h-3.5 w-3.5" />
+                新建会话
+              </Button>
               <Button onClick={() => void handleRun()} isLoading={running} loadingText="运行中" size="sm">
                 <Play className="h-3.5 w-3.5" />
                 运行
@@ -3129,64 +3281,96 @@ const AgentTracePage: React.FC = () => {
         {error ? <div className="mb-6"><ApiErrorAlert error={error} /></div> : null}
 
         {/* History pills */}
-        {historyItems.length ? (
+        {displayThreads.length ? (
           <div className="mb-8">
             <div className="mb-2 flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-xs text-muted-text">
                 <History className="h-3 w-3" />
                 <span>历史</span>
-                <span className="text-[10px] text-muted-text">最近 {historyItems.length} 条 · 最多 {TRACE_HISTORY_LIMIT} 条</span>
+                <span className="text-[10px] text-muted-text">最近 {displayThreads.length} 个会话 · 点会话查看轮次并继续追问</span>
               </span>
-              <button type="button" onClick={() => { saveTraceHistory([]); setHistoryItems([]); }} className="flex items-center gap-1 text-label text-muted-text hover:text-danger">
+              <button type="button" onClick={() => { saveTraceHistory([]); setHistoryItems([]); setThreads([]); }} className="flex items-center gap-1 text-label text-muted-text hover:text-danger">
                 <Trash2 className="h-3 w-3" /> 清空
               </button>
             </div>
             <div className="flex max-h-[320px] flex-col gap-2 overflow-y-auto pr-1">
-              {historyItems.map((item) => (
-                <div
-                  key={`${item.id}-${item.createdAt}`}
-                  className="flex w-full items-start gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs transition-all hover:border-border hover:shadow-sm"
-                  title={new Date(item.createdAt).toLocaleString()}
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleSelectHistory(item)}
-                    className="flex min-w-0 flex-1 items-start gap-2 text-left"
+              {displayThreads.map((thread) => {
+                const latestRun = thread.runs[thread.runs.length - 1];
+                return (
+                  <div
+                    key={thread.session_id}
+                    className="flex w-full items-start gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs transition-all hover:border-border hover:shadow-sm"
                   >
-                    <span className={cn('mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full', item.status === 'success' ? 'bg-success' : 'bg-danger')} />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                        <span className={cn(
-                          'rounded border px-1 py-0.5 text-[9px]',
-                          traceHistoryRoute(item) === 'selection'
-                            ? 'border-cyan/25 bg-cyan/10 text-cyan'
-                            : 'border-purple/25 bg-purple/10 text-purple',
-                        )}>
-                          {traceHistoryRoute(item) === 'selection' ? '选股' : '单股'}
+                    <button
+                      type="button"
+                      onClick={() => handleSelectThread(thread)}
+                      className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                    >
+                      <span className={cn('mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full', thread.latest_status === 'success' ? 'bg-success' : 'bg-danger')} />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="rounded border border-border px-1 py-0.5 text-[9px] text-secondary-text">
+                            {thread.round_count > 1 ? `${thread.round_count} 轮会话` : '会话'}
+                          </span>
+                          <span className="font-mono text-foreground">{latestRun?.stock_code || extractStockCodeFromMessage(latestRun?.message || '') || '未指定'}</span>
+                          <span className="text-[10px] text-muted-text">{formatHistoryTime(thread.last_active)}</span>
+                          <span className={cn('text-[10px]', thread.latest_status === 'success' ? 'text-success' : 'text-danger')}>{thread.latest_status === 'success' ? '成功' : '失败'}</span>
                         </span>
-                        <span className="font-mono text-foreground">{traceHistoryStockCode(item) || (traceHistoryRoute(item) === 'selection' ? '候选池' : '未指定')}</span>
-                        <span className="text-[10px] text-muted-text">{formatHistoryTime(item.createdAt)}</span>
-                        <span className={cn('text-[10px]', item.status === 'success' ? 'text-success' : 'text-danger')}>{item.status === 'success' ? '成功' : '失败'}</span>
+                        <span className="mt-0.5 line-clamp-2 block break-words leading-5 text-muted-text">{thread.title}</span>
+                        <span className="mt-1 flex flex-wrap gap-x-3 text-[10px] text-muted-text">
+                          <span>最新一轮：{formatHistoryTime(latestRun?.created_at || thread.last_active)}</span>
+                          <span>{thread.round_count > 1 ? `${thread.round_count} 轮` : '单轮'}</span>
+                        </span>
                       </span>
-                      <span className="mt-0.5 line-clamp-2 block break-words leading-5 text-muted-text">{item.message}</span>
-                      <span className="mt-1 flex flex-wrap gap-x-3 text-[10px] text-muted-text">
-                        <span>{formatCount(item.result.total_steps || 0)} 步</span>
-                        <span>{formatCount(item.result.total_tokens || 0)} tok</span>
-                      </span>
-                    </span>
-                  </button>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={running}
+                      onClick={() => void handleResumeThread(thread)}
+                      className="inline-flex h-7 shrink-0 items-center gap-1 border border-border px-2 text-label text-secondary-text transition-colors hover:bg-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      继续
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
+        {/* Round switcher for the active session */}
+        {activeSessionId && threadRuns.length > 1 ? (
+          <div className="mb-4 rounded-xl border border-border bg-card px-3 py-2">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-xs text-muted-text">当前会话 · 共 {threadRuns.length} 轮</span>
+              <span className="truncate font-mono text-[10px] text-muted-text">{activeSessionId}</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {threadRuns.map((run, index) => {
+                const thread = displayThreads.find((item) => item.session_id === activeSessionId);
+                return (
                   <button
+                    key={run.run_id}
                     type="button"
-                    disabled={running || asRecord(item.result.report_quality)?.status === 'target_mismatch'}
-                    onClick={() => void handleResumeHistory(item)}
-                    className="inline-flex h-7 shrink-0 items-center gap-1 border border-border px-2 text-label text-secondary-text transition-colors hover:bg-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-                    title={`从 ${item.result.session_id || item.id} 继续运行`}
+                    disabled={running || !thread}
+                    onClick={() => { if (thread) handleSelectThreadRun(thread, run); }}
+                    className={cn(
+                      'flex min-w-0 flex-col rounded-lg border px-2.5 py-1.5 text-left text-label transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+                      activeRunId === run.run_id
+                        ? 'border-cyan/50 bg-cyan/10 text-foreground'
+                        : 'border-border/60 bg-surface-2/20 text-secondary-text hover:border-border hover:bg-surface-2',
+                    )}
                   >
-                    <RotateCcw className="h-3 w-3" />
-                    继续
+                    <span className="flex items-center gap-2">
+                      <span className="font-medium">第 {index + 1} 轮</span>
+                      <span className="text-[10px] text-muted-text">{formatHistoryTime(run.created_at)}</span>
+                      <span className={cn('text-[10px]', run.status === 'success' ? 'text-success' : 'text-danger')}>{run.status === 'success' ? '成功' : '失败'}</span>
+                    </span>
+                    <span className="mt-0.5 max-w-[260px] truncate text-[10px] text-muted-text">{run.message}</span>
                   </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         ) : null}
