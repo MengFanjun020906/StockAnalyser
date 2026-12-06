@@ -407,6 +407,51 @@ describe('AgentTracePage', () => {
     expect(mocks.getTraceSession).toHaveBeenCalledTimes(1);
   });
 
+  it('collapses and expands the history sidebar and remembers the choice', async () => {
+    mocks.getAccounts.mockResolvedValue({ accounts: [] });
+    window.localStorage.setItem('dsa.agentTrace.history.v1', JSON.stringify([
+      {
+        id: 'trace-collapse',
+        createdAt: '2026-05-03T10:00:00.000Z',
+        message: '可折叠的历史问题',
+        stockCode: '600519',
+        status: 'success',
+        result: {
+          success: true,
+          session_id: 'trace-collapse',
+          content: '历史结论',
+          error: null,
+          total_steps: 1,
+          total_tokens: 10,
+          provider: 'deepseek',
+          model: 'deepseek-v4',
+          mode: 'planning_execute',
+          events: [],
+          tool_calls: [],
+          planner: {},
+          debate: null,
+        },
+      },
+    ]));
+
+    renderPage();
+
+    expect(await screen.findByText('可折叠的历史问题')).toBeInTheDocument();
+
+    // Collapsing must remove the list from the DOM so the main panel gets the width.
+    fireEvent.click(screen.getByRole('button', { name: '收起历史列表' }));
+    await waitFor(() => {
+      expect(screen.queryByText('可折叠的历史问题')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: '展开历史列表' })).toHaveAttribute('aria-expanded', 'false');
+    expect(window.localStorage.getItem('dsa.agentTrace.historyCollapsed.v1')).toBe('1');
+
+    fireEvent.click(screen.getByRole('button', { name: '展开历史列表' }));
+    expect(await screen.findByText('可折叠的历史问题')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '收起历史列表' })).toHaveAttribute('aria-expanded', 'true');
+    expect(window.localStorage.getItem('dsa.agentTrace.historyCollapsed.v1')).toBe('0');
+  });
+
   it('loads a completed trace from local history', async () => {
     mocks.getAccounts.mockResolvedValue({ accounts: [] });
     mocks.getRuntimeConfig.mockResolvedValue({ runtime_config: { agent_orchestration_mode: 'expert_graph' } });

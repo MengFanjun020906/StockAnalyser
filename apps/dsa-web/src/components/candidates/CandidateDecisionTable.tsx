@@ -61,11 +61,11 @@ type CandidateDecisionTableProps = {
 
 const actionStyles: Record<CandidateDecisionTone, string> = {
   success: 'border-success/25 bg-success/10 text-success',
-  info: 'border-cyan/25 bg-cyan/10 text-cyan',
+  info: 'border-primary/25 bg-primary-soft text-primary-text',
   warning: 'border-warning/25 bg-warning/10 text-warning',
   danger: 'border-danger/25 bg-danger/10 text-danger',
-  history: 'border-border/60 bg-surface-2 text-secondary-text',
-  default: 'border-border/60 bg-surface-2 text-secondary-text',
+  history: 'border-border bg-muted text-secondary-text',
+  default: 'border-border bg-muted text-secondary-text',
 };
 
 const accentBorder: Record<CandidateDecisionTone, string> = {
@@ -79,11 +79,11 @@ const accentBorder: Record<CandidateDecisionTone, string> = {
 
 const chipStyles: Record<CandidateDecisionTone, string> = {
   success: 'border-success/20 bg-success/5 text-success',
-  info: 'border-border/70 bg-surface-2 text-secondary-text',
+  info: 'border-border bg-muted text-secondary-text',
   warning: 'border-warning/25 bg-warning/5 text-warning',
   danger: 'border-danger/25 bg-danger/5 text-danger',
-  history: 'border-border/70 bg-surface-2 text-secondary-text',
-  default: 'border-border/70 bg-surface-2 text-secondary-text',
+  history: 'border-border bg-muted text-secondary-text',
+  default: 'border-border bg-muted text-secondary-text',
 };
 
 const formatScore = (value?: number | null): string => {
@@ -109,7 +109,7 @@ const CompactChip: React.FC<{ children: React.ReactNode; tone?: CandidateDecisio
 );
 
 const ScoreBlock: React.FC<{ label?: string; value?: number | null; note?: string }> = ({ label = '入池优先级', value, note }) => (
-  <div className="inline-flex min-w-[80px] flex-col rounded-md border border-border/70 bg-surface-2 px-2 py-1.5">
+  <div className="inline-flex min-w-[80px] flex-col rounded-md border border-border bg-muted px-2 py-1.5">
     <span className={cn('font-mono text-sm font-semibold', scoreColor(value))}>{formatScore(value)}</span>
     <span className="mt-0.5 text-xs leading-4 text-muted-text">{label}</span>
     {note ? <span className="sr-only">{note}</span> : null}
@@ -240,9 +240,9 @@ export const CandidateDecisionTable: React.FC<CandidateDecisionTableProps> = ({
   }, []);
 
   return (
-    <section className={cn('overflow-hidden rounded-lg border border-border/60 bg-card/80 shadow-sm shadow-black/5', className)}>
+    <section className={cn('overflow-hidden rounded-lg border border-border bg-card ', className)}>
       {/* Header */}
-      <div className="flex flex-col gap-3 border-b border-border/60 bg-surface-2/35 px-5 py-4 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-border bg-background px-5 py-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <Target className="h-4 w-4 text-secondary-text" />
@@ -250,14 +250,14 @@ export const CandidateDecisionTable: React.FC<CandidateDecisionTableProps> = ({
           </div>
           {description ? <p className="mt-1 max-w-2xl text-sm leading-6 text-secondary-text">{description}</p> : null}
         </div>
-        <div className="inline-flex h-8 items-center rounded-md border border-border/60 bg-card px-3 text-sm font-medium text-secondary-text">
+        <div className="inline-flex h-8 items-center rounded-md border border-border bg-card px-3 text-sm font-medium text-secondary-text">
           {rows.length} 只
         </div>
       </div>
 
       {/* Card List */}
       {rows.length ? (
-        <div className="divide-y divide-border/50">
+        <div className="divide-y divide-border/70">
           {rows.map((item, index) => {
             const rowKey = item.id || item.code;
             const isExpanded = expandedCode === rowKey;
@@ -326,7 +326,7 @@ export const CandidateDecisionTable: React.FC<CandidateDecisionTableProps> = ({
                   </div>
                   <button
                     type="button"
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border/60 bg-surface-2 px-2.5 py-1.5 text-xs text-secondary-text transition hover:bg-hover hover:text-foreground"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-muted px-2.5 py-1.5 text-xs text-secondary-text transition hover:bg-hover hover:text-foreground"
                     onClick={() => handleToggle(rowKey)}
                     aria-expanded={isExpanded}
                   >
@@ -338,7 +338,7 @@ export const CandidateDecisionTable: React.FC<CandidateDecisionTableProps> = ({
 
                 {/* Expanded Evidence Panel */}
                 {isExpanded ? (
-                  <div ref={expandRef} className="mt-4 rounded-lg border border-border/50 bg-surface-2/35 p-4">
+                  <div ref={expandRef} className="mt-4 rounded-lg border border-border bg-background p-4">
                     {(() => {
                       const evidence = item.evidence || [];
                       const metrics = unique(item.metricHighlights);
@@ -382,7 +382,7 @@ export const CandidateDecisionTable: React.FC<CandidateDecisionTableProps> = ({
                             ) : null}
                             <div>
                               <div className="mb-1.5 text-xs font-semibold text-foreground">动作依据</div>
-                              <p className="rounded-md border border-border/60 bg-card/75 px-3 py-2 text-xs leading-5 text-secondary-text">
+                              <p className="rounded-md border border-border bg-card px-3 py-2 text-xs leading-5 text-secondary-text">
                                 {item.action.reason || item.detailNote || '候选池阶段只代表值得继续取证。'}
                               </p>
                             </div>

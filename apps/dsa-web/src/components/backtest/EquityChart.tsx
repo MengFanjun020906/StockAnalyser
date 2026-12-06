@@ -8,7 +8,17 @@ type EquityChartProps = {
   height?: number;
 };
 
-const BENCHMARK_COLORS = ['#a78bfa', '#f59e0b', '#34d399', '#f472b6'];
+const BENCHMARK_COLORS = ['#7a8b5c', '#c9a24a', '#8a7fae', '#5f8fa3'];
+const CHART_COLORS = {
+  equity: '#d4785b',
+  equityArea: 'rgba(212, 120, 91, 0.08)',
+  benchmark: '#8a857a',
+  drawdown: '#b84a36',
+  drawdownArea: 'rgba(184, 74, 54, 0.06)',
+  grid: 'rgba(120, 108, 88, 0.12)',
+  axis: 'rgba(120, 108, 88, 0.22)',
+  text: '#8a857a',
+};
 
 export const EquityChart = ({ points, benchmarks = [], height = 320 }: EquityChartProps) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -43,8 +53,8 @@ export const EquityChart = ({ points, benchmarks = [], height = 320 }: EquityCha
         data: points.map((point) => point.equity),
         showSymbol: false,
         smooth: false,
-        lineStyle: { color: '#22d3ee', width: 2 },
-        areaStyle: { color: 'rgba(34, 211, 238, 0.10)' },
+        lineStyle: { color: CHART_COLORS.equity, width: 2 },
+        areaStyle: { color: CHART_COLORS.equityArea },
       },
     ];
     if (hasBenchmark) {
@@ -54,7 +64,7 @@ export const EquityChart = ({ points, benchmarks = [], height = 320 }: EquityCha
         data: points.map((point) => point.benchmarkValue ?? null),
         showSymbol: false,
         smooth: false,
-        lineStyle: { color: '#a78bfa', width: 1.5, type: 'dashed' },
+        lineStyle: { color: CHART_COLORS.benchmark, width: 1.5, type: 'dashed' },
       });
     }
     benchmarks.forEach((benchmark, index) => {
@@ -80,33 +90,40 @@ export const EquityChart = ({ points, benchmarks = [], height = 320 }: EquityCha
       yAxisIndex: 1,
       data: points.map((point) => point.drawdownPct),
       showSymbol: false,
-      lineStyle: { color: '#fb7185', width: 1 },
-      areaStyle: { color: 'rgba(251, 113, 133, 0.06)' },
+      lineStyle: { color: CHART_COLORS.drawdown, width: 1 },
+      areaStyle: { color: CHART_COLORS.drawdownArea },
     });
     const option: echarts.EChartsOption = {
       animation: false,
       backgroundColor: 'transparent',
-      tooltip: { trigger: 'axis', valueFormatter: (value) => (typeof value === 'number' ? value.toFixed(2) : String(value)) },
-      legend: { top: 0, textStyle: { color: '#94a3b8' } },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: '#ffffff',
+        borderColor: '#e6e2d8',
+        textStyle: { color: '#28251f', fontSize: 12 },
+        valueFormatter: (value) => (typeof value === 'number' ? value.toFixed(2) : String(value)),
+      },
+      legend: { top: 0, icon: 'roundRect', itemWidth: 10, itemHeight: 3, textStyle: { color: CHART_COLORS.text, fontSize: 11 } },
       grid: { left: 56, right: 56, top: 36, bottom: 28 },
       xAxis: {
         type: 'category',
         boundaryGap: false,
         data: points.map((point) => point.session),
-        axisLabel: { color: '#64748b' },
-        axisLine: { lineStyle: { color: 'rgba(148, 163, 184, 0.2)' } },
+        axisLabel: { color: CHART_COLORS.text },
+        axisLine: { lineStyle: { color: CHART_COLORS.axis } },
+        axisTick: { show: false },
       },
       yAxis: [
         {
           type: 'value',
           scale: true,
-          axisLabel: { color: '#64748b' },
-          splitLine: { lineStyle: { color: 'rgba(148, 163, 184, 0.10)' } },
+          axisLabel: { color: CHART_COLORS.text },
+          splitLine: { lineStyle: { color: CHART_COLORS.grid } },
         },
         {
           type: 'value',
           max: 0,
-          axisLabel: { color: '#fb7185', formatter: '{value}%' },
+          axisLabel: { color: CHART_COLORS.drawdown, formatter: '{value}%' },
           splitLine: { show: false },
         },
       ],

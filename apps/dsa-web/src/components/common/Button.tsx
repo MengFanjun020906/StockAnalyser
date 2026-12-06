@@ -1,44 +1,71 @@
 import React from 'react';
 import { cn } from '../../utils/cn';
 
+type ButtonVariant =
+  | 'primary'
+  | 'secondary'
+  | 'outline'
+  | 'ghost'
+  | 'gradient'
+  | 'danger'
+  | 'danger-subtle'
+  | 'settings-primary'
+  | 'settings-secondary'
+  | 'action-primary'
+  | 'action-secondary'
+  | 'home-action-ai'
+  | 'home-action-report';
+
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: 'primary' | 'secondary' | 'outline' | 'ghost' | 'gradient' | 'danger' | 'danger-subtle' | 'settings-primary' | 'settings-secondary' | 'action-primary' | 'action-secondary' | 'home-action-ai' | 'home-action-report';
+  variant?: ButtonVariant;
   size?: 'xsm' | 'sm' | 'md' | 'lg' | 'xl';
   isLoading?: boolean;
   /** Custom loading text. */
   loadingText?: string;
+  /** Kept for API compatibility; shadows are no longer used. */
   glow?: boolean;
 }
 
 const BUTTON_SIZE_STYLES = {
-  xsm: 'h-6 rounded-lg px-2 text-sm',
-  sm: 'h-9 rounded-lg px-3 text-sm',
-  md: 'h-10 rounded-xl px-4 text-sm',
-  lg: 'h-11 rounded-xl px-5 text-sm',
+  xsm: 'h-6 rounded-md px-2 text-xs',
+  sm: 'h-8 rounded-md px-3 text-[13px]',
+  md: 'h-9 rounded-lg px-3.5 text-[13px]',
+  lg: 'h-10 rounded-lg px-4 text-sm',
   xl: 'h-12 rounded-xl px-6 text-sm',
 } as const;
 
-const ACTION_AI_STYLES = 'bg-[var(--home-action-ai-bg)] border border-[var(--home-action-ai-border)] text-[var(--home-action-ai-text)] hover:bg-[var(--home-action-ai-hover-bg)]';
-const ACTION_REPORT_STYLES = 'bg-[var(--home-action-report-bg)] border border-[var(--home-action-report-border)] text-[var(--home-action-report-text)] hover:bg-[var(--home-action-report-hover-bg)]';
+const SOLID_PRIMARY =
+  'border border-primary bg-primary text-primary-foreground hover:bg-primary/90 hover:border-primary/90';
 
-const BUTTON_VARIANT_STYLES = {
-  primary: 'border border-cyan/30 bg-primary-gradient text-primary-foreground shadow-lg shadow-cyan/20 hover:brightness-105',
-  secondary: 'border border-border/70 bg-card text-foreground shadow-soft-card hover:bg-hover',
-  'settings-primary': 'border settings-button-primary hover:brightness-105 hover:shadow-xl',
-  'settings-secondary': 'border settings-button-secondary hover:translate-y-[-1px]',
-  outline: 'border border-cyan/25 bg-transparent text-cyan hover:bg-cyan/10',
-  ghost: 'border border-transparent bg-transparent text-secondary-text hover:bg-hover hover:text-foreground',
-  gradient: 'border border-cyan/20 bg-gradient-to-r from-cyan to-purple text-primary-foreground shadow-lg shadow-cyan/20 hover:brightness-105',
-  danger: 'border border-danger/40 bg-danger text-destructive-foreground shadow-lg shadow-danger/20 hover:brightness-105',
-  'danger-subtle': 'border border-danger/60 bg-danger/10 text-danger hover:bg-danger/15',
-  'action-primary': ACTION_AI_STYLES,
-  'action-secondary': ACTION_REPORT_STYLES,
-  'home-action-ai': ACTION_AI_STYLES,
-  'home-action-report': ACTION_REPORT_STYLES,
-} as const;
+const BUTTON_VARIANT_STYLES: Record<ButtonVariant, string> = {
+  primary: SOLID_PRIMARY,
+  secondary:
+    'border border-border bg-card text-foreground hover:bg-muted hover:border-foreground/20',
+  outline:
+    'border border-primary/35 bg-transparent text-primary-text hover:bg-primary-soft',
+  ghost:
+    'border border-transparent bg-transparent text-secondary-text hover:bg-muted hover:text-foreground',
+  gradient: SOLID_PRIMARY,
+  danger:
+    'border border-danger bg-danger text-white hover:bg-danger/90',
+  'danger-subtle':
+    'border border-danger/25 bg-danger/5 text-danger hover:bg-danger/10',
+  'settings-primary': SOLID_PRIMARY,
+  'settings-secondary':
+    'border border-border bg-card text-foreground hover:bg-muted',
+  'action-primary':
+    'border border-primary/25 bg-primary-soft text-primary-text hover:bg-primary/10',
+  'action-secondary':
+    'border border-border bg-card text-secondary-text hover:bg-muted hover:text-foreground',
+  'home-action-ai':
+    'border border-primary/25 bg-primary-soft text-primary-text hover:bg-primary/10',
+  'home-action-report':
+    'border border-border bg-card text-secondary-text hover:bg-muted hover:text-foreground',
+};
 
 /**
- * Button component with multiple variants and terminal-inspired styling.
+ * Flat, warm-paper button. Solid terracotta for the primary action,
+ * quiet outlined surfaces for everything else.
  */
 export const Button: React.FC<ButtonProps> = ({
   children,
@@ -46,26 +73,24 @@ export const Button: React.FC<ButtonProps> = ({
   size = 'md',
   isLoading = false,
   loadingText = '处理中...',
-  glow = false,
+  glow,
   className = '',
   disabled,
   type = 'button',
   ...props
 }) => {
-  const glowStyles = glow ? 'shadow-glow-cyan settings-glow-cyan-hover' : '';
-
+  void glow; // accepted for API compatibility, intentionally unused
   return (
     <button
       type={type}
       aria-busy={isLoading || undefined}
       data-variant={variant}
       className={cn(
-        'inline-flex cursor-pointer items-center justify-center gap-2 font-medium transition-all duration-200',
-        'focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-cyan/15 focus-visible:ring-offset-0',
-        'disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 disabled:transform-none',
+        'inline-flex cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap font-medium transition-colors duration-150',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 focus-visible:ring-offset-1 focus-visible:ring-offset-background',
+        'disabled:pointer-events-none disabled:opacity-45',
         BUTTON_SIZE_STYLES[size],
         BUTTON_VARIANT_STYLES[variant],
-        glowStyles,
         className,
       )}
       disabled={disabled || isLoading}
@@ -74,7 +99,7 @@ export const Button: React.FC<ButtonProps> = ({
       {isLoading ? (
         <span className="flex items-center justify-center gap-2">
           <svg
-            className="h-4 w-4 animate-spin text-current"
+            className="h-3.5 w-3.5 animate-spin"
             xmlns="http://www.w3.org/2000/svg"
             fill="none"
             viewBox="0 0 24 24"
@@ -88,7 +113,7 @@ export const Button: React.FC<ButtonProps> = ({
               strokeWidth="4"
             />
             <path
-              className="opacity-75"
+              className="opacity-80"
               fill="currentColor"
               d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
             />

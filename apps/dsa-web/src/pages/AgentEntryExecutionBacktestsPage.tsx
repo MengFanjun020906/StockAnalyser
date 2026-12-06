@@ -1,11 +1,27 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as echarts from 'echarts';
-import { Activity, BarChart3, CalendarDays, ChevronLeft, ChevronRight, CloudDownload, Database, Filter, GitCompareArrows, Percent, RefreshCw, Search, Target, Trophy } from 'lucide-react';
+import { Activity, BarChart3, CalendarDays, ChevronLeft, ChevronRight, CloudDownload, Database, Filter, GitCompareArrows, Percent, RefreshCw, Search } from 'lucide-react';
 import { agentEntryExecutionBacktestsApi, type EntryExecutionBacktestBuildResult, type EntryExecutionBacktestResponse, type EntryExecutionBacktestRow, type EntryExecutionDailyBar, type EntryExecutionMinuteSyncResponse, type EntryExecutionStrategyMetrics, type EntryExecutionStrategyResult, type EntryExecutionTradePlan } from '../api/agentEntryExecutionBacktests';
 import type { ParsedApiError } from '../api/error';
 import { getParsedApiError } from '../api/error';
-import { ApiErrorAlert, Badge, EmptyState, StatCard } from '../components/common';
+import {
+  ApiErrorAlert,
+  AppPage,
+  Badge,
+  Button,
+  Card,
+  Drawer,
+  EmptyState,
+  Field,
+  InlineAlert,
+  Input,
+  KeyValueList,
+  PageHeader,
+  SectionCard,
+  Select,
+  StatCard,
+} from '../components/common';
 import { cn } from '../utils/cn';
 
 const strategyOptions = [
@@ -25,9 +41,9 @@ const strategyLabels: Record<string, string> = {
 };
 
 const klineLegendItems = [
-  { label: '当前策略入场', className: 'bg-cyan', text: '入' },
+  { label: '当前策略入场', className: 'bg-primary', text: '入' },
   { label: '当前策略出场', className: 'bg-warning', text: '出' },
-  { label: 'AI 入场区', className: 'bg-cyan/25' },
+  { label: 'AI 入场区', className: 'bg-primary/25' },
   { label: '止盈 / 止损线', className: 'bg-danger/70' },
 ];
 
@@ -122,41 +138,40 @@ function reasonLabel(value?: string | null): string {
 const StrategyBars: React.FC<{ summary: EntryExecutionBacktestResponse['summary'] }> = ({ summary }) => {
   const avg = summary.avgPnlPct || {};
   const counts = summary.strategyCounts || {};
+  // Normalize the bars against the largest absolute average so the four strategies
+  // stay comparable instead of every bar saturating at full width.
+  const maxAbs = Math.max(
+    ...comparisonStrategies.map((strategy) => Math.abs(Number(avg[strategy]) || 0)),
+    0.01,
+  );
   return (
-    <div className="border border-border/70 bg-card/60 p-4">
-      <div className="mb-3 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
-          <GitCompareArrows className="h-4 w-4 text-cyan" />
-          四套策略平均收益
-        </div>
-        <span className="text-xs text-secondary-text">按当前日期/筛选结果汇总</span>
-      </div>
+    <SectionCard title="四套策略平均收益" description="按当前日期与筛选结果汇总">
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         {comparisonStrategies.map((strategy) => {
           const value = avg[strategy];
           const hasValue = value != null && Number.isFinite(Number(value));
           const positive = Number(value) > 0;
           return (
-            <div key={strategy} className="border border-border/60 bg-elevated/50 p-3">
-              <div className="mb-2 flex items-center justify-between gap-3 text-xs">
-                <span className="font-medium text-secondary-text">{strategyLabels[strategy] || strategy}</span>
-                <span className="tabular-nums text-secondary-text">{counts[strategy] ?? 0} 样本</span>
+            <div key={strategy} className="rounded-lg border border-border bg-background p-3">
+              <div className="mb-1.5 flex items-center justify-between gap-3">
+                <span className="text-[12px] font-medium text-secondary-text">{strategyLabels[strategy] || strategy}</span>
+                <span className="text-[11px] tabular-nums text-muted-text">{counts[strategy] ?? 0} 样本</span>
               </div>
-              <div className={cn('text-2xl font-semibold tabular-nums', positive ? 'text-danger' : Number(value) < 0 ? 'text-success' : 'text-foreground')}>
+              <div className={cn('text-xl font-semibold tabular-nums tracking-tight', positive ? 'text-danger' : Number(value) < 0 ? 'text-success' : 'text-foreground')}>
                 {fmtPct(value)}
               </div>
-              <div className="mt-2 h-1.5 bg-muted">
+              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted">
                 <div
-                  className={cn('h-1.5', hasValue ? (positive ? 'bg-danger' : 'bg-success') : 'bg-border')}
-                  style={{ width: `${hasValue ? Math.min(100, Math.max(10, Math.abs(Number(value)) * 6)) : 100}%` }}
+                  className={cn('h-full rounded-full', hasValue ? (positive ? 'bg-danger/70' : 'bg-success/70') : 'bg-border')}
+                  style={{ width: `${hasValue ? Math.max(4, (Math.abs(Number(value)) / maxAbs) * 100) : 100}%` }}
                 />
               </div>
-              <div className="mt-2 text-xs text-secondary-text">{hasValue ? '已成交策略样本均值' : '暂无成交样本'}</div>
+              <div className="mt-1.5 text-[11px] text-muted-text">{hasValue ? '已成交策略样本均值' : '暂无成交样本'}</div>
             </div>
           );
         })}
       </div>
-    </div>
+    </SectionCard>
   );
 };
 
@@ -173,20 +188,16 @@ const SystemMetricsOverview: React.FC<{
   const selectedMetrics = metrics[selectedStrategy] || {};
 
   return (
-    <div className="border border-border/70 bg-card/60 p-4">
-      <div className="mb-4 flex flex-col gap-1 md:flex-row md:items-end md:justify-between">
-        <div>
-          <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
-            <Trophy className="h-4 w-4 text-cyan" />
-            {title}
-          </div>
-          <div className="mt-1 text-xs text-secondary-text">{description}</div>
-        </div>
-        <div className="text-xs text-secondary-text">
-          最佳策略 <span className="font-medium text-foreground">{strategyLabels[bestStrategy] || bestStrategy}</span>
-        </div>
-      </div>
-
+    <SectionCard
+      title={title}
+      description={description}
+      actions={(
+        <span className="flex items-center gap-2 text-[12px] text-secondary-text">
+          最佳策略
+          <Badge variant="info">{strategyLabels[bestStrategy] || bestStrategy}</Badge>
+        </span>
+      )}
+    >
       <div className="grid gap-3 md:grid-cols-4">
         <StatCard
           label="最佳策略累计 PnL"
@@ -215,42 +226,42 @@ const SystemMetricsOverview: React.FC<{
         />
       </div>
 
-      <div className="mt-4 overflow-x-auto border border-border/60">
-        <table className="min-w-[980px] divide-y divide-border/50 text-sm">
-          <thead className="bg-elevated/70 text-xs uppercase tracking-[0.08em] text-secondary-text">
+      <div className="mt-4 overflow-x-auto rounded-lg border border-border">
+        <table className="ds-table min-w-[980px]">
+          <thead>
             <tr>
-              <th className="px-3 py-2 text-left">策略</th>
-              <th className="px-3 py-2 text-right">成交/样本</th>
-              <th className="px-3 py-2 text-right">成交率</th>
-              <th className="px-3 py-2 text-right">胜率</th>
-              <th className="px-3 py-2 text-right">累计 PnL</th>
-              <th className="px-3 py-2 text-right">平均 PnL</th>
-              <th className="px-3 py-2 text-right">中位 PnL</th>
-              <th className="px-3 py-2 text-right">最好/最差</th>
-              <th className="px-3 py-2 text-right">盈亏比</th>
+              <th>策略</th>
+              <th className="ds-table-num">成交/样本</th>
+              <th className="ds-table-num">成交率</th>
+              <th className="ds-table-num">胜率</th>
+              <th className="ds-table-num">累计 PnL</th>
+              <th className="ds-table-num">平均 PnL</th>
+              <th className="ds-table-num">中位 PnL</th>
+              <th className="ds-table-num">最好/最差</th>
+              <th className="ds-table-num">盈亏比</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-border/50">
+          <tbody>
             {comparisonStrategies.map((strategy) => {
               const item = metrics[strategy] || {} as EntryExecutionStrategyMetrics;
               return (
-                <tr key={strategy} className={cn('hover:bg-hover/60', strategy === bestStrategy ? 'bg-cyan/5' : '')}>
-                  <td className="px-3 py-2 font-medium text-foreground">{strategyLabels[strategy] || strategy}</td>
-                  <td className="px-3 py-2 text-right tabular-nums text-secondary-text">{fmtCount(item.filled)} / {fmtCount(item.total)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums text-secondary-text">{fmtPct(item.fillRatePct)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums text-secondary-text">{fmtPct(item.winRatePct)}</td>
-                  <td className={cn('px-3 py-2 text-right font-semibold tabular-nums', pnlClass(item.compoundedPnlPct))}>{fmtPct(item.compoundedPnlPct)}</td>
-                  <td className={cn('px-3 py-2 text-right tabular-nums', pnlClass(item.avgPnlPct))}>{fmtPct(item.avgPnlPct)}</td>
-                  <td className={cn('px-3 py-2 text-right tabular-nums', pnlClass(item.medianPnlPct))}>{fmtPct(item.medianPnlPct)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums text-secondary-text">{fmtPct(item.bestPnlPct)} / {fmtPct(item.worstPnlPct)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums text-secondary-text">{item.payoffRatio != null ? Number(item.payoffRatio).toFixed(2) : '--'}</td>
+                <tr key={strategy} className={strategy === bestStrategy ? 'bg-primary-soft/60' : ''}>
+                  <td className="font-medium text-foreground">{strategyLabels[strategy] || strategy}</td>
+                  <td className="ds-table-num tabular-nums">{fmtCount(item.filled)} / {fmtCount(item.total)}</td>
+                  <td className="ds-table-num tabular-nums">{fmtPct(item.fillRatePct)}</td>
+                  <td className="ds-table-num tabular-nums">{fmtPct(item.winRatePct)}</td>
+                  <td className={cn('ds-table-num font-semibold tabular-nums', pnlClass(item.compoundedPnlPct))}>{fmtPct(item.compoundedPnlPct)}</td>
+                  <td className={cn('ds-table-num tabular-nums', pnlClass(item.avgPnlPct))}>{fmtPct(item.avgPnlPct)}</td>
+                  <td className={cn('ds-table-num tabular-nums', pnlClass(item.medianPnlPct))}>{fmtPct(item.medianPnlPct)}</td>
+                  <td className="ds-table-num tabular-nums">{fmtPct(item.bestPnlPct)} / {fmtPct(item.worstPnlPct)}</td>
+                  <td className="ds-table-num tabular-nums">{item.payoffRatio != null ? Number(item.payoffRatio).toFixed(2) : '--'}</td>
                 </tr>
               );
             })}
           </tbody>
         </table>
       </div>
-    </div>
+    </SectionCard>
   );
 };
 
@@ -268,55 +279,37 @@ const DatePager: React.FC<{
   const canGoNewer = dateIndex > 0;
   const safeTotalPages = Math.max(1, totalPages || 1);
   return (
-    <div className="flex flex-col gap-3 border border-border/70 bg-card/60 p-3 md:flex-row md:items-center md:justify-between">
-      <div className="flex items-center gap-2 text-sm text-secondary-text">
-        <CalendarDays className="h-4 w-4 text-cyan" />
-        <span>
-          当前日期 <span className="font-medium text-foreground">{decisionDate || '全部日期'}</span>
-          {' · '}共 <span className="font-medium text-foreground">{total}</span> 条
-          {' · '}第 <span className="font-medium text-foreground">{page}/{safeTotalPages}</span> 页
-        </span>
+    <Card padding="sm">
+      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div className="flex items-center gap-2 text-[12px] text-secondary-text">
+          <CalendarDays className="h-4 w-4 text-muted-text" />
+          <span>
+            当前日期 <span className="font-medium text-foreground">{decisionDate || '全部日期'}</span>
+            {' · '}共 <span className="font-medium text-foreground">{total}</span> 条
+            {' · '}第 <span className="font-medium text-foreground">{page}/{safeTotalPages}</span> 页
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={() => onDateChange(availableDates[dateIndex + 1])} disabled={!canGoOlder}>
+            <ChevronLeft className="h-4 w-4" />
+            前一日期
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => onDateChange(availableDates[dateIndex - 1])} disabled={!canGoNewer}>
+            后一日期
+            <ChevronRight className="h-4 w-4" />
+          </Button>
+          <span className="mx-1 h-5 w-px bg-border" />
+          <Button variant="secondary" size="sm" onClick={() => onPageChange(Math.max(1, page - 1))} disabled={page <= 1}>
+            <ChevronLeft className="h-4 w-4" />
+            上一页
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => onPageChange(Math.min(safeTotalPages, page + 1))} disabled={page >= safeTotalPages}>
+            下一页
+            <ChevronRight className="h-4 w-4" />
+          </Button>
+        </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          className="btn-secondary inline-flex h-9 items-center gap-1 px-3"
-          onClick={() => onDateChange(availableDates[dateIndex + 1])}
-          disabled={!canGoOlder}
-        >
-          <ChevronLeft className="h-4 w-4" />
-          前一日期
-        </button>
-        <button
-          type="button"
-          className="btn-secondary inline-flex h-9 items-center gap-1 px-3"
-          onClick={() => onDateChange(availableDates[dateIndex - 1])}
-          disabled={!canGoNewer}
-        >
-          后一日期
-          <ChevronRight className="h-4 w-4" />
-        </button>
-        <span className="mx-1 h-5 w-px bg-border/70" />
-        <button
-          type="button"
-          className="btn-secondary inline-flex h-9 items-center gap-1 px-3"
-          onClick={() => onPageChange(Math.max(1, page - 1))}
-          disabled={page <= 1}
-        >
-          <ChevronLeft className="h-4 w-4" />
-          上一页
-        </button>
-        <button
-          type="button"
-          className="btn-secondary inline-flex h-9 items-center gap-1 px-3"
-          onClick={() => onPageChange(Math.min(safeTotalPages, page + 1))}
-          disabled={page >= safeTotalPages}
-        >
-          下一页
-          <ChevronRight className="h-4 w-4" />
-        </button>
-      </div>
-    </div>
+    </Card>
   );
 };
 
@@ -325,7 +318,11 @@ const EntryExecutionKlineChart: React.FC<{
   plan?: EntryExecutionTradePlan;
   result: EntryExecutionStrategyResult;
   strategyName: string;
-}> = ({ bars = [], plan = {}, result, strategyName }) => {
+  /** Chart body height, e.g. "h-[170px]" in a table cell or "h-[300px]" in a drawer. */
+  heightClass?: string;
+  /** Render at the container width instead of a fixed 360px column. */
+  fullWidth?: boolean;
+}> = ({ bars = [], plan = {}, result, strategyName, heightClass = 'h-[170px]', fullWidth = false }) => {
   const ref = useRef<HTMLDivElement | null>(null);
   const usableBars = useMemo(() => bars
     .filter((bar) => bar.date && Number.isFinite(Number(bar.high)) && Number.isFinite(Number(bar.low)) && Number.isFinite(Number(bar.close)))
@@ -343,7 +340,7 @@ const EntryExecutionKlineChart: React.FC<{
     ]);
     const hasEntryRange = plan.entryZoneLow != null && plan.entryZoneHigh != null
       && Math.abs(Number(plan.entryZoneHigh) - Number(plan.entryZoneLow)) > 0.0001;
-    const entryLineColor = '#38bdf8';
+    const entryLineColor = '#C4703F';
     const markLines = [
       plan.entryZoneHigh != null ? {
         yAxis: Number(plan.entryZoneHigh),
@@ -360,22 +357,22 @@ const EntryExecutionKlineChart: React.FC<{
       plan.takeProfitPrice != null ? {
         yAxis: Number(plan.takeProfitPrice),
         name: '止盈',
-        lineStyle: { color: '#ef4444', type: 'dashed', width: 1.2 },
-        label: { color: '#ef4444', formatter: `TP ${fmtPrice(plan.takeProfitPrice)}` },
+        lineStyle: { color: '#B84A36', type: 'dashed', width: 1.2 },
+        label: { color: '#B84A36', formatter: `TP ${fmtPrice(plan.takeProfitPrice)}` },
       } : null,
       plan.stopLossPrice != null ? {
         yAxis: Number(plan.stopLossPrice),
         name: '止损',
-        lineStyle: { color: '#22c55e', type: 'dashed', width: 1.2 },
-        label: { color: '#22c55e', formatter: `SL ${fmtPrice(plan.stopLossPrice)}` },
+        lineStyle: { color: '#2E7A5B', type: 'dashed', width: 1.2 },
+        label: { color: '#2E7A5B', formatter: `SL ${fmtPrice(plan.stopLossPrice)}` },
       } : null,
     ].filter(Boolean);
     const entryArea = hasEntryRange
       ? [[
         {
           yAxis: Number(plan.entryZoneHigh),
-          itemStyle: { color: 'rgba(14, 165, 233, 0.14)' },
-          label: { color: '#38bdf8', formatter: 'AI 入场区' },
+          itemStyle: { color: 'rgba(196, 112, 63, 0.12)' },
+          label: { color: '#C4703F', formatter: 'AI 入场区' },
         },
         { yAxis: Number(plan.entryZoneLow) },
       ]]
@@ -389,7 +386,7 @@ const EntryExecutionKlineChart: React.FC<{
     chart.setOption({
       backgroundColor: 'transparent',
       animation: false,
-      grid: { left: 44, right: 54, top: 18, bottom: 30 },
+      grid: { left: 44, right: 54, top: 18, bottom: 52 },
       tooltip: {
         trigger: 'axis',
         axisPointer: { type: 'cross' },
@@ -410,21 +407,21 @@ const EntryExecutionKlineChart: React.FC<{
       xAxis: {
         type: 'category',
         data: dates,
-        axisLine: { lineStyle: { color: '#64748b' } },
-        axisLabel: { color: '#64748b', fontSize: 10 },
+        axisLine: { lineStyle: { color: '#8A857A' } },
+        axisLabel: { color: '#8A857A', fontSize: 10, hideOverlap: true, margin: 8 },
       },
       yAxis: {
         scale: true,
-        splitLine: { lineStyle: { color: 'rgba(148,163,184,0.16)' } },
-        axisLabel: { color: '#64748b', fontSize: 10 },
+        splitLine: { lineStyle: { color: 'rgba(138,133,122,0.18)' } },
+        axisLabel: { color: '#8A857A', fontSize: 10 },
       },
-      dataZoom: [{ type: 'inside' }, { type: 'slider', height: 14, bottom: 2 }],
+      dataZoom: [{ type: 'inside' }, { type: 'slider', height: 14, bottom: 4 }],
       series: [
         {
           name: '日K',
           type: 'candlestick',
           data: values,
-          itemStyle: { color: '#ef4444', color0: '#22c55e', borderColor: '#ef4444', borderColor0: '#22c55e' },
+          itemStyle: { color: '#B84A36', color0: '#2E7A5B', borderColor: '#B84A36', borderColor0: '#2E7A5B' },
           markArea: { silent: true, data: entryArea },
           markLine: { symbol: 'none', data: markLines, silent: true },
         },
@@ -434,8 +431,8 @@ const EntryExecutionKlineChart: React.FC<{
           data: marker(result, 'entry'),
           symbol: 'pin',
           symbolSize: 24,
-          itemStyle: { color: '#38bdf8' },
-          label: { show: true, formatter: '入', color: '#0f172a', fontSize: 10, fontWeight: 700 },
+          itemStyle: { color: '#C4703F' },
+          label: { show: true, formatter: '入', color: '#3B362E', fontSize: 10, fontWeight: 700 },
           z: 6,
         },
         {
@@ -444,8 +441,8 @@ const EntryExecutionKlineChart: React.FC<{
           data: marker(result, 'exit'),
           symbol: 'diamond',
           symbolSize: 18,
-          itemStyle: { color: '#f59e0b' },
-          label: { show: true, formatter: '出', color: '#0f172a', fontSize: 10, fontWeight: 700 },
+          itemStyle: { color: '#A07422' },
+          label: { show: true, formatter: '出', color: '#3B362E', fontSize: 10, fontWeight: 700 },
           z: 6,
         },
       ],
@@ -460,12 +457,12 @@ const EntryExecutionKlineChart: React.FC<{
 
   if (!usableBars.length) return <span className="text-xs text-secondary-text">--</span>;
   return (
-    <div className="w-[360px]">
-      <div ref={ref} className="h-[170px] w-full" data-testid="entry-execution-kline" />
+    <div className={fullWidth ? 'w-full min-w-0' : 'w-[360px]'}>
+      <div ref={ref} className={cn('w-full', heightClass)} data-testid="entry-execution-kline" />
       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] leading-4 text-secondary-text">
         {klineLegendItems.map((item) => (
           <span key={item.label} className="inline-flex items-center gap-1">
-            <span className={cn('inline-flex h-3 w-3 items-center justify-center text-[8px] font-bold leading-none text-slate-950', item.text ? 'rounded-sm' : '', item.className)}>
+            <span className={cn('inline-flex h-3 w-3 items-center justify-center text-[8px] font-bold leading-none text-primary-foreground', item.text ? 'rounded-sm' : '', item.className)}>
               {item.text || ''}
             </span>
             {item.label}
@@ -476,27 +473,30 @@ const EntryExecutionKlineChart: React.FC<{
   );
 };
 
-const EntryBacktestTable: React.FC<{ rows: EntryExecutionBacktestRow[]; strategy: string }> = ({ rows, strategy }) => {
+const EntryBacktestTable: React.FC<{
+  rows: EntryExecutionBacktestRow[];
+  strategy: string;
+  onOpen: (row: EntryExecutionBacktestRow) => void;
+}> = ({ rows, strategy, onOpen }) => {
   const selectedStrategy = strategy || 'strict_ai_entry';
   return (
-    <div className="overflow-hidden border border-border/70 bg-card/70">
+    <Card padding="none" className="overflow-hidden">
       <div className="overflow-x-auto">
-        <table className="min-w-[1740px] divide-y divide-border/60 text-sm">
-          <thead className="bg-elevated/70 text-xs uppercase tracking-[0.08em] text-secondary-text">
+        <table className="ds-table min-w-[1180px]">
+          <thead>
             <tr>
-              <th className="w-[96px] px-4 py-3 text-left">日期</th>
-              <th className="w-[120px] px-4 py-3 text-left">标的</th>
-              <th className="w-[170px] px-4 py-3 text-left">入场区间</th>
-              <th className="w-[150px] px-4 py-3 text-left">信号有效期</th>
-              <th className="w-[96px] px-4 py-3 text-left">数据</th>
-              <th className="w-[110px] px-4 py-3 text-left">策略状态</th>
-              <th className="w-[96px] px-4 py-3 text-right">收益</th>
-              <th className="w-[190px] px-4 py-3 text-left">退出</th>
-              <th className="w-[380px] px-4 py-3 text-left">交互日K</th>
-              <th className="w-[140px] px-4 py-3 text-left">追踪</th>
+              <th className="w-[96px]">日期</th>
+              <th className="w-[120px]">标的</th>
+              <th className="w-[170px]">入场区间</th>
+              <th className="w-[150px]">信号有效期</th>
+              <th className="w-[96px]">数据</th>
+              <th className="w-[110px]">策略状态</th>
+              <th className="w-[96px] ds-table-num">收益</th>
+              <th className="w-[190px]">退出</th>
+              <th className="w-[120px] text-right">明细</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-border/50">
+          <tbody>
             {rows.map((row) => {
               const plan = row.tradePlan || {};
               const result = strategyResult(row, selectedStrategy);
@@ -506,41 +506,47 @@ const EntryBacktestTable: React.FC<{ rows: EntryExecutionBacktestRow[]; strategy
                 ? `${strategyLabels[selectedStrategy] || selectedStrategy} ${fmtPrice(result.entryPrice)}`
                 : `${strategyLabels[selectedStrategy] || selectedStrategy} --`;
               return (
-                <tr key={`${row.traceId}-${row.tsCode}-${row.rank}`} className="hover:bg-hover/70">
-                  <td className="whitespace-nowrap px-4 py-3 text-secondary-text">{row.decisionDate || '--'}</td>
-                  <td className="px-4 py-3">
+                <tr
+                  key={`${row.traceId}-${row.tsCode}-${row.rank}`}
+                  className="cursor-pointer"
+                  onClick={() => onOpen(row)}
+                >
+                  <td className="whitespace-nowrap">{row.decisionDate || '--'}</td>
+                  <td>
                     <div className="font-medium text-foreground">{row.tsCode || '--'}</div>
-                    <div className="text-xs text-secondary-text">{row.name || `rank ${row.rank ?? '-'}`}</div>
+                    <div className="text-[11px] text-muted-text">{row.name || `rank ${row.rank ?? '-'}`}</div>
                   </td>
-                  <td className="px-4 py-3">
+                  <td>
                     <div className="text-foreground">{fmtPrice(plan.entryZoneLow)} - {fmtPrice(plan.entryZoneHigh)}</div>
-                    <div className="text-xs text-cyan">{strategyEntryLabel}</div>
-                    <div className="text-xs text-secondary-text">SL {fmtPrice(plan.stopLossPrice)} / TP {fmtPrice(plan.takeProfitPrice)}</div>
+                    <div className="text-[11px] text-primary-text">{strategyEntryLabel}</div>
+                    <div className="text-[11px] text-muted-text">SL {fmtPrice(plan.stopLossPrice)} / TP {fmtPrice(plan.takeProfitPrice)}</div>
                   </td>
-                  <td className="px-4 py-3">
+                  <td>
                     <div className="font-medium text-foreground">{signalValidityLabel(plan)}</div>
-                    <div className="text-xs text-secondary-text">截至 {plan.signalValidUntil || '--'}</div>
-                    <div className="text-xs text-secondary-text">超期未触发则不成交</div>
+                    <div className="text-[11px] text-muted-text">截至 {plan.signalValidUntil || '--'}</div>
+                    <div className="text-[11px] text-muted-text">超期未触发则不成交</div>
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3">
+                  <td className="whitespace-nowrap">
                     <Badge variant={priceDataVariant(priceData.granularity)}>{priceDataLabel(priceData.granularity)}</Badge>
-                    <div className="mt-1 text-xs text-secondary-text">
+                    <div className="mt-1 text-[11px] text-muted-text">
                       {priceData.barCount != null ? `${priceData.barCount} 根` : '--'}
                       {priceData.frequency ? ` / ${priceData.frequency}m` : ''}
                     </div>
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3">
+                  <td className="whitespace-nowrap">
                     <Badge variant={statusVariant(status)}>{statusLabels[status] || status}</Badge>
-                    {result.ambiguousBar ? <div className="mt-1 text-xs text-warning">同日止盈止损，按止损优先</div> : null}
-                    {result.tradeRule === 'cn_t_plus_1' ? <div className="mt-1 text-xs text-secondary-text">A 股 T+1，买入日不判卖出</div> : null}
+                    {result.ambiguousBar ? <div className="mt-1 text-[11px] text-warning">同日止盈止损，按止损优先</div> : null}
+                    {result.tradeRule === 'cn_t_plus_1' ? <div className="mt-1 text-[11px] text-muted-text">A 股 T+1，买入日不判卖出</div> : null}
                   </td>
-                  <td className={cn('whitespace-nowrap px-4 py-3 text-right font-semibold tabular-nums', Number(result.pnlPct) > 0 ? 'text-danger' : Number(result.pnlPct) < 0 ? 'text-success' : 'text-secondary-text')}>
-                    {fmtPct(result.pnlPct)}
-                    <div className="text-xs font-normal text-secondary-text">{result.holdingDays != null ? `${result.holdingDays} 日` : '--'}</div>
+                  <td className="ds-table-num whitespace-nowrap">
+                    <span className={cn('font-semibold tabular-nums', Number(result.pnlPct) > 0 ? 'text-danger' : Number(result.pnlPct) < 0 ? 'text-success' : 'text-secondary-text')}>
+                      {fmtPct(result.pnlPct)}
+                    </span>
+                    <div className="text-[11px] font-normal text-muted-text">{result.holdingDays != null ? `${result.holdingDays} 日` : '--'}</div>
                   </td>
-                  <td className="w-[190px] px-4 py-3">
+                  <td className="w-[190px]">
                     <div className="text-foreground">{reasonLabel(result.exitReason || result.entryReason)}</div>
-                    <div className="mt-1 grid grid-cols-[34px_1fr] gap-x-1 gap-y-0.5 text-xs text-secondary-text">
+                    <div className="mt-1 grid grid-cols-[34px_1fr] gap-x-1 gap-y-0.5 text-[11px] text-muted-text">
                       <span>入</span>
                       <span className="truncate tabular-nums" aria-label={result.entryDate || undefined}>
                         {compactDateTime(result.entryDate)}
@@ -550,18 +556,21 @@ const EntryBacktestTable: React.FC<{ rows: EntryExecutionBacktestRow[]; strategy
                         {compactDateTime(result.exitDate)}
                       </span>
                     </div>
-                    <div className="mt-1 text-xs tabular-nums text-secondary-text">价 {fmtPrice(result.exitPrice)}</div>
+                    <div className="mt-1 text-[11px] tabular-nums text-muted-text">价 {fmtPrice(result.exitPrice)}</div>
                   </td>
-                  <td className="w-[380px] px-4 py-3">
-                    <EntryExecutionKlineChart
-                      bars={priceData.dailyBars}
-                      plan={plan}
-                      result={result}
-                      strategyName={selectedStrategy}
-                    />
-                  </td>
-                  <td className="w-[140px] max-w-[140px] truncate px-4 py-3 text-xs text-secondary-text" aria-label={row.traceId || row.traceDir || undefined}>
-                    {row.traceId || '--'}
+                  <td className="w-[120px] text-right">
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-secondary-text transition-colors hover:border-primary/35 hover:bg-primary-soft hover:text-primary-text focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+                      aria-label={`查看 ${row.tsCode || '该标的'} 的日K与策略明细`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpen(row);
+                      }}
+                    >
+                      日K
+                      <ChevronRight className="h-3 w-3" />
+                    </button>
                   </td>
                 </tr>
               );
@@ -569,7 +578,116 @@ const EntryBacktestTable: React.FC<{ rows: EntryExecutionBacktestRow[]; strategy
           </tbody>
         </table>
       </div>
-    </div>
+    </Card>
+  );
+};
+
+const EntryDetailDrawer: React.FC<{
+  row: EntryExecutionBacktestRow | null;
+  strategy: string;
+  onClose: () => void;
+}> = ({ row, strategy, onClose }) => {
+  const selectedStrategy = strategy || 'strict_ai_entry';
+  const plan = row?.tradePlan || {};
+  const priceData = row?.priceData || {};
+  const selectedResult = row ? strategyResult(row, selectedStrategy) : {};
+  const heading = 'mb-2 text-[13px] font-semibold text-foreground';
+
+  return (
+    <Drawer
+      isOpen={Boolean(row)}
+      onClose={onClose}
+      title={row ? [row.tsCode, row.name].filter(Boolean).join(' ') || '样本明细' : '样本明细'}
+      width="max-w-3xl"
+    >
+      {row ? (
+        <div className="flex flex-col gap-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="history">{row.decisionDate || '--'}</Badge>
+            <Badge variant={priceDataVariant(priceData.granularity)}>{priceDataLabel(priceData.granularity)}</Badge>
+            <Badge variant={statusVariant(selectedResult.status)}>
+              {statusLabels[selectedResult.status || ''] || selectedResult.status || '未知'}
+            </Badge>
+            <span className="ml-auto max-w-[55%] truncate font-mono text-[11px] text-muted-text">
+              {row.traceId || row.traceDir || '--'}
+            </span>
+          </div>
+
+          <div>
+            <h3 className={heading}>入场计划</h3>
+            <KeyValueList
+              items={[
+                { label: '入场区间', value: `${fmtPrice(plan.entryZoneLow)} - ${fmtPrice(plan.entryZoneHigh)}` },
+                { label: '止损价', value: fmtPrice(plan.stopLossPrice), tone: 'danger' },
+                { label: '止盈价', value: fmtPrice(plan.takeProfitPrice), tone: 'success' },
+                { label: '信号有效期', value: signalValidityLabel(plan) },
+                { label: '失效日期', value: plan.signalValidUntil || '--' },
+                { label: '行情数据', value: `${priceData.barCount != null ? `${priceData.barCount} 根` : '--'}${priceData.frequency ? ` / ${priceData.frequency}m` : ''}` },
+              ]}
+            />
+          </div>
+
+          <div>
+            <h3 className={heading}>日K与出入场</h3>
+            <div className="rounded-lg border border-border bg-background p-3">
+              <EntryExecutionKlineChart
+                bars={priceData.dailyBars}
+                plan={plan}
+                result={selectedResult}
+                strategyName={selectedStrategy}
+                fullWidth
+                heightClass="h-[300px]"
+              />
+            </div>
+            <p className="mt-1.5 text-[11px] text-muted-text">
+              图中标记为「{strategyLabels[selectedStrategy] || selectedStrategy}」的入出场点，虚线为 AI 入场区与止盈/止损。
+            </p>
+          </div>
+
+          <div>
+            <h3 className={heading}>四套策略结果</h3>
+            <div className="overflow-x-auto rounded-lg border border-border">
+              <table className="ds-table min-w-[520px]">
+                <thead>
+                  <tr>
+                    <th>策略</th>
+                    <th>状态</th>
+                    <th className="ds-table-num">收益</th>
+                    <th className="ds-table-num">持有</th>
+                    <th>退出原因</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {comparisonStrategies.map((item) => {
+                    const itemResult = strategyResult(row, item);
+                    const isActive = item === selectedStrategy;
+                    return (
+                      <tr key={item} className={isActive ? 'bg-primary-soft/60' : ''}>
+                        <td className={cn('font-medium', isActive ? 'text-primary-text' : 'text-foreground')}>
+                          {strategyLabels[item] || item}
+                        </td>
+                        <td>
+                          <Badge variant={statusVariant(itemResult.status)}>
+                            {statusLabels[itemResult.status || ''] || itemResult.status || '未知'}
+                          </Badge>
+                        </td>
+                        <td className={cn('ds-table-num tabular-nums', Number(itemResult.pnlPct) > 0 ? 'text-danger' : Number(itemResult.pnlPct) < 0 ? 'text-success' : 'text-secondary-text')}>
+                          {fmtPct(itemResult.pnlPct)}
+                        </td>
+                        <td className="ds-table-num tabular-nums">
+                          {itemResult.holdingDays != null ? `${itemResult.holdingDays} 日` : '--'}
+                        </td>
+                        <td>{reasonLabel(itemResult.exitReason || itemResult.entryReason)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </Drawer>
   );
 };
 
@@ -586,6 +704,7 @@ const AgentEntryExecutionBacktestsPage: React.FC = () => {
   const [decisionDate, setDecisionDate] = useState('');
   const [hasAutoSelectedDate, setHasAutoSelectedDate] = useState(false);
   const [page, setPage] = useState(1);
+  const [activeRow, setActiveRow] = useState<EntryExecutionBacktestRow | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -671,147 +790,151 @@ const AgentEntryExecutionBacktestsPage: React.FC = () => {
   }, []);
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-6">
-      <div className="flex flex-col gap-3 border-b border-border/70 pb-4 md:flex-row md:items-end md:justify-between">
-        <div>
-          <div className="mb-2 flex items-center gap-2">
-            <Target className="h-5 w-5 text-cyan" />
-            <h1 className="text-2xl font-semibold text-foreground">入场执行回测</h1>
-          </div>
-          <p className="max-w-3xl text-sm text-secondary-text">
-            只评估选股报告最终输出标的，按 AI 入场区间、信号有效期、止盈、止损和 30 日超时退出回放；未给有效期时默认 5 个交易日内未触发买入则失效，A 股按 T+1 处理，买入当日不触发卖出。
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className="btn-secondary inline-flex h-10 items-center gap-2 px-4" onClick={() => void loadData()} disabled={loading || rebuilding}>
-            <RefreshCw className={cn('h-4 w-4', loading ? 'animate-spin' : '')} />
-            刷新
-          </button>
-          <button type="button" className="btn-secondary inline-flex h-10 items-center gap-2 px-4" onClick={() => void rebuildData()} disabled={loading || rebuilding || syncing}>
-            <Database className={cn('h-4 w-4', rebuilding ? 'animate-pulse' : '')} />
-            重建样本
-          </button>
-          <button type="button" className="btn-primary inline-flex h-10 items-center gap-2 px-4" onClick={() => void syncMinuteBars()} disabled={loading || rebuilding || syncing}>
-            <CloudDownload className={cn('h-4 w-4', syncing ? 'animate-pulse' : '')} />
-            同步历史分钟线至最新
-          </button>
-        </div>
-      </div>
-
-      <div className="grid gap-3 border border-border/70 bg-card/60 p-4 md:grid-cols-[180px_180px_1fr_auto] md:items-end">
-        <label className="text-sm">
-          <span className="mb-1 block text-xs font-medium text-secondary-text">策略视角</span>
-          <select
-            className="input-surface input-focus-glow h-10 w-full"
-            value={strategy}
-            onChange={(event) => {
-              setStrategy(event.target.value);
-              setPage(1);
-            }}
-          >
-            {strategyOptions.map((item) => (
-              <option key={item || 'all'} value={item}>{item ? strategyLabels[item] || item : '默认：严格入场'}</option>
-            ))}
-          </select>
-        </label>
-        <label className="text-sm">
-          <span className="mb-1 block text-xs font-medium text-secondary-text">决策日期</span>
-          <select
-            className="input-surface input-focus-glow h-10 w-full"
-            value={decisionDate}
-            onChange={(event) => changeDecisionDate(event.target.value)}
-          >
-            <option value="">全部日期</option>
-            {availableDates.map((item) => (
-              <option key={item} value={item}>{item}</option>
-            ))}
-          </select>
-        </label>
-        <label className="text-sm">
-          <span className="mb-1 block text-xs font-medium text-secondary-text">股票代码</span>
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-secondary-text" />
-            <input
-              className="input-surface input-focus-glow h-10 w-full pl-9"
-              value={symbol}
-              onChange={(event) => {
-                setSymbol(event.target.value);
-                setPage(1);
-              }}
-              placeholder="600519"
-            />
-          </div>
-        </label>
-        <button
-          type="button"
-          className="btn-primary inline-flex h-10 items-center gap-2 px-4"
-          onClick={() => {
-            setPage(1);
-            void loadData();
-          }}
-        >
-          <Filter className="h-4 w-4" />
-          筛选
-        </button>
-      </div>
-
-      {error ? <ApiErrorAlert error={error} /> : null}
-      {syncResult?.sync ? (
-        <div className="border border-cyan/40 bg-cyan/10 px-4 py-3 text-sm text-foreground">
-          已同步 {syncResult.sync.fetchedSymbols ?? 0}/{syncResult.sync.symbolCount ?? 0} 只历史最终报告标的分钟线至最新，
-          拉取 {syncResult.sync.fetchedRows ?? 0} 根，新增 {syncResult.sync.writtenRows ?? 0} 根，
-          失败 {syncResult.sync.failedSymbols ?? 0} 只。
-        </div>
-      ) : null}
-      {buildResult ? (
-        <div className="border border-cyan/40 bg-cyan/10 px-4 py-3 text-sm text-foreground">
-          已重建 {buildResult.reviewCount ?? 0} 条入场执行样本，扫描 {buildResult.traceCount ?? 0} 个 Trace，跳过 {buildResult.skipped ?? 0} 个。
-        </div>
-      ) : null}
-
-      <SystemMetricsOverview
-        summary={summary}
-        selectedStrategy={selectedStrategy}
-        title={decisionDate ? '当日总览指标' : '当前筛选总览指标'}
-        description={decisionDate ? `仅统计 ${decisionDate} 的样本；PnL 为逐信号等权复利口径。` : '按当前筛选范围统计；PnL 为逐信号等权复利口径。'}
-      />
-
-      <SystemMetricsOverview
-        summary={historySummary}
-        selectedStrategy={selectedStrategy}
-        title="历史总览指标"
-        description="统计历史全部日期样本；保留股票代码等非日期筛选，忽略当前决策日期。"
-      />
-
-      <div className="grid gap-3 md:grid-cols-4">
-        <StatCard label="样本数" value={String(summary.total ?? data?.total ?? 0)} hint={data?.exists ? 'entry_execution_backtest.jsonl' : '文件未生成'} icon={<Database className="h-4 w-4" />} />
-        <StatCard label="严格入场成交率" value={fmtPct(summary.fillRatePct)} hint="filled / final outputs" icon={<Activity className="h-4 w-4" />} tone="primary" />
-        <StatCard label="当前策略均值" value={fmtPct(summary.avgPnlPct?.[selectedStrategy])} hint={strategyLabels[selectedStrategy] || selectedStrategy} icon={<BarChart3 className="h-4 w-4" />} />
-        <StatCard label="当前策略中位数" value={fmtPct(summary.medianPnlPct?.[selectedStrategy])} hint="不设本金，逐信号等权" icon={<GitCompareArrows className="h-4 w-4" />} />
-      </div>
-
-      <div className="flex flex-col gap-3">
-        <StrategyBars summary={summary} />
-        <DatePager
-          decisionDate={decisionDate}
-          availableDates={availableDates}
-          page={currentPage}
-          totalPages={totalPages}
-          total={data?.total ?? 0}
-          onDateChange={changeDecisionDate}
-          onPageChange={changePage}
+    <AppPage>
+      <div className="flex flex-col gap-5">
+        <PageHeader
+          title="入场执行回测"
+          description="只评估选股报告最终输出标的，按 AI 入场区间、信号有效期、止盈、止损和 30 日超时退出回放；未给有效期时默认 5 个交易日内未触发买入则失效，A 股按 T+1 处理，买入当日不触发卖出。"
+          actions={
+            <>
+              <Button variant="secondary" size="md" onClick={() => void loadData()} disabled={loading || rebuilding} isLoading={loading} loadingText="刷新中">
+                <RefreshCw className="h-4 w-4" />
+                刷新
+              </Button>
+              <Button variant="secondary" size="md" onClick={() => void rebuildData()} disabled={loading || rebuilding || syncing} isLoading={rebuilding} loadingText="重建中">
+                <Database className="h-4 w-4" />
+                重建样本
+              </Button>
+              <Button variant="primary" size="md" onClick={() => void syncMinuteBars()} disabled={loading || rebuilding || syncing} isLoading={syncing} loadingText="同步中">
+                <CloudDownload className="h-4 w-4" />
+                同步历史分钟线至最新
+              </Button>
+            </>
+          }
         />
-        {rows.length ? (
-          <EntryBacktestTable rows={rows} strategy={strategy} />
-        ) : (
-          <EmptyState
-            title="还没有可展示的入场执行样本"
-            description="先点击重建样本，或运行 scripts/build_agent_entry_execution_backtests.py 生成 data/agent_reviews/entry_execution_backtest.jsonl。"
-            icon={<Database className="h-7 w-7" />}
+
+        <Card padding="md">
+          <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.2fr)_auto] md:items-end">
+            <Field label="策略视角" htmlFor="entry-strategy-filter">
+              <Select
+                id="entry-strategy-filter"
+                placeholder=""
+                value={strategy}
+                onChange={(value) => {
+                  setStrategy(value);
+                  setPage(1);
+                }}
+                options={strategyOptions.map((item) => ({
+                  value: item,
+                  label: item ? strategyLabels[item] || item : '默认：严格入场',
+                }))}
+              />
+            </Field>
+            <Field label="决策日期" htmlFor="entry-date-filter">
+              <Select
+                id="entry-date-filter"
+                placeholder=""
+                value={decisionDate}
+                onChange={changeDecisionDate}
+                options={[
+                  { value: '', label: '全部日期' },
+                  ...availableDates.map((item) => ({ value: item, label: item })),
+                ]}
+              />
+            </Field>
+            <Field label="股票代码" htmlFor="entry-symbol-filter">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-text" />
+                <Input
+                  id="entry-symbol-filter"
+                  className="pl-8"
+                  value={symbol}
+                  onChange={(event) => {
+                    setSymbol(event.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="600519"
+                />
+              </div>
+            </Field>
+            <Button
+              variant="primary"
+              size="md"
+              onClick={() => {
+                setPage(1);
+                void loadData();
+              }}
+            >
+              <Filter className="h-4 w-4" />
+              筛选
+            </Button>
+          </div>
+        </Card>
+
+        {error ? <ApiErrorAlert error={error} /> : null}
+        {syncResult?.sync ? (
+          <InlineAlert
+            variant="success"
+            title="分钟线已同步"
+            message={`已同步 ${syncResult.sync.fetchedSymbols ?? 0}/${syncResult.sync.symbolCount ?? 0} 只历史最终报告标的分钟线至最新，拉取 ${syncResult.sync.fetchedRows ?? 0} 根，新增 ${syncResult.sync.writtenRows ?? 0} 根，失败 ${syncResult.sync.failedSymbols ?? 0} 只。`}
           />
-        )}
+        ) : null}
+        {buildResult ? (
+          <InlineAlert
+            variant="success"
+            title="入场执行样本已重建"
+            message={`已重建 ${buildResult.reviewCount ?? 0} 条入场执行样本，扫描 ${buildResult.traceCount ?? 0} 个 Trace，跳过 ${buildResult.skipped ?? 0} 个。`}
+          />
+        ) : null}
+
+        <SystemMetricsOverview
+          summary={summary}
+          selectedStrategy={selectedStrategy}
+          title={decisionDate ? '当日总览指标' : '当前筛选总览指标'}
+          description={decisionDate ? `仅统计 ${decisionDate} 的样本；PnL 为逐信号等权复利口径。` : '按当前筛选范围统计；PnL 为逐信号等权复利口径。'}
+        />
+
+        <SystemMetricsOverview
+          summary={historySummary}
+          selectedStrategy={selectedStrategy}
+          title="历史总览指标"
+          description="统计历史全部日期样本；保留股票代码等非日期筛选，忽略当前决策日期。"
+        />
+
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <StatCard label="样本数" value={String(summary.total ?? data?.total ?? 0)} hint={data?.exists ? 'entry_execution_backtest.jsonl' : '文件未生成'} icon={<Database className="h-4 w-4" />} />
+          <StatCard label="严格入场成交率" value={fmtPct(summary.fillRatePct)} hint="filled / final outputs" icon={<Activity className="h-4 w-4" />} tone="primary" />
+          <StatCard label="当前策略均值" value={fmtPct(summary.avgPnlPct?.[selectedStrategy])} hint={strategyLabels[selectedStrategy] || selectedStrategy} icon={<BarChart3 className="h-4 w-4" />} />
+          <StatCard label="当前策略中位数" value={fmtPct(summary.medianPnlPct?.[selectedStrategy])} hint="不设本金，逐信号等权" icon={<GitCompareArrows className="h-4 w-4" />} />
+        </div>
+
+        <div className="flex flex-col gap-3">
+          <StrategyBars summary={summary} />
+          <DatePager
+            decisionDate={decisionDate}
+            availableDates={availableDates}
+            page={currentPage}
+            totalPages={totalPages}
+            total={data?.total ?? 0}
+            onDateChange={changeDecisionDate}
+            onPageChange={changePage}
+          />
+          {rows.length ? (
+            <EntryBacktestTable rows={rows} strategy={strategy} onOpen={setActiveRow} />
+          ) : (
+            <Card padding="none">
+              <EmptyState
+                title="还没有可展示的入场执行样本"
+                description="先点击重建样本，或运行 scripts/build_agent_entry_execution_backtests.py 生成 data/agent_reviews/entry_execution_backtest.jsonl。"
+                icon={<Database className="h-7 w-7" />}
+              />
+            </Card>
+          )}
+        </div>
       </div>
-    </div>
+
+      <EntryDetailDrawer row={activeRow} strategy={strategy} onClose={() => setActiveRow(null)} />
+    </AppPage>
   );
 };
 

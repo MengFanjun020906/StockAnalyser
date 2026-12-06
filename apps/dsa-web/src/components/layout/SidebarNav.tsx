@@ -1,105 +1,77 @@
 import React, { useState } from 'react';
-import { motion } from 'motion/react';
-import { Activity, BarChart3, BriefcaseBusiness, ChartCandlestick, Crosshair, LogOut, Newspaper, Route, Settings2 } from 'lucide-react';
+import {
+  BarChart3,
+  LogOut,
+} from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { cn } from '../../utils/cn';
 import { ConfirmDialog } from '../common/ConfirmDialog';
-import { ThemeToggle } from '../theme/ThemeToggle';
+import { NAV_GROUPS } from './navConfig';
 
 type SidebarNavProps = {
+  /** Kept for API compatibility with the old collapsible shell. */
   collapsed?: boolean;
   onNavigate?: () => void;
 };
 
-type NavItem = {
-  key: string;
-  label: string;
-  to: string;
-  icon: React.ComponentType<{ className?: string }>;
-  exact?: boolean;
-};
-
-const NAV_ITEMS: NavItem[] = [
-  { key: 'agent-trace', label: '链路', to: '/agent-trace', icon: Route },
-  { key: 'news-signals', label: '消息', to: '/news-signals', icon: Newspaper },
-  { key: 'kronos', label: 'K线', to: '/kronos', icon: ChartCandlestick },
-  { key: 'signal-preview', label: '信号', to: '/signal-preview', icon: Activity },
-  { key: 'agent-entry-execution-backtests', label: '入场', to: '/agent-entry-execution-backtests', icon: Crosshair },
-  { key: 'seed-pool-quality', label: '质量', to: '/seed-pool-quality', icon: ChartCandlestick },
-  { key: 'portfolio', label: '持仓', to: '/portfolio', icon: BriefcaseBusiness },
-  { key: 'backtest', label: '回测', to: '/backtest', icon: BarChart3 },
-  { key: 'settings', label: '设置', to: '/settings', icon: Settings2 },
-];
-
-export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed = false, onNavigate }) => {
+export const SidebarNav: React.FC<SidebarNavProps> = ({ onNavigate }) => {
   const { authEnabled, logout } = useAuth();
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
   return (
     <div className="flex h-full w-full min-w-0 flex-col">
-      <div className={cn('mb-4 flex min-w-0 items-center gap-2 px-1', collapsed ? 'justify-center' : '')}>
-        <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-primary-gradient text-[hsl(var(--primary-foreground))] shadow-[0_12px_28px_var(--nav-brand-shadow)]">
-          <BarChart3 className="h-5 w-5" />
+      <div className="flex items-center gap-2.5 px-2 pb-1 pt-1">
+        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+          <BarChart3 className="h-4 w-4" />
         </div>
-        {!collapsed ? (
-          <p className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground" title="StockAnalyser">StockAnalyser</p>
-        ) : null}
+        <div className="min-w-0">
+          <p className="truncate text-[13px] font-semibold leading-tight text-foreground">StockAnalyser</p>
+          <p className="truncate text-[11px] leading-tight text-muted-text">研究工作台</p>
+        </div>
       </div>
 
-      <nav className="flex flex-1 flex-col gap-1.5" aria-label="主导航">
-        {NAV_ITEMS.map(({ key, label, to, icon: Icon, exact }) => (
-          <NavLink
-            key={key}
-            to={to}
-            end={exact}
-            onClick={onNavigate}
-            aria-label={label}
-            className={({ isActive }) =>
-              cn(
-                'group relative flex items-center gap-3 border-y border-x-0 text-sm transition-all',
-                'h-[var(--nav-item-height)]',
-                collapsed ? 'justify-center px-0' : 'px-[var(--nav-item-padding-x)]',
-                isActive
-                  ? 'border-[var(--nav-active-border)] bg-[var(--nav-active-bg)] text-[hsl(var(--primary))] font-medium'
-                  : 'border-transparent text-secondary-text hover:bg-[var(--nav-hover-bg)] hover:text-foreground'
-              )
-            }
-          >
-            {({ isActive }) => (
-              <>
-                {isActive && (
-                  <motion.div 
-                    layoutId="activeIndicator"
-                    className="absolute top-0 bottom-0 left-0 w-[var(--nav-indicator-width)] bg-[var(--nav-indicator-bg)] shadow-[0_0_10px_var(--nav-indicator-shadow)]"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    transition={{ duration: 0.2 }}
-                  />
-                )}
-                <Icon className={cn('ml-1 h-5 w-5 shrink-0', isActive ? 'text-[var(--nav-icon-active)]' : 'text-current')} />
-                {!collapsed ? <span className="truncate">{label}</span> : null}
-              </>
-            )}
-          </NavLink>
+      <nav className="mt-5 flex flex-1 flex-col gap-5 overflow-y-auto pb-4" aria-label="主导航">
+        {NAV_GROUPS.map((group) => (
+          <div key={group.key}>
+            <p className="mb-1 px-2 text-[11px] font-medium tracking-[0.08em] text-muted-text">{group.label}</p>
+            <div className="flex flex-col gap-0.5">
+              {group.items.map(({ key, label, to, icon: Icon }) => (
+                <NavLink
+                  key={key}
+                  to={to}
+                  onClick={onNavigate}
+                  aria-label={label}
+                  className={({ isActive }) =>
+                    cn(
+                      'group flex h-8 items-center gap-2.5 rounded-md px-2 text-[13px] transition-colors',
+                      isActive
+                        ? 'bg-card font-medium text-foreground shadow-[var(--shadow-soft-card)] ring-1 ring-border'
+                        : 'text-secondary-text hover:bg-card/70 hover:text-foreground',
+                    )
+                  }
+                >
+                  {({ isActive }) => (
+                    <>
+                      <Icon className={cn('h-4 w-4 shrink-0', isActive ? 'text-primary-text' : 'text-muted-text')} />
+                      <span className="truncate">{label}</span>
+                    </>
+                  )}
+                </NavLink>
+              ))}
+            </div>
+          </div>
         ))}
       </nav>
-
-      <div className="mt-4 mb-2">
-        <ThemeToggle variant="nav" collapsed={collapsed} />
-      </div>
 
       {authEnabled ? (
         <button
           type="button"
           onClick={() => setShowLogoutConfirm(true)}
-          className={cn(
-            'mt-5 flex h-11 w-full cursor-pointer select-none items-center gap-3 rounded-2xl border border-transparent px-3 text-sm text-secondary-text transition-all hover:border-border/70 hover:bg-hover hover:text-foreground',
-            collapsed ? 'justify-center px-2' : ''
-          )}
+          className="mt-auto flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-[13px] text-secondary-text transition-colors hover:bg-card/70 hover:text-foreground"
         >
-          <LogOut className="h-5 w-5 shrink-0" />
-          {!collapsed ? <span>退出</span> : null}
+          <LogOut className="h-4 w-4 shrink-0 text-muted-text" />
+          <span>退出登录</span>
         </button>
       ) : null}
 

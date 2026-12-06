@@ -7,11 +7,17 @@ import {
   ChevronDown,
   Circle,
   History,
+  PanelLeftClose,
+  PanelLeftOpen,
   Loader2,
+  Download,
   Play,
   Plus,
   RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
   Trash2,
+  UserRound,
   Wrench,
 } from 'lucide-react';
 import Markdown from 'react-markdown';
@@ -29,7 +35,20 @@ import { portfolioApi } from '../api/portfolio';
 import { CandidateDecisionTable, type CandidateDecisionRow, type CandidateDecisionTone } from '../components/candidates/CandidateDecisionTable';
 import { TraceStepNav, type TraceNavStep } from '../components/agent/TraceStepNav';
 import { TraceVerdictPanel } from '../components/agent/TraceVerdictPanel';
-import { ApiErrorAlert, Button, Collapsible, JsonViewer } from '../components/common';
+import {
+  ApiErrorAlert,
+  Button,
+  Collapsible,
+  Drawer,
+  Field,
+  FIELD_INPUT_CLASS,
+  FIELD_SELECT_CLASS,
+  JsonViewer,
+  KeyValueList,
+  PageHeader,
+  Tabs,
+  type TabItem,
+} from '../components/common';
 import { getParsedApiError, type ParsedApiError } from '../api/error';
 import type { PortfolioAccountItem } from '../types/portfolio';
 import { cn } from '../utils/cn';
@@ -82,6 +101,84 @@ const CANDIDATE_DISCOVERY_STORAGE_KEY = 'dsa.candidateDiscoveryMode';
 const TRACE_HISTORY_KEY = 'dsa.agentTrace.history.v1';
 const TRACE_HISTORY_LIMIT = 30;
 const TRACE_SESSION_PREFIX = 'trace-';
+const INVESTOR_PROFILE_STORAGE_KEY = 'dsa.agentTrace.investorProfile.v1';
+const HISTORY_COLLAPSED_KEY = 'dsa.agentTrace.historyCollapsed.v1';
+
+type InvestorProfile = {
+  riskPreference: string;
+  tradingHorizon: string;
+  maxSinglePositionPct: string;
+  maxTotalEquityExposurePct: string;
+  maxAcceptableDrawdownPct: string;
+  defaultStopLossPct: string;
+  investorNotes: string;
+};
+
+const DEFAULT_INVESTOR_PROFILE: InvestorProfile = {
+  riskPreference: 'balanced',
+  tradingHorizon: 'long_term',
+  maxSinglePositionPct: '20',
+  maxTotalEquityExposurePct: '80',
+  maxAcceptableDrawdownPct: '15',
+  defaultStopLossPct: '8',
+  investorNotes: '偏长期持有，关注回撤控制和分批操作。',
+};
+
+const loadInvestorProfile = (): InvestorProfile => {
+  if (typeof window === 'undefined') return DEFAULT_INVESTOR_PROFILE;
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(INVESTOR_PROFILE_STORAGE_KEY) || 'null') as unknown;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return DEFAULT_INVESTOR_PROFILE;
+    const stored = raw as Record<string, unknown>;
+    const pick = (key: keyof InvestorProfile): string => (
+      typeof stored[key] === 'string' ? stored[key] as string : DEFAULT_INVESTOR_PROFILE[key]
+    );
+    return {
+      riskPreference: pick('riskPreference'),
+      tradingHorizon: pick('tradingHorizon'),
+      maxSinglePositionPct: pick('maxSinglePositionPct'),
+      maxTotalEquityExposurePct: pick('maxTotalEquityExposurePct'),
+      maxAcceptableDrawdownPct: pick('maxAcceptableDrawdownPct'),
+      defaultStopLossPct: pick('defaultStopLossPct'),
+      investorNotes: pick('investorNotes'),
+    };
+  } catch {
+    return DEFAULT_INVESTOR_PROFILE;
+  }
+};
+
+const saveInvestorProfile = (profile: InvestorProfile) => {
+  try {
+    window.localStorage.setItem(INVESTOR_PROFILE_STORAGE_KEY, JSON.stringify(profile));
+  } catch {
+    // Storage can be unavailable (private mode / quota); the profile still applies to this session.
+  }
+};
+
+const loadHistoryCollapsed = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(HISTORY_COLLAPSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
+const saveHistoryCollapsed = (collapsed: boolean) => {
+  try {
+    window.localStorage.setItem(HISTORY_COLLAPSED_KEY, collapsed ? '1' : '0');
+  } catch {
+    // Storage can be unavailable (private mode / quota); the toggle still works for this session.
+  }
+};
+
+type TraceTab = 'verdict' | 'chain' | 'score' | 'report' | 'observability';
+
+const EXAMPLE_PROMPTS: Array<{ route: TraceRoute; text: string }> = [
+  { route: 'selection', text: DEFAULT_PROMPT },
+  { route: 'single', text: '分析贵州茅台现在是否适合入场，给出入场区、止损和仓位建议。' },
+  { route: 'single', text: '复盘我当前的持仓风险，哪些仓位需要减仓或设置止损？' },
+];
 
 type TraceStatus = 'idle' | 'running' | 'done' | 'error';
 type TraceStreamEvent = Record<string, unknown> & {
@@ -2281,10 +2378,24 @@ const TimelineStep: React.FC<{
   );
 };
 
-const inputClass = 'h-9 w-full rounded-xl border border-border bg-card px-3 text-sm text-foreground outline-none transition-all placeholder:text-muted-text focus:border-ring focus:ring-2 focus:ring-ring/20';
-const selectClass = inputClass;
-const textareaClass = 'min-h-20 w-full resize-y rounded-xl border border-border bg-card px-3 py-2 text-sm text-foreground outline-none transition-all placeholder:text-muted-text focus:border-ring focus:ring-2 focus:ring-ring/20';
-const markdownProseClass = 'max-w-none text-sm leading-relaxed text-foreground [&_h1]:text-lg [&_h1]:font-semibold [&_h1]:text-foreground [&_h2]:text-base [&_h2]:font-semibold [&_h2]:text-foreground [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-foreground [&_h4]:text-sm [&_h4]:font-medium [&_h4]:text-foreground [&_strong]:font-semibold [&_strong]:text-foreground [&_a]:text-cyan [&_a]:underline [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-1 [&_p]:my-2 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-4 [&_blockquote]:text-secondary-text [&_code]:rounded [&_code]:bg-surface-2 [&_code]:px-1 [&_code]:py-0.5 [&_code]:text-xs [&_pre]:rounded-lg [&_pre]:bg-surface-2 [&_pre]:p-3 [&_table]:w-full [&_th]:border [&_th]:border-border [&_th]:bg-surface-2 [&_th]:px-3 [&_th]:py-1.5 [&_th]:text-left [&_th]:text-xs [&_th]:font-medium [&_td]:border [&_td]:border-border [&_td]:px-3 [&_td]:py-1.5 [&_td]:text-xs';
+const markdownProseClass = [
+  'max-w-[780px] text-[14px] leading-7 text-foreground',
+  '[&>*:first-child]:mt-0',
+  '[&_h1]:mb-3 [&_h1]:mt-8 [&_h1]:text-xl [&_h1]:font-semibold',
+  '[&_h2]:mb-2 [&_h2]:mt-7 [&_h2]:text-lg [&_h2]:font-semibold',
+  '[&_h3]:mb-2 [&_h3]:mt-6 [&_h3]:text-[15px] [&_h3]:font-semibold',
+  '[&_h4]:mb-1.5 [&_h4]:mt-5 [&_h4]:text-sm [&_h4]:font-semibold',
+  '[&_p]:my-3 [&_strong]:font-semibold [&_strong]:text-foreground',
+  '[&_a]:text-primary-text [&_a]:underline [&_a]:underline-offset-2',
+  '[&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-1 [&_li]:marker:text-muted-text',
+  '[&_blockquote]:my-4 [&_blockquote]:border-l-2 [&_blockquote]:border-primary/40 [&_blockquote]:pl-4 [&_blockquote]:text-secondary-text',
+  '[&_hr]:my-6 [&_hr]:border-border',
+  '[&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[12px]',
+  '[&_pre]:my-4 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3',
+  '[&_table]:my-4 [&_table]:w-full [&_table]:border-collapse [&_table]:text-[13px]',
+  '[&_th]:border-b [&_th]:border-border [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:text-xs [&_th]:font-medium [&_th]:text-muted-text',
+  '[&_td]:border-b [&_td]:border-border/70 [&_td]:px-3 [&_td]:py-2 [&_td]:tabular-nums',
+].join(' ');
 
 /* ═══════════════════════════════════════════════
    Main Page Component
@@ -2300,25 +2411,30 @@ const AgentTracePage: React.FC = () => {
   const [reportIntent, setReportIntent] = useState('auto');
   const [analysisRoute, setAnalysisRoute] = useState<TraceRoute>('auto');
   const [candidateDiscoveryMode, setCandidateDiscoveryMode] = useState<'thesis_desk_committee'>('thesis_desk_committee');
-  const [riskPreference, setRiskPreference] = useState('balanced');
-  const [tradingHorizon, setTradingHorizon] = useState('long_term');
-  const [maxSinglePositionPct, setMaxSinglePositionPct] = useState('20');
-  const [maxTotalEquityExposurePct, setMaxTotalEquityExposurePct] = useState('80');
-  const [maxAcceptableDrawdownPct, setMaxAcceptableDrawdownPct] = useState('15');
-  const [defaultStopLossPct, setDefaultStopLossPct] = useState('8');
-  const [investorNotes, setInvestorNotes] = useState('偏长期持有，关注回撤控制和分批操作。');
+  const [initialProfile] = useState(loadInvestorProfile);
+  const [riskPreference, setRiskPreference] = useState(initialProfile.riskPreference);
+  const [tradingHorizon, setTradingHorizon] = useState(initialProfile.tradingHorizon);
+  const [maxSinglePositionPct, setMaxSinglePositionPct] = useState(initialProfile.maxSinglePositionPct);
+  const [maxTotalEquityExposurePct, setMaxTotalEquityExposurePct] = useState(initialProfile.maxTotalEquityExposurePct);
+  const [maxAcceptableDrawdownPct, setMaxAcceptableDrawdownPct] = useState(initialProfile.maxAcceptableDrawdownPct);
+  const [defaultStopLossPct, setDefaultStopLossPct] = useState(initialProfile.defaultStopLossPct);
+  const [investorNotes, setInvestorNotes] = useState(initialProfile.investorNotes);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<TraceTab>('verdict');
+  const [runningQuestion, setRunningQuestion] = useState('');
   const [injectPortfolioContext, setInjectPortfolioContext] = useState(true);
   const [result, setResult] = useState<AgentTraceRunResponse | null>(null);
   const [selectedToolIndex, setSelectedToolIndex] = useState(0);
   const [error, setError] = useState<ParsedApiError | null>(null);
   const [running, setRunning] = useState(false);
   const [traceStatus, setTraceStatus] = useState<TraceStatus>('idle');
-  const [activeStep, setActiveStep] = useState('L4');
+  const [activeStep, setActiveStep] = useState('L1');
   const [statusMessage, setStatusMessage] = useState('等待运行');
   const [historyItems, setHistoryItems] = useState<TraceHistoryItem[]>([]);
   const [threads, setThreads] = useState<AgentTraceThread[]>([]);
   const [threadRuns, setThreadRuns] = useState<AgentTraceThreadRun[]>([]);
   const [activeRunId, setActiveRunId] = useState('');
+  const [historyCollapsed, setHistoryCollapsed] = useState<boolean>(loadHistoryCollapsed);
   const [showConfig, setShowConfig] = useState(false);
   const [runtimeConfig, setRuntimeConfig] = useState<Record<string, unknown> | null>(null);
   const activeRunSessionIdRef = useRef<string | null>(null);
@@ -2484,11 +2600,16 @@ const AgentTracePage: React.FC = () => {
   }, [threads, historyItems]);
 
   const resultSessionId = result?.session_id;
-  const resultContent = result?.content;
   useEffect(() => {
-    if (!resultSessionId && !resultContent) return;
-    setActiveStep(resultContent ? 'report' : 'L2');
-  }, [resultSessionId, resultContent]);
+    if (!resultSessionId) return;
+    setActiveStep('L1');
+  }, [resultSessionId]);
+
+  // Running traces show live chain progress; finished ones lead with the verdict.
+  useEffect(() => {
+    if (traceStatus === 'running') setActiveTab('chain');
+    else if (traceStatus === 'done') setActiveTab('verdict');
+  }, [traceStatus]);
 
   useEffect(() => {
     let alive = true;
@@ -2558,6 +2679,7 @@ const AgentTracePage: React.FC = () => {
     setStatusMessage('等待运行');
     setThreadRuns([]);
     setActiveRunId('');
+    setRunningQuestion('');
     navigate('/agent-trace', { replace: false });
   };
 
@@ -2592,6 +2714,7 @@ const AgentTracePage: React.FC = () => {
       ? undefined
       : shouldSendStockCode(runMessage, runStockCode) ? runStockCode.trim() : undefined;
     activeRunMetaRef.current = { message: runMessage, stockCode: runStockCode, accountId: selectedAccountNumber, startedAt: new Date().toISOString(), route: runRoute };
+    setRunningQuestion(runMessage);
     const shouldInjectPortfolioContext = injectPortfolioContext || selectedAccountNumber != null;
     navigate(`/agent-trace/${encodeURIComponent(sessionId)}`, { replace: false });
     setRunning(true);
@@ -2944,7 +3067,7 @@ const AgentTracePage: React.FC = () => {
       ) : null}
       {result.content ? (
         <>
-          <div className="max-h-[620px] overflow-auto rounded-lg border border-border bg-card p-4">
+          <div className="rounded-xl border border-border bg-card px-6 py-5">
             <div className={markdownProseClass}>
               <Markdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>{splitReportContent(result.content).main}</Markdown>
             </div>
@@ -2965,6 +3088,7 @@ const AgentTracePage: React.FC = () => {
     </div>
   ) : null;
 
+  // L7（托管跟踪）尚未接入，不再占位；S4 / L8 / L9 / 报告各自成为独立视图。
   const traceSteps: Array<{
     key: string;
     label: string;
@@ -3006,18 +3130,6 @@ const AgentTracePage: React.FC = () => {
       content: <L4Detail debate={debate} planner={planner} />,
     },
     {
-      key: 'S4',
-      label: 'S4',
-      title: '确定性评分',
-      status: compositeFailed ? 'error' : getLayerStatus(Boolean(compositeVerdict)),
-      narrative: compositeFailed
-        ? '确定性评分失败：' + String(compositeVerdict?.error || '目标或数据不一致')
-        : compositeVerdict
-          ? '策略 4 与缠论证据已按冻结口径完成影子评分。'
-          : '等待确定性评分结果。',
-      content: <CompositeScoreDetail compositeVerdict={compositeVerdict} />,
-    },
-    {
       key: 'L5',
       label: 'L5',
       title: '风控闸门',
@@ -3025,36 +3137,6 @@ const AgentTracePage: React.FC = () => {
       narrative: buildL5Narrative(riskPayload),
       content: <L5Detail riskPayload={riskPayload} />,
     },
-    {
-      key: 'L7',
-      label: 'L7',
-      title: '托管跟踪',
-      status: 'pending',
-      narrative: '模拟盘托管尚未接入，后续将展示方案执行状态和偏离原因。',
-    },
-    {
-      key: 'L8',
-      label: 'L8',
-      title: '可观测性',
-      status: getLayerStatus(Boolean(llmTelemetry || judgeSanity)),
-      narrative: buildObservabilityNarrative(llmTelemetry, judgeSanity),
-      content: <ObservabilityDetail llmTelemetry={llmTelemetry} judgeSanity={judgeSanity} />,
-    },
-    {
-      key: 'L9',
-      label: 'L9',
-      title: '复盘进化',
-      status: getLayerStatus(Boolean(result.artifact_dir)),
-      narrative: result.artifact_dir ? 'Trace 已落盘：' + result.artifact_dir : '等待 Trace 完成后落盘。',
-    },
-    ...(result.content ? [{
-      key: 'report',
-      label: 'OUT',
-      title: '最终报告',
-      status: 'done' as StepStatus,
-      narrative: 'Agent 最终输出与质量校验。',
-      content: finalReportContent,
-    }] : []),
   ] : [];
 
   const navSteps: TraceNavStep[] = traceSteps.map((step) => ({
@@ -3065,156 +3147,290 @@ const AgentTracePage: React.FC = () => {
     meta: step.key === 'L2' ? String(result?.tool_calls.length || 0) + ' tools' : undefined,
   }));
 
+  const completedStepCount = traceSteps.filter((step) => step.status === 'done').length;
+  const compositeScore = toFiniteNumber(asRecord(compositeVerdict?.composite_verdict)?.score);
+  const scoreStatus: StepStatus = compositeFailed ? 'error' : getLayerStatus(Boolean(compositeVerdict));
+  const scoreNarrative = compositeFailed
+    ? '确定性评分失败：' + String(compositeVerdict?.error || '目标或数据不一致')
+    : compositeVerdict
+      ? '策略 4 与缠论证据已按冻结口径完成影子评分。'
+      : '等待确定性评分结果。';
+  const sessionQuestion = result
+    ? (historyItems.find((item) => (item.result.session_id || item.id) === result.session_id)?.message || runningQuestion)
+    : '';
+  const profileSummary = [
+    RISK_OPTIONS.find((option) => option.value === riskPreference)?.label || riskPreference,
+    HORIZON_OPTIONS.find((option) => option.value === tradingHorizon)?.label || tradingHorizon,
+    maxSinglePositionPct ? '单票 ' + maxSinglePositionPct + '%' : '',
+  ].filter(Boolean).join(' · ');
+
+  const tabItems: TabItem<TraceTab>[] = [
+    { value: 'verdict', label: '结论' },
+    { value: 'chain', label: '链路', meta: traceSteps.length ? `${completedStepCount}/${traceSteps.length}` : undefined },
+    { value: 'score', label: '评分', meta: compositeScore != null ? compositeScore.toFixed(1) : undefined },
+    { value: 'report', label: '报告' },
+    { value: 'observability', label: '可观测' },
+  ];
+
+  const updateInvestorProfile = (patch: Partial<InvestorProfile>) => {
+    const next: InvestorProfile = {
+      riskPreference,
+      tradingHorizon,
+      maxSinglePositionPct,
+      maxTotalEquityExposurePct,
+      maxAcceptableDrawdownPct,
+      defaultStopLossPct,
+      investorNotes,
+      ...patch,
+    };
+    setRiskPreference(next.riskPreference);
+    setTradingHorizon(next.tradingHorizon);
+    setMaxSinglePositionPct(next.maxSinglePositionPct);
+    setMaxTotalEquityExposurePct(next.maxTotalEquityExposurePct);
+    setMaxAcceptableDrawdownPct(next.maxAcceptableDrawdownPct);
+    setDefaultStopLossPct(next.defaultStopLossPct);
+    setInvestorNotes(next.investorNotes);
+    saveInvestorProfile(next);
+  };
+
+  const toggleHistory = useCallback(() => {
+    setHistoryCollapsed((previous) => {
+      const next = !previous;
+      saveHistoryCollapsed(next);
+      return next;
+    });
+  }, []);
+
+  const openSeedPoolQuality = () => {
+    const rawSeedDate = result ? extractSeedPoolDisplay(result, stockSelection)?.seedDate : undefined;
+    const seedDate = normalizeSeedDateForUrl(rawSeedDate);
+    navigate(seedDate ? `/seed-pool-quality?seed_date=${encodeURIComponent(seedDate)}` : '/seed-pool-quality');
+  };
+
+  const panelClass = (tab: TraceTab) => cn('min-w-0', activeTab === tab ? 'block' : 'hidden');
+  const toolbarChipClass = (active: boolean) => cn(
+    'inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors',
+    active ? 'bg-muted text-foreground' : 'text-secondary-text hover:bg-muted hover:text-foreground',
+  );
+
   /* ─── Render ─── */
   return (
-    <div className="min-h-screen bg-surface-2">
-      <div className="mx-auto max-w-[1600px] px-4 py-6 lg:px-6">
-        {/* Header */}
-        <header className="mb-8">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-lg font-semibold text-foreground">Agent 追踪</h1>
-                {result && resolvedRoute ? (
-                  <span className={cn(
-                    'rounded border px-2 py-0.5 text-[10px] font-medium',
-                    resolvedRoute === 'selection'
-                      ? 'border-cyan/25 bg-cyan/10 text-cyan'
-                      : 'border-purple/25 bg-purple/10 text-purple',
-                  )}>
-                    {traceRouteLabel(resolvedRoute, resolvedIntent)}
-                  </span>
-                ) : null}
-              </div>
-              <p className="mt-1 text-sm text-muted-text">从用户问题出发，观察 Agent 如何逐层取证、辩论和裁决。</p>
-              {result && analysisRoute !== 'auto' && resolvedRoute && analysisRoute !== resolvedRoute ? (
-                <p className="mt-1 text-[10px] text-warning">
-                  你选择的是「{analysisRoute === 'selection' ? '选股' : '单股询问'}」，后端实际识别为「{traceRouteLabel(resolvedRoute, resolvedIntent)}」，以实际 Trace 为准。
-                </p>
-              ) : null}
-            </div>
+    <div className="flex min-h-screen flex-col lg:flex-row">
+      {/* Session list */}
+      <aside
+        className={cn(
+          'flex shrink-0 flex-col border-b border-border bg-[hsl(40_24%_96%)] lg:sticky lg:top-0 lg:h-screen lg:border-b-0 lg:border-r lg:transition-[width] lg:duration-200',
+          historyCollapsed ? 'lg:w-[56px]' : 'lg:w-[264px]',
+        )}
+      >
+        <div
+          className={cn(
+            'flex items-center gap-2 pb-2 pt-5',
+            historyCollapsed ? 'justify-between px-4 lg:flex-col lg:justify-center lg:gap-2 lg:px-0' : 'justify-between px-4',
+          )}
+        >
+          <span className={cn('flex items-center gap-1.5 text-[13px] font-medium text-foreground', historyCollapsed && 'lg:hidden')}>
+            <History className="h-3.5 w-3.5 text-muted-text" />
+            <span>历史</span>
+          </span>
+          <span className="flex items-center gap-1.5">
+            {historyItems.length ? (
+              <button
+                type="button"
+                onClick={() => { saveTraceHistory([]); setHistoryItems([]); setThreads([]); setThreadRuns([]); setActiveRunId(''); }}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-text transition-colors hover:text-danger',
+                  historyCollapsed && 'lg:hidden',
+                )}
+              >
+                <Trash2 className="h-3 w-3" /> 清空
+              </button>
+            ) : null}
             <button
               type="button"
-              onClick={() => {
-                const rawSeedDate = result ? extractSeedPoolDisplay(result, stockSelection)?.seedDate : undefined;
-                const seedDate = normalizeSeedDateForUrl(rawSeedDate);
-                navigate(seedDate ? `/seed-pool-quality?seed_date=${encodeURIComponent(seedDate)}` : '/seed-pool-quality');
-              }}
-              className="inline-flex h-9 items-center gap-2 border border-border bg-card px-3 text-sm text-secondary-text transition-colors hover:bg-hover hover:text-foreground"
+              onClick={toggleHistory}
+              aria-expanded={!historyCollapsed}
+              aria-label={historyCollapsed ? '展开历史列表' : '收起历史列表'}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-text transition-colors hover:bg-card hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
             >
-              <ChartCandlestick className="h-4 w-4" />
-              种子池质量
+              {historyCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
             </button>
-          </div>
-        </header>
+          </span>
+          {historyCollapsed ? (
+            <span className="hidden text-[11px] tabular-nums text-muted-text lg:block">{displayThreads.length}</span>
+          ) : null}
+        </div>
+        <div className={cn('px-3 pb-3', historyCollapsed && 'lg:hidden')}>
+          <Button variant="secondary" size="sm" className="w-full" onClick={handleNewSession} disabled={running}>
+            <Plus className="h-3.5 w-3.5" />
+            新建会话
+          </Button>
+        </div>
+        {!historyCollapsed ? (
+        <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-3 max-lg:max-h-72">
+          {displayThreads.length ? displayThreads.map((thread) => {
+            const isActiveThread = Boolean(activeSessionId) && thread.session_id === activeSessionId;
+            const runs = isActiveThread && threadRuns.length ? threadRuns : thread.runs;
+            const latestRun = runs[runs.length - 1];
+            // Guard against history entries that only kept the raw question.
+            const threadCode = latestRun?.stock_code || extractStockCodeFromMessage(thread.title) || '';
+            return (
+              <div
+                key={thread.session_id}
+                className={cn(
+                  'group rounded-lg transition-colors',
+                  isActiveThread ? 'bg-card ring-1 ring-border' : 'hover:bg-card/70',
+                )}
+              >
+                <div className="flex items-start gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectThread(thread)}
+                    aria-current={isActiveThread ? 'true' : undefined}
+                    className="flex min-w-0 flex-1 flex-col gap-1 rounded-lg px-2.5 py-2 text-left"
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5 text-[11px]">
+                      <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', thread.latest_status === 'success' ? 'bg-success' : 'bg-danger')} />
+                      <span className="truncate font-mono font-medium text-foreground">
+                        {threadCode || '候选池'}
+                      </span>
+                      <span className="shrink-0 text-muted-text">{threadCode ? '单股' : '选股'}</span>
+                      {thread.round_count > 1 ? (
+                        <span className="shrink-0 text-muted-text">· {thread.round_count} 轮</span>
+                      ) : null}
+                    </span>
+                    <span className="line-clamp-2 break-words text-xs leading-5 text-secondary-text">{thread.title}</span>
+                    <span className="text-[10px] text-muted-text">{formatHistoryTime(thread.last_active)}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={running}
+                    onClick={() => void handleResumeThread(thread)}
+                    className="mt-1.5 mr-1 inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border bg-card px-1.5 text-[11px] text-secondary-text transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    继续
+                  </button>
+                </div>
+                {isActiveThread && runs.length > 1 ? (
+                  <div className="mb-1.5 ml-3 space-y-0.5 border-l border-border pl-2 pr-2">
+                    {runs.map((run, index) => (
+                      <button
+                        key={run.run_id}
+                        type="button"
+                        onClick={() => handleSelectThreadRun(thread, run)}
+                        aria-current={activeRunId === run.run_id ? 'true' : undefined}
+                        className={cn(
+                          'flex w-full min-w-0 items-center gap-1.5 rounded px-1.5 py-1 text-left text-[10px] transition-colors',
+                          activeRunId === run.run_id
+                            ? 'bg-primary-soft font-medium text-primary-text'
+                            : 'text-muted-text hover:bg-card/70 hover:text-foreground',
+                        )}
+                      >
+                        <span className="shrink-0">第 {index + 1} 轮</span>
+                        <span className={cn('shrink-0', run.status === 'success' ? 'text-success' : 'text-danger')}>
+                          {run.status === 'success' ? '成功' : '失败'}
+                        </span>
+                        <span className="ml-auto shrink-0 tabular-nums">{formatHistoryTime(run.created_at)}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            );
+          }) : (
+            <p className="px-2 py-8 text-center text-xs leading-5 text-muted-text">还没有分析记录。<br />运行一次后会出现在这里。</p>
+          )}
+        </div>
+        ) : null}
+        <p className={cn('border-t border-border px-4 py-2 text-[11px] text-muted-text', historyCollapsed && 'lg:hidden')}>
+          最近 {displayThreads.length} 个会话 · 最多 {TRACE_HISTORY_LIMIT} 轮
+        </p>
+      </aside>
 
-        {/* Input area */}
-        <div className="mb-8 rounded-xl border border-border bg-card p-5 shadow-sm">
-          <div className="mb-3 grid gap-2 sm:grid-cols-3">
-            {TRACE_ROUTE_OPTIONS.map((option) => {
-              const active = analysisRoute === option.value;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => handleRouteChange(option.value)}
-                  className={cn(
-                    'rounded-lg border px-3 py-2.5 text-left transition-colors',
-                    active
-                      ? option.value === 'selection'
-                        ? 'border-cyan/70 bg-cyan/15 ring-1 ring-cyan/25'
-                        : option.value === 'single'
-                          ? 'border-purple/70 bg-purple/15 ring-1 ring-purple/25'
-                          : 'border-border bg-surface-2 ring-1 ring-border/60'
-                      : 'border-border/60 bg-surface-2/20 hover:border-border hover:bg-surface-2',
-                  )}
-                >
-                  <span className="flex items-center justify-between gap-2">
-                    <span className={cn(
-                      'text-xs font-semibold',
-                      active
-                        ? option.value === 'selection' ? 'text-cyan' : option.value === 'single' ? 'text-purple' : 'text-foreground'
-                        : 'text-secondary-text',
-                    )}>{option.label}</span>
-                    {active ? <Check className={cn('h-3.5 w-3.5', option.value === 'selection' ? 'text-cyan' : option.value === 'single' ? 'text-purple' : 'text-muted-text')} /> : null}
-                  </span>
-                  <span className="mt-1 block text-[10px] leading-4 text-muted-text">{option.desc}</span>
-                </button>
-              );
-            })}
-          </div>
-          <p className="mb-3 text-[10px] leading-5 text-muted-text">{routeHelp}</p>
-          <div className="flex gap-3">
+      {/* Main */}
+      <div className="min-w-0 flex-1">
+        <div className="mx-auto w-full max-w-[1180px] px-5 py-6 lg:px-8 lg:py-7">
+          <PageHeader
+            title="链路追踪"
+            description="从一个问题出发，看 Agent 如何取证、辩论、评分和风控，最后给出可执行的结论。"
+            actions={(
+              <Button variant="ghost" size="sm" onClick={openSeedPoolQuality}>
+                <ChartCandlestick className="h-4 w-4" />
+                种子池质量
+              </Button>
+            )}
+          />
+
+          {/* Composer */}
+          <section className="mt-5 rounded-xl border border-border bg-card focus-within:border-foreground/20">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-3">
+              <Tabs
+                variant="segmented"
+                ariaLabel="分析路由"
+                items={TRACE_ROUTE_OPTIONS.map((option) => ({ value: option.value, label: option.label }))}
+                value={analysisRoute}
+                onChange={handleRouteChange}
+              />
+              <span className="text-[11px] leading-5 text-muted-text">{routeHelp}</span>
+            </div>
             <textarea
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              className={textareaClass + ' flex-1'}
+              rows={result ? 2 : 3}
+              aria-label="分析问题"
+              className="block w-full resize-y border-0 bg-transparent px-4 py-3 text-sm leading-6 text-foreground outline-none placeholder:text-muted-text focus-visible:outline-none"
               placeholder="输入你的问题..."
             />
-            <div className="flex flex-col gap-2">
-              <Button type="button" onClick={handleNewSession} disabled={running} size="sm" variant="secondary">
-                <Plus className="h-3.5 w-3.5" />
-                新建会话
-              </Button>
-              <Button onClick={() => void handleRun()} isLoading={running} loadingText="运行中" size="sm">
-                <Play className="h-3.5 w-3.5" />
-                运行
-              </Button>
-              {result?.session_id && traceStatus !== 'running' ? (
-                <Button
-                  type="button"
-                  onClick={() => void handleResumeCurrentTrace()}
-                  disabled={asRecord(result.report_quality)?.status === 'target_mismatch'}
-                  isLoading={running}
-                  loadingText="继续中"
-                  size="sm"
-                  variant="secondary"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  继续此 Trace
-                </Button>
-              ) : null}
+            <div className="flex flex-wrap items-center gap-1 border-t border-border/70 px-2 py-2">
               <button
                 type="button"
+                aria-expanded={showConfig}
                 onClick={() => setShowConfig(!showConfig)}
-                className="text-label text-muted-text hover:text-secondary-text"
+                className={toolbarChipClass(showConfig)}
               >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
                 {showConfig ? '收起配置' : '展开配置'}
               </button>
+              <button type="button" onClick={() => setProfileOpen(true)} className={toolbarChipClass(false)}>
+                <UserRound className="h-3.5 w-3.5" />
+                投资画像
+                <span className="text-muted-text">{profileSummary}</span>
+              </button>
+              <div className="ml-auto">
+                <Button onClick={() => void handleRun()} isLoading={running} loadingText="运行中" size="sm">
+                  <Play className="h-3.5 w-3.5" />
+                  运行
+                </Button>
+              </div>
             </div>
-          </div>
 
-          {showConfig ? (
-            <div className="mt-4 border-t border-border pt-4">
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {showConfig ? (
+              <div className="grid gap-3 border-t border-border/70 bg-background/60 px-4 py-4 sm:grid-cols-2 lg:grid-cols-4">
                 {analysisRoute !== 'selection' ? (
-                  <label className="block">
-                    <span className="mb-1 block text-label text-muted-text">股票代码</span>
-                    <input value={stockCode} onChange={(e) => setStockCode(e.target.value)} className={inputClass} placeholder="可选，输入后才会随请求发送" />
-                  </label>
+                  <Field label="股票代码" htmlFor="trace-stock-code" hint="可选，填写后才会随请求发送">
+                    <input id="trace-stock-code" value={stockCode} onChange={(e) => setStockCode(e.target.value)} className={FIELD_INPUT_CLASS} placeholder="如 600519" />
+                  </Field>
                 ) : null}
-                <label className="block">
-                  <span className="mb-1 block text-label text-muted-text">账户</span>
-                  <select value={selectedAccountId} onChange={(e) => setSelectedAccountId(e.target.value)} className={selectClass}>
+                <Field label="账户" htmlFor="trace-account">
+                  <select id="trace-account" value={selectedAccountId} onChange={(e) => setSelectedAccountId(e.target.value)} className={FIELD_SELECT_CLASS}>
                     <option value="">全部</option>
                     {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                   </select>
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-label text-muted-text">报告意图</span>
+                </Field>
+                <Field label="报告意图" htmlFor="trace-report-intent">
                   <select
+                    id="trace-report-intent"
                     value={reportIntent}
                     onChange={(e) => setReportIntent(e.target.value)}
-                    className={selectClass}
+                    className={FIELD_SELECT_CLASS}
                     disabled={analysisRoute === 'selection'}
                   >
                     {reportIntentOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                   </select>
-                </label>
+                </Field>
                 {analysisRoute !== 'single' ? (
-                  <label className="block" title={CANDIDATE_DISCOVERY_OPTIONS.find((o) => o.value === candidateDiscoveryMode)?.desc || ''}>
-                    <span className="mb-1 block text-label text-muted-text">候选发现</span>
+                  <Field label="候选发现" hint={CANDIDATE_DISCOVERY_OPTIONS.find((o) => o.value === candidateDiscoveryMode)?.desc}>
                     <select
                       aria-label="候选发现模式"
                       value={candidateDiscoveryMode}
@@ -3225,214 +3441,233 @@ const AgentTracePage: React.FC = () => {
                           window.localStorage.setItem(CANDIDATE_DISCOVERY_STORAGE_KEY, next);
                         }
                       }}
-                      className={selectClass}
+                      className={FIELD_SELECT_CLASS}
                     >
                       {CANDIDATE_DISCOVERY_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                     </select>
-                  </label>
+                  </Field>
                 ) : null}
-                <label className="block">
-                  <span className="mb-1 block text-label text-muted-text">风险偏好</span>
-                  <select value={riskPreference} onChange={(e) => setRiskPreference(e.target.value)} className={selectClass}>
-                    {RISK_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                  </select>
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-label text-muted-text">持有周期</span>
-                  <select value={tradingHorizon} onChange={(e) => setTradingHorizon(e.target.value)} className={selectClass}>
-                    {HORIZON_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                  </select>
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-label text-muted-text">单票上限%</span>
-                  <input value={maxSinglePositionPct} onChange={(e) => setMaxSinglePositionPct(e.target.value)} className={inputClass} placeholder="20" />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-label text-muted-text">总权益上限%</span>
-                  <input value={maxTotalEquityExposurePct} onChange={(e) => setMaxTotalEquityExposurePct(e.target.value)} className={inputClass} placeholder="80" />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-label text-muted-text">最大回撤%</span>
-                  <input value={maxAcceptableDrawdownPct} onChange={(e) => setMaxAcceptableDrawdownPct(e.target.value)} className={inputClass} placeholder="15" />
+                <label className="flex items-center gap-2 text-xs text-secondary-text sm:col-span-2 lg:col-span-4">
+                  <input
+                    type="checkbox"
+                    checked={injectPortfolioContext}
+                    onChange={(e) => setInjectPortfolioContext(e.target.checked)}
+                    className="h-4 w-4 rounded border-border accent-[hsl(var(--primary))]"
+                  />
+                  注入持仓上下文（选择具体账户时始终注入）
                 </label>
               </div>
-              <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <label className="block">
-                  <span className="mb-1 block text-label text-muted-text">默认止损%</span>
-                  <input value={defaultStopLossPct} onChange={(e) => setDefaultStopLossPct(e.target.value)} className={inputClass} placeholder="8" />
-                </label>
-                <label className="col-span-2 block">
-                  <span className="mb-1 block text-label text-muted-text">画像备注</span>
-                  <input value={investorNotes} onChange={(e) => setInvestorNotes(e.target.value)} className={inputClass} placeholder="偏长期持有" />
-                </label>
-                <label className="flex items-end gap-2 pb-1">
-                  <input type="checkbox" checked={injectPortfolioContext} onChange={(e) => setInjectPortfolioContext(e.target.checked)} className="h-4 w-4 rounded border-border" />
-                  <span className="text-xs text-muted-text">注入持仓</span>
-                </label>
-              </div>
-            </div>
-          ) : null}
+            ) : null}
+          </section>
 
           {stockCode.trim() && !shouldSendStockCode(message, stockCode) ? (
             <p className="mt-2 text-xs text-warning">配置股票 {stockCode} 与问题中的股票不一致，本次以问题中的股票为准。</p>
           ) : null}
-        </div>
 
-        {error ? <div className="mb-6"><ApiErrorAlert error={error} /></div> : null}
+          {error ? <div className="mt-4"><ApiErrorAlert error={error} /></div> : null}
 
-        {/* History pills */}
-        {displayThreads.length ? (
-          <div className="mb-8">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-xs text-muted-text">
-                <History className="h-3 w-3" />
-                <span>历史</span>
-                <span className="text-[10px] text-muted-text">最近 {displayThreads.length} 个会话 · 点会话查看轮次并继续追问</span>
-              </span>
-              <button type="button" onClick={() => { saveTraceHistory([]); setHistoryItems([]); setThreads([]); }} className="flex items-center gap-1 text-label text-muted-text hover:text-danger">
-                <Trash2 className="h-3 w-3" /> 清空
-              </button>
-            </div>
-            <div className="flex max-h-[320px] flex-col gap-2 overflow-y-auto pr-1">
-              {displayThreads.map((thread) => {
-                const latestRun = thread.runs[thread.runs.length - 1];
-                return (
-                  <div
-                    key={thread.session_id}
-                    className="flex w-full items-start gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs transition-all hover:border-border hover:shadow-sm"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleSelectThread(thread)}
-                      className="flex min-w-0 flex-1 items-start gap-2 text-left"
-                    >
-                      <span className={cn('mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full', thread.latest_status === 'success' ? 'bg-success' : 'bg-danger')} />
-                      <span className="min-w-0 flex-1">
-                        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          <span className="rounded border border-border px-1 py-0.5 text-[9px] text-secondary-text">
-                            {thread.round_count > 1 ? `${thread.round_count} 轮会话` : '会话'}
-                          </span>
-                          <span className="font-mono text-foreground">{latestRun?.stock_code || extractStockCodeFromMessage(latestRun?.message || '') || '未指定'}</span>
-                          <span className="text-[10px] text-muted-text">{formatHistoryTime(thread.last_active)}</span>
-                          <span className={cn('text-[10px]', thread.latest_status === 'success' ? 'text-success' : 'text-danger')}>{thread.latest_status === 'success' ? '成功' : '失败'}</span>
-                        </span>
-                        <span className="mt-0.5 line-clamp-2 block break-words leading-5 text-muted-text">{thread.title}</span>
-                        <span className="mt-1 flex flex-wrap gap-x-3 text-[10px] text-muted-text">
-                          <span>最新一轮：{formatHistoryTime(latestRun?.created_at || thread.last_active)}</span>
-                          <span>{thread.round_count > 1 ? `${thread.round_count} 轮` : '单轮'}</span>
-                        </span>
+          {result ? (
+            <section className="mt-7">
+              {/* Session header */}
+              <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-secondary-text">
+                    {traceStatus === 'running' ? <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" /> : null}
+                    {traceStatus === 'done' ? <Check className="h-3.5 w-3.5 text-success" /> : null}
+                    {traceStatus === 'error' ? <AlertTriangle className="h-3.5 w-3.5 text-danger" /> : null}
+                    <span>{statusMessage}</span>
+                    {resolvedRoute ? (
+                      <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] text-secondary-text">
+                        {traceRouteLabel(resolvedRoute, resolvedIntent)}
                       </span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={running}
-                      onClick={() => void handleResumeThread(thread)}
-                      className="inline-flex h-7 shrink-0 items-center gap-1 border border-border px-2 text-label text-secondary-text transition-colors hover:bg-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      继续
-                    </button>
+                    ) : null}
                   </div>
-                );
-              })}
-            </div>
-          </div>
-        ) : null}
-
-        {/* Round switcher for the active session */}
-        {activeSessionId && threadRuns.length > 1 ? (
-          <div className="mb-4 rounded-xl border border-border bg-card px-3 py-2">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <span className="text-xs text-muted-text">当前会话 · 共 {threadRuns.length} 轮</span>
-              <span className="truncate font-mono text-[10px] text-muted-text">{activeSessionId}</span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {threadRuns.map((run, index) => {
-                const thread = displayThreads.find((item) => item.session_id === activeSessionId);
-                return (
-                  <button
-                    key={run.run_id}
-                    type="button"
-                    disabled={running || !thread}
-                    onClick={() => { if (thread) handleSelectThreadRun(thread, run); }}
-                    className={cn(
-                      'flex min-w-0 flex-col rounded-lg border px-2.5 py-1.5 text-left text-label transition-colors disabled:cursor-not-allowed disabled:opacity-50',
-                      activeRunId === run.run_id
-                        ? 'border-cyan/50 bg-cyan/10 text-foreground'
-                        : 'border-border/60 bg-surface-2/20 text-secondary-text hover:border-border hover:bg-surface-2',
-                    )}
-                  >
-                    <span className="flex items-center gap-2">
-                      <span className="font-medium">第 {index + 1} 轮</span>
-                      <span className="text-[10px] text-muted-text">{formatHistoryTime(run.created_at)}</span>
-                      <span className={cn('text-[10px]', run.status === 'success' ? 'text-success' : 'text-danger')}>{run.status === 'success' ? '成功' : '失败'}</span>
-                    </span>
-                    <span className="mt-0.5 max-w-[260px] truncate text-[10px] text-muted-text">{run.message}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ) : null}
-
-        {/* Status */}
-        {traceStatus !== 'idle' ? (
-          <div className="mb-6 flex items-center gap-2 text-sm text-muted-text">
-            {traceStatus === 'running' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-            {traceStatus === 'done' ? <Check className="h-3.5 w-3.5 text-success" /> : null}
-            {traceStatus === 'error' ? <AlertTriangle className="h-3.5 w-3.5 text-danger" /> : null}
-            <span>{statusMessage}</span>
-            {result?.session_id ? <span className="ml-auto font-mono text-label text-muted-text">{result.session_id}</span> : null}
-          </div>
-        ) : null}
-
-        {/* Trace cockpit */}
-        {result ? (
-          <div className="grid gap-3 xl:grid-cols-[240px_minmax(0,1fr)_310px]">
-            <TraceStepNav steps={navSteps} activeKey={activeStep} onSelect={setActiveStep} />
-            <section className="min-w-0 rounded-xl border border-border bg-card px-4 py-4 shadow-sm">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
-                <span className="text-[10px] uppercase tracking-[0.14em] text-muted-text">追踪详情</span>
-                <span className="truncate font-mono text-[10px] text-muted-text">{activeStep}</span>
-              </div>
-              {traceSteps.map((step) => (
-                <div key={step.key} className={cn(activeStep === step.key ? 'block' : 'hidden')}>
-                  <TimelineStep
-                    label={step.label}
-                    title={step.title + ' 详情'}
-                    status={step.status}
-                    narrative={step.narrative}
-                    defaultOpen={true}
-                    isLast={true}
-                  >
-                    {step.content}
-                  </TimelineStep>
+                  {sessionQuestion ? (
+                    <p className="mt-2 line-clamp-2 break-words text-base font-medium leading-7 text-foreground">{sessionQuestion}</p>
+                  ) : null}
+                  {analysisRoute !== 'auto' && resolvedRoute && analysisRoute !== resolvedRoute ? (
+                    <p className="mt-1 text-[11px] text-warning">
+                      你选择的是「{analysisRoute === 'selection' ? '选股' : '单股询问'}」，后端实际识别为「{traceRouteLabel(resolvedRoute, resolvedIntent)}」，以实际 Trace 为准。
+                    </p>
+                  ) : null}
+                  {activeSessionId ? <p className="mt-1 truncate font-mono text-[11px] text-muted-text">{activeSessionId}</p> : null}
                 </div>
-              ))}
-            </section>
-            <TraceVerdictPanel
-              result={result}
-              traceStatus={traceStatus}
-              planner={planner}
-              debate={debate}
-              compositeVerdict={compositeVerdict}
-              riskPayload={riskPayload}
-              llmTelemetry={llmTelemetry}
-              l1Narrative={buildL1Narrative(result, stockSelection)}
-              decisionNarrative={buildL4Narrative(debate, planner)}
-              riskNarrative={buildL5Narrative(riskPayload)}
-              failedToolCount={failedToolCount}
-              routeLabel={resolvedRoute ? traceRouteLabel(resolvedRoute, resolvedIntent) : undefined}
-              onExport={() => downloadMarkdownReport(result)}
-            />
-          </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {result.content ? (
+                    <Button variant="secondary" size="sm" onClick={() => downloadMarkdownReport(result)} aria-label="导出 MD">
+                      <Download className="h-3.5 w-3.5" />
+                      导出 MD
+                    </Button>
+                  ) : null}
+                  {result.session_id && traceStatus !== 'running' ? (
+                    <Button
+                      type="button"
+                      onClick={() => void handleResumeCurrentTrace()}
+                      disabled={asRecord(result.report_quality)?.status === 'target_mismatch'}
+                      isLoading={running}
+                      loadingText="继续中"
+                      size="sm"
+                      variant="secondary"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      继续此 Trace
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
 
-        ) : (
-          <div className="rounded-xl border border-dashed border-border bg-card px-6 py-16 text-center">
-            <p className="text-sm text-muted-text">输入问题并点击「运行」，观察 Agent 的完整推理链路。</p>
-          </div>
-        )}
+              <Tabs className="mt-4" ariaLabel="Trace 视图" items={tabItems} value={activeTab} onChange={setActiveTab} />
+
+              <div className="pt-5">
+                <div role="tabpanel" aria-label="结论" className={panelClass('verdict')}>
+                  <TraceVerdictPanel
+                    result={result}
+                    traceStatus={traceStatus}
+                    planner={planner}
+                    debate={debate}
+                    compositeVerdict={compositeVerdict}
+                    riskPayload={riskPayload}
+                    l1Narrative={buildL1Narrative(result, stockSelection)}
+                    decisionNarrative={buildL4Narrative(debate, planner)}
+                    riskNarrative={buildL5Narrative(riskPayload)}
+                    failedToolCount={failedToolCount}
+                    routeLabel={resolvedRoute ? traceRouteLabel(resolvedRoute, resolvedIntent) : undefined}
+                    onOpenTab={(tab) => setActiveTab(tab)}
+                  />
+                </div>
+
+                <div role="tabpanel" aria-label="链路" className={panelClass('chain')}>
+                  <div className="grid gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
+                    <TraceStepNav steps={navSteps} activeKey={activeStep} onSelect={setActiveStep} />
+                    <section className="min-w-0 rounded-xl border border-border bg-card p-5">
+                      {traceSteps.map((step) => (
+                        <div key={step.key} className={cn(activeStep === step.key ? 'block' : 'hidden')}>
+                          <TimelineStep
+                            label={step.label}
+                            title={step.title + ' 详情'}
+                            status={step.status}
+                            narrative={step.narrative}
+                            defaultOpen={true}
+                            isLast={true}
+                          >
+                            {step.content}
+                          </TimelineStep>
+                        </div>
+                      ))}
+                    </section>
+                  </div>
+                </div>
+
+                <div role="tabpanel" aria-label="评分" className={panelClass('score')}>
+                  <div className="rounded-xl border border-border bg-card p-5">
+                    <TimelineStep label="S4" title="确定性评分" status={scoreStatus} narrative={scoreNarrative} defaultOpen={true} isLast={true}>
+                      <CompositeScoreDetail compositeVerdict={compositeVerdict} />
+                    </TimelineStep>
+                  </div>
+                </div>
+
+                <div role="tabpanel" aria-label="报告" className={panelClass('report')}>
+                  {finalReportContent}
+                </div>
+
+                <div role="tabpanel" aria-label="可观测" className={cn(panelClass('observability'), 'space-y-4')}>
+                  <div className="rounded-xl border border-border bg-card p-5">
+                    <h3 className="text-[15px] font-semibold text-foreground">可观测性</h3>
+                    <p className="mt-1 text-[13px] leading-6 text-secondary-text">{buildObservabilityNarrative(llmTelemetry, judgeSanity)}</p>
+                    <div className="mt-4">
+                      <ObservabilityDetail llmTelemetry={llmTelemetry} judgeSanity={judgeSanity} />
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-border bg-card px-5 py-3">
+                    <KeyValueList
+                      items={[
+                        { label: '模型', value: <span className="font-normal">{(result.provider || '--') + ' / ' + (result.model || '--')}</span> },
+                        { label: '模式', value: <span className="font-normal">{result.mode || '--'}</span> },
+                        { label: '步骤 / Token', value: formatCount(result.total_steps) + ' / ' + formatCount(result.total_tokens) },
+                        { label: '工具调用', value: result.tool_calls.length + ' 次 · 失败 ' + failedToolCount, tone: failedToolCount ? 'danger' : 'default' },
+                        { label: '报告质量', value: <span className="font-normal">{String(asRecord(result.report_quality)?.status || '--')}</span> },
+                        {
+                          label: 'Trace 落盘',
+                          value: <span className="break-all font-mono text-[11px] font-normal text-secondary-text">{result.artifact_dir || '等待 Trace 完成后落盘'}</span>,
+                        },
+                      ]}
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+          ) : (
+            <section className="mt-7 rounded-xl border border-dashed border-border px-6 py-10">
+              <div className="mx-auto max-w-xl text-center">
+                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-primary-soft text-primary-text">
+                  <Sparkles className="h-5 w-5" />
+                </div>
+                <h2 className="mt-3 text-[15px] font-semibold text-foreground">从一个问题开始</h2>
+                <p className="mt-1 text-[13px] leading-6 text-secondary-text">输入问题并点击「运行」，观察 Agent 的完整推理链路。也可以从下面的示例开始。</p>
+              </div>
+              <div className="mx-auto mt-6 grid max-w-3xl gap-2 sm:grid-cols-3">
+                {EXAMPLE_PROMPTS.map((example) => (
+                  <button
+                    key={example.text}
+                    type="button"
+                    onClick={() => { handleRouteChange(example.route); setMessage(example.text); }}
+                    className="rounded-lg border border-border bg-card px-3 py-3 text-left transition-colors hover:border-foreground/20"
+                  >
+                    <span className="label-uppercase">{example.route === 'selection' ? '选股示例' : '单股示例'}</span>
+                    <span className="mt-1 line-clamp-3 block text-xs leading-5 text-secondary-text">{example.text}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
       </div>
+
+      <Drawer isOpen={profileOpen} onClose={() => setProfileOpen(false)} title="投资画像" width="max-w-md">
+        <div className="space-y-5">
+          <p className="text-[13px] leading-6 text-secondary-text">
+            画像会随每次分析发送给 Agent，用来约束仓位、止损和持有周期。修改后自动保存在当前浏览器。
+          </p>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="风险偏好" htmlFor="trace-profile-risk">
+              <select id="trace-profile-risk" value={riskPreference} onChange={(e) => updateInvestorProfile({ riskPreference: e.target.value })} className={FIELD_SELECT_CLASS}>
+                {RISK_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            </Field>
+            <Field label="持有周期" htmlFor="trace-profile-horizon">
+              <select id="trace-profile-horizon" value={tradingHorizon} onChange={(e) => updateInvestorProfile({ tradingHorizon: e.target.value })} className={FIELD_SELECT_CLASS}>
+                {HORIZON_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            </Field>
+            <Field label="单票上限 %" htmlFor="trace-profile-single">
+              <input id="trace-profile-single" inputMode="decimal" value={maxSinglePositionPct} onChange={(e) => updateInvestorProfile({ maxSinglePositionPct: e.target.value })} className={FIELD_INPUT_CLASS} placeholder="20" />
+            </Field>
+            <Field label="总权益上限 %" htmlFor="trace-profile-exposure">
+              <input id="trace-profile-exposure" inputMode="decimal" value={maxTotalEquityExposurePct} onChange={(e) => updateInvestorProfile({ maxTotalEquityExposurePct: e.target.value })} className={FIELD_INPUT_CLASS} placeholder="80" />
+            </Field>
+            <Field label="最大回撤 %" htmlFor="trace-profile-drawdown">
+              <input id="trace-profile-drawdown" inputMode="decimal" value={maxAcceptableDrawdownPct} onChange={(e) => updateInvestorProfile({ maxAcceptableDrawdownPct: e.target.value })} className={FIELD_INPUT_CLASS} placeholder="15" />
+            </Field>
+            <Field label="默认止损 %" htmlFor="trace-profile-stop">
+              <input id="trace-profile-stop" inputMode="decimal" value={defaultStopLossPct} onChange={(e) => updateInvestorProfile({ defaultStopLossPct: e.target.value })} className={FIELD_INPUT_CLASS} placeholder="8" />
+            </Field>
+          </div>
+          <Field label="画像备注" htmlFor="trace-profile-notes">
+            <textarea
+              id="trace-profile-notes"
+              value={investorNotes}
+              onChange={(e) => updateInvestorProfile({ investorNotes: e.target.value })}
+              rows={3}
+              className="input-surface w-full resize-y rounded-lg border bg-card px-3 py-2 text-[13px] leading-6 text-foreground placeholder:text-muted-text focus:outline-none"
+              placeholder="例如：偏长期持有，关注回撤控制"
+            />
+          </Field>
+          <div className="flex items-center justify-between border-t border-border pt-4">
+            <Button variant="ghost" size="sm" onClick={() => updateInvestorProfile(DEFAULT_INVESTOR_PROFILE)}>恢复默认</Button>
+            <Button size="sm" onClick={() => setProfileOpen(false)}>完成</Button>
+          </div>
+        </div>
+      </Drawer>
     </div>
   );
 };

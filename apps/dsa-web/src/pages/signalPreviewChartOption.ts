@@ -19,8 +19,8 @@ const COLORS = {
   dea: '#f97316',
   penUp: '#dc2626',
   penDown: '#15803d',
-  grid: 'rgba(148, 163, 184, 0.18)',
-  text: '#64748b',
+  grid: 'rgba(120, 108, 88, 0.12)',
+  text: '#8a857a',
 };
 
 const CHAN_SIGNAL_LABELS: Record<string, string> = {

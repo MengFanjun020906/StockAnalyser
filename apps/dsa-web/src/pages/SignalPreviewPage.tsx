@@ -1,7 +1,7 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as echarts from 'echarts';
-import { Activity, AlertTriangle, CalendarClock, CandlestickChart, ChevronRight, Database, Info, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Activity, AlertTriangle, CalendarClock, CandlestickChart, Database, Info, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import {
   signalPreviewApi,
@@ -14,7 +14,7 @@ import {
 } from '../api/signalPreview';
 import type { ParsedApiError } from '../api/error';
 import { getParsedApiError } from '../api/error';
-import { ApiErrorAlert, Badge, EmptyState, Tooltip } from '../components/common';
+import { ApiErrorAlert, Badge, Button, EmptyState, PageHeader, Tabs, Tooltip } from '../components/common';
 import { cn } from '../utils/cn';
 import { buildSignalPreviewChartOption } from './signalPreviewChartOption';
 import { entryCurrentAction, entryDisplayState, entryPlanMode, entryTriggerAction } from './signalPreviewPresentation';
@@ -178,9 +178,9 @@ const ZONE_ROLE_TEXT: Record<string, string> = {
 };
 
 const ZONE_SWATCH: Record<string, string> = {
-  primary: 'border-sky-400 bg-sky-400/40',
-  secondary: 'border-teal-300 bg-teal-400/35',
-  observation: 'border-slate-300 bg-slate-400/25',
+  primary: 'border-sky-600 bg-sky-500/25',
+  secondary: 'border-teal-600 bg-teal-500/20',
+  observation: 'border-stone-400 bg-stone-400/20',
 };
 
 const ENTRY_ZONE_TEXT: Record<string, string> = {
@@ -271,7 +271,7 @@ const SignalChart: React.FC<{ detail: SignalPreviewDetail | null }> = ({ detail 
         title="暂无本地 K 线"
         description="当前标的在本地数据库中没有可展示的日线数据。"
         icon={<CandlestickChart className="h-7 w-7" />}
-        className="min-h-[420px]"
+        className="flex min-h-[420px] flex-col items-center justify-center border-none"
       />
     );
   }
@@ -279,26 +279,16 @@ const SignalChart: React.FC<{ detail: SignalPreviewDetail | null }> = ({ detail 
 };
 
 const ModeTabs: React.FC<{ mode: PreviewMode; data: SignalPreviewList | null; onChange: (mode: PreviewMode) => void }> = ({ mode, data, onChange }) => (
-  <div className="inline-flex h-10 border border-border/70 bg-card/70 p-1" role="tablist" aria-label="信号类型">
-    <button
-      type="button"
-      role="tab"
-      aria-selected={mode === 'entry'}
-      onClick={() => onChange('entry')}
-      className={cn('min-w-[112px] px-3 text-sm font-medium transition-colors', mode === 'entry' ? 'bg-foreground text-background' : 'text-secondary-text hover:text-foreground')}
-    >
-    个股计划 {data?.counts.plans ?? data?.counts.entry ?? 0}
-    </button>
-    <button
-      type="button"
-      role="tab"
-      aria-selected={mode === 'position'}
-      onClick={() => onChange('position')}
-      className={cn('min-w-[112px] px-3 text-sm font-medium transition-colors', mode === 'position' ? 'bg-foreground text-background' : 'text-secondary-text hover:text-foreground')}
-    >
-      持仓监控 {data?.counts.positions ?? 0}
-    </button>
-  </div>
+  <Tabs
+    variant="segmented"
+    ariaLabel="信号类型"
+    value={mode}
+    onChange={onChange}
+    items={[
+      { value: 'entry', label: '个股计划', meta: data?.counts.plans ?? data?.counts.entry ?? 0 },
+      { value: 'position', label: '持仓监控', meta: data?.counts.positions ?? 0 },
+    ]}
+  />
 );
 
 type SubjectListProps = {
@@ -314,7 +304,7 @@ const SubjectList: React.FC<SubjectListProps> = ({ mode, data, selectedId, onSel
   // 列表为空时不再渲染第二个空态，右侧主区域已有一次统一说明。
   if (!rows.length) return null;
   return (
-    <div className="divide-y divide-border/60 border-y border-border/60">
+    <div className="space-y-0.5 p-1.5">
       {rows.map((row) => {
         const isEntry = mode === 'entry';
         const plan = row as PricePlanSummary;
@@ -323,32 +313,32 @@ const SubjectList: React.FC<SubjectListProps> = ({ mode, data, selectedId, onSel
         const isPlan = isEntry && Boolean(plan.planId);
         const id = isEntry ? (isPlan ? plan.planId : signal.signalId) : watch.watchId;
         const state = isEntry ? (isPlan ? plan.generationStatus : entryDisplayState(signal)) : watch.currentAction;
+        const active = selectedId === id;
         return (
           <button
             type="button"
             key={id}
             onClick={() => onSelect(id)}
+            aria-current={active ? 'true' : undefined}
             className={cn(
-              'group flex min-h-[88px] w-full items-center gap-3 px-3 py-3 text-left transition-colors',
-              selectedId === id ? 'bg-[hsl(var(--primary)/0.10)]' : 'hover:bg-hover/70',
+              'flex w-full flex-col gap-1 rounded-lg px-3 py-2.5 text-left transition-colors',
+              active ? 'bg-primary-soft ring-1 ring-primary/25' : 'hover:bg-muted',
             )}
           >
-            <span className={cn('h-10 w-1 shrink-0', selectedId === id ? 'bg-cyan' : 'bg-border')} />
-            <span className="min-w-0 flex-1">
-              <span className="flex items-center gap-2">
-                <span className="truncate text-sm font-semibold text-foreground">{row.stockName || row.stockCode}</span>
-                <Badge variant={statusTone(state)}>{STATUS_TEXT[state] || state}</Badge>
+            <span className="flex items-center justify-between gap-2">
+              <span className="flex min-w-0 items-baseline gap-2">
+                <span className="truncate text-[13px] font-semibold text-foreground">{row.stockName || row.stockCode}</span>
+                <span className="shrink-0 font-mono text-[11px] text-muted-text">{row.stockCode}</span>
               </span>
-              <span className="mt-1 block text-xs tabular-nums text-secondary-text">{row.stockCode} · {row.market.toUpperCase()}</span>
-              <span className="mt-1 block truncate text-xs text-secondary-text">
-                {isEntry
-                  ? isPlan
-                    ? `${plan.scenarioCount} 个场景 · ${fmt(plan.entryLow)}-${fmt(plan.entryHigh)} · ${shortDate(plan.actualAsOfSession)}`
-                    : `${entryPlanMode(signal) === 'observation_only' || entryPlanMode(signal) === 'risk_blocked' ? '观察区' : '入场'} ${fmt(signal.entryLow)}-${fmt(signal.entryHigh)} · 至 ${shortDate(signal.validUntil)}`
-                  : `成本 ${fmt(watch.averageCost)} · 评分 ${watch.latestScore ?? '--'}/20`}
-              </span>
+              <Badge variant={statusTone(state)}>{STATUS_TEXT[state] || state}</Badge>
             </span>
-            <ChevronRight className="h-4 w-4 shrink-0 text-secondary-text transition-transform group-hover:translate-x-0.5" />
+            <span className="truncate text-xs tabular-nums text-secondary-text">
+              {isEntry
+                ? isPlan
+                  ? `${plan.scenarioCount} 个场景 · ${fmt(plan.entryLow)}–${fmt(plan.entryHigh)} · ${shortDate(plan.actualAsOfSession)}`
+                  : `${entryPlanMode(signal) === 'observation_only' || entryPlanMode(signal) === 'risk_blocked' ? '观察区' : '入场'} ${fmt(signal.entryLow)}–${fmt(signal.entryHigh)} · 至 ${shortDate(signal.validUntil)}`
+                : `成本 ${fmt(watch.averageCost)} · 评分 ${watch.latestScore ?? '--'}/20`}
+            </span>
           </button>
         );
       })}
@@ -358,14 +348,14 @@ const SubjectList: React.FC<SubjectListProps> = ({ mode, data, selectedId, onSel
 
 const S4_HINT = (
   <span className="block">
-    <span className="block font-semibold text-foreground">策略 4 · strategy4.v1（满分 10）</span>
+    <span className="block font-semibold">策略 4 · strategy4.v1（满分 10）</span>
     <span className="mt-1 block">区域 2：EMA13 指导线 &gt; MA57，且 MA57 上升</span>
     <span className="block">多周期共振 2：日线多/强、周线多/强四项中 ≥ 3 项</span>
     <span className="block">量比 2：当日成交量 ÷ 5 日均量 ≥ 1.2</span>
     <span className="block">波动率 2：ATR14 ÷ MA20 ≤ 6%</span>
     <span className="block">近 10 日 1：涨幅 ≤ 9%（防追高）</span>
     <span className="block">金叉 1：当日 DIF 上穿 DEA，且其余条件全部满足</span>
-    <span className="mt-1 block text-secondary-text/80">每项满足阈值才得分；周线未收盘时只出临时分。</span>
+    <span className="mt-1 block opacity-75">每项满足阈值才得分；周线未收盘时只出临时分。</span>
   </span>
 );
 
@@ -380,7 +370,7 @@ const METRIC_HINTS: Record<string, React.ReactNode> = {
   '金叉 / 全满足': '金叉：当日 DIF 上穿 DEA。全满足：区域、共振、量比、波动率、近 10 日五项条件同时达标。',
 };
 
-type MetricItem = { label: string; value: string; tag?: string; hint?: React.ReactNode };
+type MetricItem = { label: string; value: string; tag?: string; hint?: React.ReactNode; emphasis?: boolean };
 
 const MetricsStrip: React.FC<{ detail: SignalPreviewDetail }> = ({ detail }) => {
   const composite = detail.chart.composite;
@@ -398,6 +388,7 @@ const MetricsStrip: React.FC<{ detail: SignalPreviewDetail }> = ({ detail }) => 
       value: verdict?.score != null ? `${verdict.score} / ${scaleMax}` : provisional != null ? `${provisional} / ${scaleMax}` : `-- / ${scaleMax}`,
       tag: provisional != null ? '临时' : undefined,
       hint: METRIC_HINTS['综合评分'],
+      emphasis: true,
     },
     {
       label: '策略 4',
@@ -413,20 +404,22 @@ const MetricsStrip: React.FC<{ detail: SignalPreviewDetail }> = ({ detail }) => 
     { label: '金叉 / 全满足', hint: METRIC_HINTS['金叉 / 全满足'], value: `${s4?.goldenCrossToday === true ? '是' : s4?.goldenCrossToday === false ? '否' : '--'} / ${s4?.allOk === true ? '是' : s4?.allOk === false ? '否' : '--'}` },
   ];
   return (
-    <div className="grid grid-cols-2 gap-px border-y border-border/70 bg-border/50 sm:grid-cols-4 2xl:grid-cols-8">
+    <div className="grid grid-cols-2 divide-border/70 border-b border-border sm:grid-cols-4 sm:divide-x 2xl:grid-cols-8">
       {metrics.map((metric) => (
-        <div key={metric.label} className="min-h-[62px] bg-background px-3 py-2.5">
-          <div className="flex items-center gap-1 text-[11px] font-medium text-secondary-text">
+        <div key={metric.label} className="px-4 py-3">
+          <div className="flex items-center gap-1 text-[11px] text-muted-text">
             {metric.label}
             {metric.hint ? (
               <Tooltip content={metric.hint} focusable className="-m-1 p-1">
-                <Info className="h-3 w-3 shrink-0 text-secondary-text/60" aria-hidden />
+                <Info className="h-3 w-3 shrink-0 text-muted-text/70" aria-hidden />
               </Tooltip>
             ) : null}
           </div>
           <div className="mt-1 flex items-baseline gap-1.5">
-            <span className="text-sm font-semibold tabular-nums text-foreground">{metric.value}</span>
-            {metric.tag ? <span className="rounded bg-warning/15 px-1 py-0.5 text-[10px] font-medium text-warning">{metric.tag}</span> : null}
+            <span className={cn('font-semibold tabular-nums', metric.emphasis ? 'text-[17px] text-primary-text' : 'text-[15px] text-foreground')}>
+              {metric.value}
+            </span>
+            {metric.tag ? <span className="rounded bg-warning/10 px-1 py-px text-[10px] font-medium text-warning">{metric.tag}</span> : null}
           </div>
         </div>
       ))}
@@ -437,17 +430,17 @@ const MetricsStrip: React.FC<{ detail: SignalPreviewDetail }> = ({ detail }) => 
 const SchedulerStatus: React.FC<{ data: SignalPreviewList | null }> = ({ data }) => {
   const states = data?.scheduler ?? [];
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border/60 pt-3 text-xs text-secondary-text">
-      <span className="inline-flex items-center gap-1.5 font-medium text-foreground"><CalendarClock className="h-3.5 w-3.5" />定时扫描</span>
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-secondary-text">
+      <span className="inline-flex items-center gap-1.5 text-muted-text"><CalendarClock className="h-3.5 w-3.5" />定时扫描</span>
       {states.length === 0 ? (
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2 w-2 rounded-full bg-secondary-text/40" />暂无运行记录
+          <span className="h-1.5 w-1.5 rounded-full bg-muted-text/50" />暂无运行记录
         </span>
       ) : (['cn', 'hk', 'us'] as const).map((market) => {
         const state = states.find((item) => item.market === market);
         return (
-          <span key={market} className="inline-flex items-center gap-1.5">
-            <span className={cn('h-2 w-2 rounded-full', state?.online ? 'bg-success' : 'bg-secondary-text/40')} />
+          <span key={market} className="inline-flex items-center gap-1.5 tabular-nums">
+            <span className={cn('h-1.5 w-1.5 rounded-full', state?.status === 'failed' ? 'bg-danger' : state?.online ? 'bg-success' : 'bg-muted-text/50')} />
             {market.toUpperCase()} {state?.status === 'failed' ? '失败' : state?.lastSuccessAt ? shortDate(state.lastSuccessAt) : '待首轮'}
           </span>
         );
@@ -467,59 +460,68 @@ const EvaluationPanel: React.FC<{ evaluation: SignalEvaluationSummary | null }> 
     ['执行调整收益', fmtPct(evaluation.executionAdjustedReturnPct)],
   ];
   return (
-    <section className="mt-5 border-t border-border/70 pt-5" aria-label="信号影子评估">
-      <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
+    <section className="mt-5 overflow-hidden rounded-xl border border-border bg-card" aria-label="信号影子评估">
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border px-5 py-4">
         <div>
-          <h2 className="text-sm font-semibold text-foreground">信号影子评估</h2>
-          <p className="mt-1 text-xs text-secondary-text">只统计已成熟样本，不回写买点策略；样本门槛为 {evaluation.reviewPolicy.minSamples} 笔、{evaluation.reviewPolicy.minCoverageDays} 天。</p>
+          <h2 className="text-[15px] font-semibold text-foreground">信号影子评估</h2>
+          <p className="mt-0.5 text-xs text-muted-text">只统计已成熟样本，不回写买点策略；样本门槛为 {evaluation.reviewPolicy.minSamples} 笔、{evaluation.reviewPolicy.minCoverageDays} 天。</p>
         </div>
         <Badge variant="warning">影子模式</Badge>
       </div>
-      <div className="grid border-y border-border/60 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
-        {metricItems.map(([label, value], index) => (
-          <div key={label} className={cn('min-h-[64px] px-3 py-3', index > 0 ? 'border-t border-border/50 sm:border-l sm:border-t-0' : '')}>
-            <div className="text-[11px] text-secondary-text">{label}</div>
-            <div className="mt-1 text-sm font-semibold tabular-nums text-foreground">{value}</div>
+      <div className="grid grid-cols-2 border-b border-border sm:grid-cols-3 sm:divide-x sm:divide-border/70 2xl:grid-cols-6">
+        {metricItems.map(([label, value]) => (
+          <div key={label} className="px-5 py-3">
+            <div className="text-[11px] text-muted-text">{label}</div>
+            <div className="mt-1 text-[15px] font-semibold tabular-nums text-foreground">{value}</div>
           </div>
         ))}
       </div>
-      <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
-        <div className="border-y border-border/60">
-          <div className="grid grid-cols-5 bg-card/50 px-3 py-2 text-[11px] font-medium text-secondary-text">
-            <span>周期</span><span>信号收益</span><span>基准</span><span>超额</span><span>样本</span>
-          </div>
-          {[5, 10, 20].map((horizon) => {
-            const row = evaluation.horizons[String(horizon)] || {};
-            return (
-              <div key={horizon} className="grid grid-cols-5 border-t border-border/50 px-3 py-2 text-xs tabular-nums text-foreground">
-                <span>{horizon} 日</span>
-                <span>{fmtPct(row.signalReturnPct)}</span>
-                <span>{fmtPct(row.benchmarkReturnPct)}</span>
-                <span>{fmtPct(row.excessReturnPct)}</span>
-                <span>{row.sampleCount ?? 0}</span>
-              </div>
-            );
-          })}
+      <div className="grid xl:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] xl:divide-x xl:divide-border">
+        <div className="overflow-x-auto">
+          <table className="ds-table">
+            <thead>
+              <tr><th>周期</th><th className="ds-table-num">信号收益</th><th className="ds-table-num">基准</th><th className="ds-table-num">超额</th><th className="ds-table-num">样本</th></tr>
+            </thead>
+            <tbody>
+              {[5, 10, 20].map((horizon) => {
+                const row = evaluation.horizons[String(horizon)] || {};
+                return (
+                  <tr key={horizon}>
+                    <td className="text-foreground">{horizon} 日</td>
+                    <td className="ds-table-num">{fmtPct(row.signalReturnPct)}</td>
+                    <td className="ds-table-num">{fmtPct(row.benchmarkReturnPct)}</td>
+                    <td className={cn('ds-table-num font-medium', (row.excessReturnPct ?? 0) > 0 ? 'text-success' : (row.excessReturnPct ?? 0) < 0 ? 'text-danger' : '')}>{fmtPct(row.excessReturnPct)}</td>
+                    <td className="ds-table-num">{row.sampleCount ?? 0}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
-        <div className="border-y border-border/60">
-          <div className="hidden grid-cols-7 bg-card/50 px-3 py-2 text-[11px] font-medium text-secondary-text sm:grid">
-            <span className="col-span-2">信号类型</span><span>样本</span><span>触发</span><span>触达率</span><span>覆盖</span><span>状态</span>
-          </div>
-          {evaluation.bySetupType.length ? evaluation.bySetupType.map((row) => (
-            <div key={row.setupType} className="border-t border-border/50 px-3 py-2 text-xs tabular-nums text-foreground first:border-t-0 sm:grid sm:grid-cols-7">
-              <div className="flex min-w-0 items-center justify-between gap-2 sm:col-span-2 sm:block">
-                <span className="truncate font-medium">{SETUP_TEXT[row.setupType] || row.setupType}</span>
-                <span className={cn('shrink-0 sm:hidden', row.reviewStatus === 'reviewable' ? 'text-success' : 'text-warning')}>{row.reviewStatus === 'reviewable' ? '可评审' : '样本不足'}</span>
-              </div>
-              <div className="mt-1 grid grid-cols-4 gap-2 text-secondary-text sm:contents sm:text-foreground">
-                <span><span className="sm:hidden">样本 </span>{row.sampleCount}</span>
-                <span><span className="sm:hidden">触发 </span>{row.triggeredCount}</span>
-                <span><span className="sm:hidden">触达 </span>{fmtPct(row.hitRatePct)}</span>
-                <span><span className="sm:hidden">覆盖 </span>{row.coverageDays} 天</span>
-                <span className={cn('hidden sm:block', row.reviewStatus === 'reviewable' ? 'text-success' : 'text-warning')}>{row.reviewStatus === 'reviewable' ? '可评审' : '样本不足'}</span>
-              </div>
-            </div>
-          )) : <div className="px-3 py-4 text-xs text-secondary-text">暂无可评估的信号样本</div>}
+        <div className="overflow-x-auto border-t border-border xl:border-t-0">
+          <table className="ds-table">
+            <thead>
+              <tr><th>信号类型</th><th className="ds-table-num">样本</th><th className="ds-table-num">触发</th><th className="ds-table-num">触达率</th><th className="ds-table-num">覆盖</th><th>状态</th></tr>
+            </thead>
+            <tbody>
+              {evaluation.bySetupType.length ? evaluation.bySetupType.map((row) => (
+                <tr key={row.setupType}>
+                  <td className="font-medium text-foreground">{SETUP_TEXT[row.setupType] || row.setupType}</td>
+                  <td className="ds-table-num">{row.sampleCount}</td>
+                  <td className="ds-table-num">{row.triggeredCount}</td>
+                  <td className="ds-table-num">{fmtPct(row.hitRatePct)}</td>
+                  <td className="ds-table-num">{row.coverageDays} 天</td>
+                  <td>
+                    <Badge variant={row.reviewStatus === 'reviewable' ? 'success' : 'warning'}>
+                      {row.reviewStatus === 'reviewable' ? '可评审' : '样本不足'}
+                    </Badge>
+                  </td>
+                </tr>
+              )) : (
+                <tr><td colSpan={6} className="py-6 text-center text-muted-text">暂无可评估的信号样本</td></tr>
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
     </section>
@@ -716,36 +718,44 @@ const SignalPreviewPage: React.FC = () => {
   const listContent = <SubjectList mode={mode} data={data} selectedId={selectedId} onSelect={handleSelect} />;
 
   return (
-    <div className="w-full px-3 pb-8 pt-4 md:px-5 xl:px-7">
-      <header className="mb-4 flex flex-col gap-3 border-b border-border/70 pb-4 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <div className="flex items-center gap-2">
-            <CandlestickChart className="h-5 w-5 text-cyan" />
-            <h1 className="text-xl font-semibold text-foreground">信号预览</h1>
-          </div>
-          <SchedulerStatus data={data} />
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <ModeTabs mode={mode} data={data} onChange={handleModeChange} />
-          <button type="button" className="btn-secondary inline-flex h-10 w-10 items-center justify-center !p-0" onClick={() => void handleRefresh()} disabled={loading || detailLoading} aria-label="刷新信号预览">
-            <RefreshCw className={cn('h-4 w-4 shrink-0', loading || detailLoading ? 'animate-spin' : '')} />
-          </button>
-        </div>
-      </header>
+    <div className="mx-auto w-full max-w-[1600px] px-4 pb-12 pt-5 sm:px-6 lg:px-8">
+      <PageHeader
+        title="信号预览"
+        description="单股价格计划、入场区间与持仓风险监控。"
+        actions={(
+          <>
+            <ModeTabs mode={mode} data={data} onChange={handleModeChange} />
+            <Button
+              variant="secondary"
+              className="w-9 px-0"
+              onClick={() => void handleRefresh()}
+              disabled={loading || detailLoading}
+              aria-label="刷新信号预览"
+            >
+              <RefreshCw className={cn('h-4 w-4 shrink-0', loading || detailLoading ? 'animate-spin' : '')} />
+            </Button>
+          </>
+        )}
+      />
+      <div className="mt-2">
+        <SchedulerStatus data={data} />
+      </div>
 
-      {error ? <div className="mb-4"><ApiErrorAlert error={error} /></div> : null}
+      {error ? <div className="mt-4"><ApiErrorAlert error={error} /></div> : null}
 
-      <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)] xl:items-start">
-        <section className="border-y border-border/70 bg-card/20 xl:sticky xl:top-4 xl:z-10">
-          <div className="flex items-center justify-between px-3 py-3 text-xs text-secondary-text">
+      <div className="mt-5 grid gap-4 xl:grid-cols-[300px_minmax(0,1fr)] xl:items-start">
+        <section className="overflow-hidden rounded-xl border border-border bg-card xl:sticky xl:top-5 xl:z-10">
+          <div className="flex items-center justify-between border-b border-border px-4 py-2.5 text-xs">
             <span className="font-medium text-foreground">{mode === 'entry' ? '个股计划' : '持仓监控'}</span>
-            <span>{mode === 'entry' ? '按最近更新排序' : '按风险等级排序'} · {ids.length} 项</span>
+            <span className="text-muted-text">{mode === 'entry' ? '按最近更新' : '按风险等级'} · {ids.length} 项</span>
           </div>
           {ids.length ? (
-            <div className="max-h-[300px] overflow-y-auto border-t border-border/60 xl:max-h-[calc(100vh-9rem)]">
+            <div className="max-h-[300px] overflow-y-auto xl:max-h-[calc(100vh-11rem)]">
               {listContent}
             </div>
-          ) : null}
+          ) : (
+            <p className="px-4 py-6 text-center text-xs text-muted-text">{loading ? '加载中…' : '暂无条目'}</p>
+          )}
         </section>
 
         <section ref={detailRef} className="min-w-0 scroll-mt-4">
@@ -753,72 +763,76 @@ const SignalPreviewPage: React.FC = () => {
             <EmptyState
               title={ids.length ? '请选择一个标的' : mode === 'entry' ? '暂无可展示信号' : '暂无可展示持仓'}
               description={mode === 'entry' ? '单股分析产生的入场、等待与观察区间会出现在这里。' : '首次定时持仓扫描完成后会出现在这里。'}
-              icon={<Activity className="h-7 w-7" />}
-              className="min-h-[280px] xl:min-h-[520px]"
+              icon={<Activity className="h-6 w-6" />}
+              className="flex min-h-[280px] flex-col items-center justify-center xl:min-h-[520px]"
             />
           ) : null}
           {detailLoading ? (
-            <div className="flex min-h-[280px] items-center justify-center text-sm text-secondary-text xl:min-h-[520px]">
-              <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> 正在读取本地历史与指标
+            <div className="flex min-h-[280px] items-center justify-center rounded-xl border border-border bg-card text-[13px] text-muted-text xl:min-h-[520px]">
+              <RefreshCw className="mr-2 h-4 w-4 animate-spin text-primary" /> 正在读取本地历史与指标
             </div>
           ) : null}
           {detail && !detailLoading ? (
-            <>
-              <div className="mb-3 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="truncate text-lg font-semibold text-foreground">{subject?.stockName || subject?.stockCode}</h2>
-                    <span className="font-mono text-sm text-secondary-text">{subject?.stockCode}</span>
-                    <Badge variant={statusTone(displayState)}>{STATUS_TEXT[displayState || ''] || displayState || '--'}</Badge>
-                    {verdict?.exitWarning?.level ? <Badge variant="danger">退出预警 L{verdict.exitWarning.level}</Badge> : null}
+            <div className="space-y-4">
+              <div className="overflow-hidden rounded-xl border border-border bg-card">
+                <div className="flex flex-col gap-3 border-b border-border px-5 py-4 md:flex-row md:items-start md:justify-between">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="truncate text-[18px] font-semibold text-foreground">{subject?.stockName || subject?.stockCode}</h2>
+                      <span className="font-mono text-[13px] text-muted-text">{subject?.stockCode}</span>
+                      <Badge variant={statusTone(displayState)}>{STATUS_TEXT[displayState || ''] || displayState || '--'}</Badge>
+                      {verdict?.exitWarning?.level ? <Badge variant="danger">退出预警 L{verdict.exitWarning.level}</Badge> : null}
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-text">
+                      <span>{detail.chart.market.toUpperCase()} · 日线 · 原始现金价格</span>
+                      <span className="tabular-nums">{detail.chart.dataWindow?.start || '--'} 至 {detail.chart.dataWindow?.end || '--'}</span>
+                      <span className="tabular-nums">{detail.chart.dataWindow?.barCount ?? 0} 根</span>
+                    </div>
                   </div>
-                  <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-secondary-text">
-                    <span>{detail.chart.market.toUpperCase()} · 日线 · 原始现金价格</span>
-                    <span>{detail.chart.dataWindow?.start || '--'} 至 {detail.chart.dataWindow?.end || '--'}</span>
-                    <span>{detail.chart.dataWindow?.barCount ?? 0} 根</span>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1 text-muted-text"><Database className="h-3.5 w-3.5" />{(detail.chart.dataWindow?.sources || []).map((source) => SOURCE_TEXT[source] || source).join(' / ') || '本地数据库'}</span>
+                    <Badge variant={scoreBadge.variant}>{scoreBadge.label}</Badge>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="inline-flex items-center gap-1 text-secondary-text"><Database className="h-3.5 w-3.5" />{(detail.chart.dataWindow?.sources || []).map((source) => SOURCE_TEXT[source] || source).join(' / ') || '本地数据库'}</span>
-                  <Badge variant={scoreBadge.variant}>{scoreBadge.label}</Badge>
-                </div>
+
+                <MetricsStrip detail={detail} />
+                {formalizationNotes.length ? (
+                  <div className="flex items-start gap-2 border-b border-border bg-warning/5 px-5 py-2 text-xs text-warning">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{formalizationNotes.join('；')}</span>
+                  </div>
+                ) : null}
+                {zoneLegend.length ? (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-border px-5 py-2 text-xs text-secondary-text">
+                    <span className="text-muted-text">价格区间</span>
+                    {groupedZoneLegend.map((zone) => (
+                      <span key={zone.key} className="inline-flex items-center gap-1.5">
+                        <span className={cn('h-2.5 w-2.5 rounded-sm border', ZONE_SWATCH[zone.tone] || ZONE_SWATCH.observation)} />
+                        {zone.label}
+                        <span className="tabular-nums text-foreground">{zone.ranges.join('、')}</span>
+                      </span>
+                    ))}
+                    {hasPriceLines ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="h-0 w-4 border-t border-dashed border-red-600" />止损
+                        <span className="ml-1 h-0 w-4 border-t border-dotted border-sky-600" />目标
+                      </span>
+                    ) : null}
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2.5 w-2.5 rounded-sm border border-amber-500/75 bg-amber-500/10" />缠论中枢
+                    </span>
+                    <span className="text-muted-text">圆点/三角为事件与结构点，悬停可看详情</span>
+                  </div>
+                ) : null}
+                <div className="px-2 pb-1 pt-2"><SignalChart detail={detail} /></div>
               </div>
 
-              <MetricsStrip detail={detail} />
-              {formalizationNotes.length ? (
-                <div className="flex items-start gap-2 border-b border-border/70 bg-warning/[0.06] px-3 py-2 text-xs text-warning">
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span>{formalizationNotes.join('；')}</span>
-                </div>
-              ) : null}
-              {zoneLegend.length ? (
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border/70 px-3 py-2 text-xs text-secondary-text">
-                  <span className="font-medium text-foreground">价格区间</span>
-                  {groupedZoneLegend.map((zone) => (
-                    <span key={zone.key} className="inline-flex items-center gap-1.5">
-                      <span className={cn('h-2.5 w-2.5 border', ZONE_SWATCH[zone.tone] || ZONE_SWATCH.observation)} />
-                      {zone.label}
-                      <span className="tabular-nums text-foreground/80">{zone.ranges.join('、')}</span>
-                    </span>
-                  ))}
-                  {hasPriceLines ? (
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="h-0 w-4 border-t border-dashed border-red-500" />止损
-                      <span className="ml-1 h-0 w-4 border-t border-dotted border-sky-500" />目标
-                    </span>
-                  ) : null}
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 border border-amber-500/75 bg-amber-500/10" />缠论中枢
-                  </span>
-                  <span className="text-secondary-text/75">圆点/三角为事件与结构点，悬停可看详情</span>
-                </div>
-              ) : null}
-              <div className="border-b border-border/70 bg-card/35"><SignalChart detail={detail} /></div>
-
-              <div className="grid gap-5 pt-5 xl:grid-cols-[minmax(0,1fr)_300px]">
-                <div>
-                  <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-foreground"><ShieldCheck className="h-4 w-4 text-cyan" />固定判决</div>
-                  <dl className="grid grid-cols-2 gap-px border-y border-border/60 bg-border/40 text-sm xl:grid-cols-3">
+              <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
+                <div className="overflow-hidden rounded-xl border border-border bg-card">
+                  <div className="flex items-center gap-2 border-b border-border px-5 py-3 text-[15px] font-semibold text-foreground">
+                    <ShieldCheck className="h-4 w-4 text-primary-text" />固定判决
+                  </div>
+                  <dl className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3">
                     {[
                       ['信号等级', VERDICT_TEXT[verdict?.signalLevel || ''] || verdict?.signalLevel || '--'],
                       ['入场权限', PERMISSION_TEXT[verdict?.entryPermission || ''] || verdict?.entryPermission || '--'],
@@ -837,42 +851,44 @@ const SignalPreviewPage: React.FC = () => {
                       ['证据缺失', (verdict?.missingFeatures || []).join(', ') || '无'],
                       ['限制原因', accountDecision?.reasonCodes?.map((code) => PLAN_REASON_TEXT[code] || code).join('；') || verdict?.exitWarning?.items?.join(', ') || '无'],
                     ].map(([label, value]) => (
-                      <div key={label} className="min-h-[60px] bg-background px-3 py-3">
-                        <dt className="text-xs text-secondary-text">{label}</dt>
-                        <dd className="mt-1 break-words font-medium text-foreground">{value}</dd>
+                      <div key={label} className="border-b border-border/70 px-5 py-3 sm:[&:nth-child(odd)]:border-r xl:[&:nth-child(odd)]:border-r-0 xl:[&:not(:nth-child(3n))]:border-r">
+                        <dt className="text-[11px] text-muted-text">{label}</dt>
+                        <dd className="mt-1 break-words text-[13px] font-medium text-foreground">{value}</dd>
                       </div>
                     ))}
-                    {/* 11 项在 2/3 列下都会空出一格，用同色占位避免露出分隔底色。 */}
-                    <div aria-hidden className="bg-background" />
                   </dl>
                 </div>
-                <div>
-                  <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-foreground"><AlertTriangle className="h-4 w-4 text-warning" />{detail.kind === 'price_plan' ? '场景状态' : '生命周期事件'}</div>
-                  <div className="max-h-[260px] overflow-y-auto border-l border-border/70 pl-4">
-                    {detail.kind === 'price_plan' && detail.lifecycleStates?.length ? detail.lifecycleStates.map((state) => {
-                      const scenario = detail.pricePlan?.scenarios.find((item) => item.scenarioId === state.scenarioId);
-                      return (
-                        <div key={state.scenarioId} className="relative pb-4 text-sm before:absolute before:-left-[19px] before:top-1.5 before:h-2 before:w-2 before:rounded-full before:bg-cyan">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-medium text-foreground">{SCENARIO_ROLE_TEXT[scenario?.role || ''] || '价格场景'}</span>
-                            <Badge variant={statusTone(state.state)}>{STATUS_TEXT[state.state] || state.state}</Badge>
-                          </div>
-                          <div className="mt-1 text-xs text-secondary-text">评估至 {shortDate(state.lastEvaluatedAsOf)} · 状态版本 {state.stateVersion}</div>
-                        </div>
-                      );
-                    }) : detail.events.length ? detail.events.slice().reverse().map((event) => (
-                      <div key={event.eventId} className="relative pb-4 text-sm before:absolute before:-left-[19px] before:top-1.5 before:h-2 before:w-2 before:rounded-full before:bg-cyan">
-                        <div className="font-medium text-foreground">{EVENT_TEXT[event.eventType] || event.eventType}</div>
-                        <div className="mt-0.5 text-xs text-secondary-text">{event.occurredAt.replace('T', ' ').slice(0, 16)} · {SOURCE_TEXT[event.source] || event.source}</div>
-                      </div>
-                    )) : <p className="text-sm text-secondary-text">暂无事件</p>}
+                <div className="overflow-hidden rounded-xl border border-border bg-card">
+                  <div className="flex items-center gap-2 border-b border-border px-5 py-3 text-[15px] font-semibold text-foreground">
+                    <AlertTriangle className="h-4 w-4 text-warning" />{detail.kind === 'price_plan' ? '场景状态' : '生命周期事件'}
                   </div>
-                  {detail.kind === 'price_plan' && detail.events.length ? (
-                    <div className="mt-3 text-xs text-secondary-text">已记录 {detail.events.length} 条场景审计事件</div>
-                  ) : null}
+                  <div className="max-h-[360px] overflow-y-auto px-5 py-4">
+                    <ol className="relative space-y-4 border-l border-border pl-4">
+                      {detail.kind === 'price_plan' && detail.lifecycleStates?.length ? detail.lifecycleStates.map((state) => {
+                        const scenario = detail.pricePlan?.scenarios.find((item) => item.scenarioId === state.scenarioId);
+                        return (
+                          <li key={state.scenarioId} className="relative text-[13px] before:absolute before:-left-[21px] before:top-1.5 before:h-2 before:w-2 before:rounded-full before:bg-primary before:ring-4 before:ring-card">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-medium text-foreground">{SCENARIO_ROLE_TEXT[scenario?.role || ''] || '价格场景'}</span>
+                              <Badge variant={statusTone(state.state)}>{STATUS_TEXT[state.state] || state.state}</Badge>
+                            </div>
+                            <div className="mt-0.5 text-xs text-muted-text">评估至 {shortDate(state.lastEvaluatedAsOf)} · 状态版本 {state.stateVersion}</div>
+                          </li>
+                        );
+                      }) : detail.events.length ? detail.events.slice().reverse().map((event) => (
+                        <li key={event.eventId} className="relative text-[13px] before:absolute before:-left-[21px] before:top-1.5 before:h-2 before:w-2 before:rounded-full before:bg-primary before:ring-4 before:ring-card">
+                          <div className="font-medium text-foreground">{EVENT_TEXT[event.eventType] || event.eventType}</div>
+                          <div className="mt-0.5 text-xs tabular-nums text-muted-text">{event.occurredAt.replace('T', ' ').slice(0, 16)} · {SOURCE_TEXT[event.source] || event.source}</div>
+                        </li>
+                      )) : <li className="text-[13px] text-muted-text">暂无事件</li>}
+                    </ol>
+                    {detail.kind === 'price_plan' && detail.events.length ? (
+                      <div className="mt-4 border-t border-border pt-3 text-xs text-muted-text">已记录 {detail.events.length} 条场景审计事件</div>
+                    ) : null}
+                  </div>
                 </div>
               </div>
-            </>
+            </div>
           ) : null}
         </section>
       </div>

@@ -8,7 +8,7 @@ interface CheckboxProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>
 }
 
 /**
- * 定制化的大尺寸勾选框组件
+ * Native checkbox with the warm accent color.
  */
 export const Checkbox: React.FC<CheckboxProps> = ({
   label,
@@ -21,23 +21,20 @@ export const Checkbox: React.FC<CheckboxProps> = ({
   const checkboxId = id ?? generatedId;
 
   return (
-    <div className={cn('flex items-center gap-3', containerClassName)}>
+    <div className={cn('flex items-center gap-2.5', containerClassName)}>
       <input
         id={checkboxId}
         type="checkbox"
         className={cn(
-          'h-4 w-4 cursor-pointer rounded border border-border/70 bg-base text-cyan transition-all',
-          'focus:ring-2 focus:ring-cyan/20 focus:outline-none',
+          'h-4 w-4 cursor-pointer rounded border-border accent-primary',
+          'focus-visible:ring-2 focus-visible:ring-primary/30',
           'disabled:cursor-not-allowed disabled:opacity-50',
-          className
+          className,
         )}
         {...props}
       />
       {label && (
-        <label
-          htmlFor={checkboxId}
-          className="cursor-pointer select-none text-sm font-medium text-foreground"
-        >
+        <label htmlFor={checkboxId} className="cursor-pointer select-none text-[13px] text-foreground">
           {label}
         </label>
       )}

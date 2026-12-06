@@ -163,7 +163,7 @@ const INITIAL_FORM: FormState = {
 };
 
 const TEXTAREA_CLASS =
-  'input-surface input-focus-glow min-h-24 w-full rounded-xl border bg-transparent px-4 py-3 text-sm text-foreground transition-all focus:outline-none';
+  'input-surface min-h-24 w-full rounded-lg border bg-card px-3 py-2.5 text-[13px] leading-6 text-foreground placeholder:text-muted-text focus:outline-none disabled:cursor-not-allowed disabled:opacity-60';
 
 function isTerminal(status?: string): boolean {
   return status === 'succeeded' || status === 'partial' || status === 'failed' || status === 'cancelled' || status === 'interrupted';
@@ -324,32 +324,32 @@ const CoverageTable: React.FC<{ rows?: CoverageRow[] }> = ({ rows }) => {
   if (!rows?.length) return null;
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[720px] text-left text-sm">
-        <thead className="text-xs uppercase tracking-[0.16em] text-secondary-text">
+      <table className="ds-table min-w-[720px]">
+        <thead>
           <tr>
-            <th className="px-3 py-2">标的</th>
-            <th className="px-3 py-2">完整</th>
-            <th className="px-3 py-2">部分</th>
-            <th className="px-3 py-2">缺失</th>
-            <th className="px-3 py-2">停牌</th>
-            <th className="px-3 py-2">质量</th>
-            <th className="px-3 py-2">标记</th>
+            <th>标的</th>
+            <th>完整</th>
+            <th>部分</th>
+            <th>缺失</th>
+            <th>停牌</th>
+            <th>质量</th>
+            <th>标记</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.symbol} className="border-t border-border/40">
-              <td className="px-3 py-2 font-medium text-foreground">{row.symbol}</td>
-              <td className="px-3 py-2">{row.sessionsFull}</td>
-              <td className="px-3 py-2">{row.sessionsPartial}</td>
-              <td className="px-3 py-2">{row.sessionsMissing}</td>
-              <td className="px-3 py-2">{row.sessionsSuspended}</td>
-              <td className="px-3 py-2">
+            <tr key={row.symbol}>
+              <td className="font-medium text-foreground">{row.symbol}</td>
+              <td>{row.sessionsFull}</td>
+              <td>{row.sessionsPartial}</td>
+              <td>{row.sessionsMissing}</td>
+              <td>{row.sessionsSuspended}</td>
+              <td>
                 <Badge variant={row.quality === 'complete' ? 'success' : row.quality === 'unavailable' ? 'danger' : 'warning'}>
                   {row.quality}
                 </Badge>
               </td>
-              <td className="px-3 py-2 text-xs text-secondary-text">{row.flags.join(', ') || '--'}</td>
+              <td className="text-xs text-secondary-text">{row.flags.join(', ') || '--'}</td>
             </tr>
           ))}
         </tbody>
@@ -363,32 +363,32 @@ const OrdersTable: React.FC<{ data: Paginated<OrderRow> | null; onPage: (page: n
   return (
     <div className="flex flex-col gap-3">
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[920px] text-left text-sm">
-          <thead className="text-xs uppercase tracking-[0.16em] text-secondary-text">
+        <table className="ds-table min-w-[920px]">
+          <thead>
             <tr>
-              <th className="px-3 py-2">时间</th>
-              <th className="px-3 py-2">标的</th>
-              <th className="px-3 py-2">方向</th>
-              <th className="px-3 py-2">类型</th>
-              <th className="px-3 py-2">数量</th>
-              <th className="px-3 py-2">成交/剩余</th>
-              <th className="px-3 py-2">均价</th>
-              <th className="px-3 py-2">状态</th>
-              <th className="px-3 py-2">原因</th>
+              <th>时间</th>
+              <th>标的</th>
+              <th>方向</th>
+              <th>类型</th>
+              <th>数量</th>
+              <th>成交/剩余</th>
+              <th>均价</th>
+              <th>状态</th>
+              <th>原因</th>
             </tr>
           </thead>
           <tbody>
             {data.items.map((order) => (
-              <tr key={order.orderId} className="border-t border-border/40">
-                <td className="px-3 py-2 text-xs text-secondary-text">{order.submittedAt || '--'}</td>
-                <td className="px-3 py-2 font-medium text-foreground">{order.symbol}</td>
-                <td className={cn('px-3 py-2', order.side === 'buy' ? 'text-danger' : 'text-success')}>{order.side === 'buy' ? '买入' : '卖出'}</td>
-                <td className="px-3 py-2">{order.orderType}</td>
-                <td className="px-3 py-2 tabular-nums">{order.quantity}</td>
-                <td className="px-3 py-2 tabular-nums">{order.filledQuantity} / {order.remaining}</td>
-                <td className="px-3 py-2 tabular-nums">{fmtNum(order.avgFillPrice)}</td>
-                <td className="px-3 py-2"><Badge variant={order.status === 'filled' ? 'success' : order.status === 'rejected' ? 'danger' : 'warning'}>{order.status}</Badge></td>
-                <td className="px-3 py-2 text-xs text-secondary-text">{order.reason || order.exitReason || '--'}</td>
+              <tr key={order.orderId}>
+                <td className="text-xs text-secondary-text">{order.submittedAt || '--'}</td>
+                <td className="font-medium text-foreground">{order.symbol}</td>
+                <td className={cn(order.side === 'buy' ? 'text-danger' : 'text-success')}>{order.side === 'buy' ? '买入' : '卖出'}</td>
+                <td>{order.orderType}</td>
+                <td className="tabular-nums">{order.quantity}</td>
+                <td className="tabular-nums">{order.filledQuantity} / {order.remaining}</td>
+                <td className="tabular-nums">{fmtNum(order.avgFillPrice)}</td>
+                <td><Badge variant={order.status === 'filled' ? 'success' : order.status === 'rejected' ? 'danger' : 'warning'}>{order.status}</Badge></td>
+                <td className="text-xs text-secondary-text">{order.reason || order.exitReason || '--'}</td>
               </tr>
             ))}
           </tbody>
@@ -404,32 +404,32 @@ const FillsTable: React.FC<{ data: Paginated<FillRow> | null; onPage: (page: num
   return (
     <div className="flex flex-col gap-3">
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[900px] text-left text-sm">
-          <thead className="text-xs uppercase tracking-[0.16em] text-secondary-text">
+        <table className="ds-table min-w-[900px]">
+          <thead>
             <tr>
-              <th className="px-3 py-2">bar</th>
-              <th className="px-3 py-2">标的</th>
-              <th className="px-3 py-2">方向</th>
-              <th className="px-3 py-2">数量</th>
-              <th className="px-3 py-2">价格</th>
-              <th className="px-3 py-2">佣金</th>
-              <th className="px-3 py-2">印花税</th>
-              <th className="px-3 py-2">滑点</th>
-              <th className="px-3 py-2">质量</th>
+              <th>bar</th>
+              <th>标的</th>
+              <th>方向</th>
+              <th>数量</th>
+              <th>价格</th>
+              <th>佣金</th>
+              <th>印花税</th>
+              <th>滑点</th>
+              <th>质量</th>
             </tr>
           </thead>
           <tbody>
             {data.items.map((fill) => (
-              <tr key={fill.fillId} className="border-t border-border/40">
-                <td className="px-3 py-2 text-xs text-secondary-text">{fill.barEndAt || fill.session}</td>
-                <td className="px-3 py-2 font-medium text-foreground">{fill.symbol}</td>
-                <td className={cn('px-3 py-2', fill.side === 'buy' ? 'text-danger' : 'text-success')}>{fill.side === 'buy' ? '买入' : '卖出'}</td>
-                <td className="px-3 py-2 tabular-nums">{fill.quantity}</td>
-                <td className="px-3 py-2 tabular-nums">{fmtNum(fill.price, 3)}</td>
-                <td className="px-3 py-2 tabular-nums">{fmtNum(fill.commission)}</td>
-                <td className="px-3 py-2 tabular-nums">{fmtNum(fill.stampDuty)}</td>
-                <td className="px-3 py-2 tabular-nums">{fmtNum(fill.slippageCost)}</td>
-                <td className="px-3 py-2 text-xs"><Badge variant={fill.quality?.startsWith('partial') ? 'warning' : 'success'}>{fill.quality || 'full'}</Badge></td>
+              <tr key={fill.fillId}>
+                <td className="text-xs text-secondary-text">{fill.barEndAt || fill.session}</td>
+                <td className="font-medium text-foreground">{fill.symbol}</td>
+                <td className={cn(fill.side === 'buy' ? 'text-danger' : 'text-success')}>{fill.side === 'buy' ? '买入' : '卖出'}</td>
+                <td className="tabular-nums">{fill.quantity}</td>
+                <td className="tabular-nums">{fmtNum(fill.price, 3)}</td>
+                <td className="tabular-nums">{fmtNum(fill.commission)}</td>
+                <td className="tabular-nums">{fmtNum(fill.stampDuty)}</td>
+                <td className="tabular-nums">{fmtNum(fill.slippageCost)}</td>
+                <td className="text-xs"><Badge variant={fill.quality?.startsWith('partial') ? 'warning' : 'success'}>{fill.quality || 'full'}</Badge></td>
               </tr>
             ))}
           </tbody>
@@ -445,32 +445,32 @@ const TradesTable: React.FC<{ data: Paginated<TradeRow> | null; onPage: (page: n
   return (
     <div className="flex flex-col gap-3">
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[980px] text-left text-sm">
-          <thead className="text-xs uppercase tracking-[0.16em] text-secondary-text">
+        <table className="ds-table min-w-[980px]">
+          <thead>
             <tr>
-              <th className="px-3 py-2">标的</th>
-              <th className="px-3 py-2">数量</th>
-              <th className="px-3 py-2">入场</th>
-              <th className="px-3 py-2">出场</th>
-              <th className="px-3 py-2">持有</th>
-              <th className="px-3 py-2">已实现</th>
-              <th className="px-3 py-2">收益率</th>
-              <th className="px-3 py-2">MFE / MAE</th>
-              <th className="px-3 py-2">退出原因</th>
+              <th>标的</th>
+              <th>数量</th>
+              <th>入场</th>
+              <th>出场</th>
+              <th>持有</th>
+              <th>已实现</th>
+              <th>收益率</th>
+              <th>MFE / MAE</th>
+              <th>退出原因</th>
             </tr>
           </thead>
           <tbody>
             {data.items.map((trade) => (
-              <tr key={trade.tradeId} className="border-t border-border/40">
-                <td className="px-3 py-2 font-medium text-foreground">{trade.symbol}</td>
-                <td className="px-3 py-2 tabular-nums">{trade.quantity}</td>
-                <td className="px-3 py-2 text-xs text-secondary-text">{trade.entrySession} @ {fmtNum(trade.entryPrice, 3)}</td>
-                <td className="px-3 py-2 text-xs text-secondary-text">{trade.exitSession} @ {fmtNum(trade.exitPrice, 3)}</td>
-                <td className="px-3 py-2 tabular-nums">{trade.holdingDays}d</td>
-                <td className={cn('px-3 py-2 tabular-nums', trade.realizedPnl >= 0 ? 'text-danger' : 'text-success')}>{fmtNum(trade.realizedPnl)}</td>
-                <td className={cn('px-3 py-2 tabular-nums', trade.returnPct >= 0 ? 'text-danger' : 'text-success')}>{fmtPct(trade.returnPct)}</td>
-                <td className="px-3 py-2 text-xs text-secondary-text">{fmtPct(trade.mfePct)} / {fmtPct(trade.maePct)}</td>
-                <td className="px-3 py-2 text-xs">{trade.exitReason}</td>
+              <tr key={trade.tradeId}>
+                <td className="font-medium text-foreground">{trade.symbol}</td>
+                <td className="tabular-nums">{trade.quantity}</td>
+                <td className="text-xs text-secondary-text">{trade.entrySession} @ {fmtNum(trade.entryPrice, 3)}</td>
+                <td className="text-xs text-secondary-text">{trade.exitSession} @ {fmtNum(trade.exitPrice, 3)}</td>
+                <td className="tabular-nums">{trade.holdingDays}d</td>
+                <td className={cn('tabular-nums', trade.realizedPnl >= 0 ? 'text-danger' : 'text-success')}>{fmtNum(trade.realizedPnl)}</td>
+                <td className={cn('tabular-nums', trade.returnPct >= 0 ? 'text-danger' : 'text-success')}>{fmtPct(trade.returnPct)}</td>
+                <td className="text-xs text-secondary-text">{fmtPct(trade.mfePct)} / {fmtPct(trade.maePct)}</td>
+                <td className="text-xs">{trade.exitReason}</td>
               </tr>
             ))}
           </tbody>
@@ -485,26 +485,26 @@ const InputsTable: React.FC<{ inputs: InputRow[] }> = ({ inputs }) => {
   if (!inputs.length) return <EmptyState title="暂无输入记录" description="运行前会保存纳入/排除计划清单。" />;
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[980px] text-left text-sm">
-        <thead className="text-xs uppercase tracking-[0.16em] text-secondary-text">
+      <table className="ds-table min-w-[980px]">
+        <thead>
           <tr>
-            <th className="px-3 py-2">标的</th>
-            <th className="px-3 py-2">来源</th>
-            <th className="px-3 py-2">计划/场景</th>
-            <th className="px-3 py-2">选股链</th>
-            <th className="px-3 py-2">纳入</th>
-            <th className="px-3 py-2">排除原因</th>
+            <th>标的</th>
+            <th>来源</th>
+            <th>计划/场景</th>
+            <th>选股链</th>
+            <th>纳入</th>
+            <th>排除原因</th>
           </tr>
         </thead>
         <tbody>
           {inputs.map((item) => (
-            <tr key={item.inputId} className="border-t border-border/40">
-              <td className="px-3 py-2 font-medium text-foreground">{item.symbol || '--'}</td>
-              <td className="px-3 py-2 text-xs">{PIPELINE_LABELS[item.sourcePipeline || ''] || item.sourcePipeline || '--'}</td>
-              <td className="px-3 py-2 text-xs text-secondary-text">{item.planId || '--'} / {item.scenarioId || '--'}</td>
-              <td className="px-3 py-2 text-xs text-secondary-text">{item.selectionTraceRef || '--'}</td>
-              <td className="px-3 py-2"><Badge variant={item.included ? 'success' : 'warning'}>{item.included ? '纳入' : '排除'}</Badge></td>
-              <td className="px-3 py-2 text-xs text-secondary-text">{item.exclusionReason || '--'}</td>
+            <tr key={item.inputId}>
+              <td className="font-medium text-foreground">{item.symbol || '--'}</td>
+              <td className="text-xs">{PIPELINE_LABELS[item.sourcePipeline || ''] || item.sourcePipeline || '--'}</td>
+              <td className="text-xs text-secondary-text">{item.planId || '--'} / {item.scenarioId || '--'}</td>
+              <td className="text-xs text-secondary-text">{item.selectionTraceRef || '--'}</td>
+              <td><Badge variant={item.included ? 'success' : 'warning'}>{item.included ? '纳入' : '排除'}</Badge></td>
+              <td className="text-xs text-secondary-text">{item.exclusionReason || '--'}</td>
             </tr>
           ))}
         </tbody>
@@ -517,22 +517,22 @@ const PositionsTable: React.FC<{ rows: PositionRow[] }> = ({ rows }) => {
   if (!rows.length) return <EmptyState title="期末无持仓" description="所有持仓已在期末前平仓，或实验尚未产生成交。" />;
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[620px] text-left text-sm">
-        <thead className="text-xs uppercase tracking-[0.16em] text-secondary-text">
+      <table className="ds-table min-w-[620px]">
+        <thead>
           <tr>
-            <th className="px-3 py-2">标的</th>
-            <th className="px-3 py-2">数量</th>
-            <th className="px-3 py-2">平均成本</th>
-            <th className="px-3 py-2">首次建仓</th>
+            <th>标的</th>
+            <th>数量</th>
+            <th>平均成本</th>
+            <th>首次建仓</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.symbol} className="border-t border-border/40">
-              <td className="px-3 py-2 font-medium text-foreground">{row.symbol}</td>
-              <td className="px-3 py-2 tabular-nums">{row.quantity}</td>
-              <td className="px-3 py-2 tabular-nums">{fmtNum(row.averageCost, 3)}</td>
-              <td className="px-3 py-2 text-xs text-secondary-text">{row.firstAcquired || '--'}</td>
+            <tr key={row.symbol}>
+              <td className="font-medium text-foreground">{row.symbol}</td>
+              <td className="tabular-nums">{row.quantity}</td>
+              <td className="tabular-nums">{fmtNum(row.averageCost, 3)}</td>
+              <td className="text-xs text-secondary-text">{row.firstAcquired || '--'}</td>
             </tr>
           ))}
         </tbody>
@@ -857,7 +857,7 @@ export const BacktestRunsPage: React.FC = () => {
               </div>
 
               {isResearch ? (
-                <div className="space-y-3 rounded-2xl border border-purple/20 bg-purple/5 p-3">
+                <div className="space-y-3 rounded-xl border border-purple/20 bg-purple/5 p-3">
                   <div className="flex items-center gap-2 text-sm font-semibold text-purple">
                     <Activity className="h-4 w-4" />
                     P3 历史 Agent 研究
@@ -955,8 +955,8 @@ export const BacktestRunsPage: React.FC = () => {
               </div>
 
               {selectedPolicy ? (
-                <div className="rounded-2xl border border-cyan/15 bg-cyan/5 p-3 text-xs text-secondary-text">
-                  <div className="mb-2 flex items-center gap-2 font-medium text-cyan">
+                <div className="rounded-xl border border-primary/20 bg-primary-soft p-3 text-xs text-secondary-text">
+                  <div className="mb-2 flex items-center gap-2 font-medium text-primary-text">
                     <ShieldCheck className="h-4 w-4" />
                     硬门槛 · {RISK_LABELS[selectedPolicy.profile] || selectedPolicy.profile}
                   </div>
@@ -972,7 +972,7 @@ export const BacktestRunsPage: React.FC = () => {
               ) : null}
 
               {isResearch ? (
-                <div className="rounded-xl border border-border/50 bg-elevated/40 p-3 text-xs text-secondary-text">
+                <div className="rounded-xl border border-border/50 bg-background p-3 text-xs text-secondary-text">
                   P3 使用日线 as-of 快照与月度决策，不读取 5 分钟撮合数据；严格模式缺历史 bar 会阻断。
                 </div>
               ) : (
@@ -1080,7 +1080,7 @@ export const BacktestRunsPage: React.FC = () => {
               ) : null}
 
               {syncJob ? (
-                <div className="rounded-xl border border-border/50 bg-elevated/40 p-3 text-xs text-secondary-text">
+                <div className="rounded-xl border border-border/50 bg-background p-3 text-xs text-secondary-text">
                   <div className="flex items-center gap-2">
                     <Badge variant={syncJob.status === 'failed' ? 'danger' : syncJob.status === 'partial' ? 'warning' : 'success'}>
                       sync · {syncJob.status}
@@ -1113,7 +1113,7 @@ export const BacktestRunsPage: React.FC = () => {
                   ) : null}
                   {Array.isArray(precheckResult?.coverage) ? <CoverageTable rows={precheckResult?.coverage as CoverageRow[]} /> : null}
                   {Array.isArray(precheckResult?.inputs) && (precheckResult?.inputs as InputRow[]).length ? (
-                    <div className="rounded-xl border border-border/50 bg-elevated/30 p-3">
+                    <div className="rounded-xl border border-border/50 bg-background p-3">
                       <div className="mb-2 flex items-center justify-between gap-2">
                         <h3 className="text-sm font-semibold text-foreground">输入排除明细</h3>
                         <span className="text-xs text-secondary-text">
@@ -1134,7 +1134,7 @@ export const BacktestRunsPage: React.FC = () => {
                           </thead>
                           <tbody>
                             {(precheckResult?.inputs as InputRow[]).map((item) => (
-                              <tr key={item.inputId} className="border-t border-border/40">
+                              <tr key={item.inputId}>
                                 <td className="px-2 py-1 text-foreground">{item.symbol || '--'}</td>
                                 <td className="px-2 py-1 text-secondary-text">{item.planId || item.sourceId || '--'}</td>
                                 <td className="px-2 py-1 text-secondary-text">{item.sourcePipeline || '--'}</td>
@@ -1198,7 +1198,7 @@ export const BacktestRunsPage: React.FC = () => {
                       }}
                       className={cn(
                         'flex w-full items-center gap-3 py-3 text-left transition hover:bg-hover/40',
-                        selectedRunId === run.runId ? 'bg-cyan/5' : '',
+                        selectedRunId === run.runId ? 'bg-primary-soft' : '',
                       )}
                     >
                       <div className="min-w-0 flex-1">
@@ -1214,7 +1214,7 @@ export const BacktestRunsPage: React.FC = () => {
                           <span>{fmtPct(run.metrics?.totalReturnPct)}</span>
                         </div>
                         <div className="mt-2 h-1 bg-muted">
-                          <div className="h-1 bg-cyan" style={{ width: `${Math.max(2, Math.round((run.progress || 0) * 100))}%` }} />
+                          <div className="h-1 bg-primary" style={{ width: `${Math.max(2, Math.round((run.progress || 0) * 100))}%` }} />
                         </div>
                       </div>
                       <ChevronRight className="h-4 w-4 shrink-0 text-secondary-text" />
@@ -1272,7 +1272,7 @@ export const BacktestRunsPage: React.FC = () => {
                         <span>{Math.round((detail.progress || 0) * 100)}%</span>
                       </div>
                       <div className="h-2 bg-muted">
-                        <div className="h-2 bg-cyan transition-all" style={{ width: `${Math.max(2, Math.round((detail.progress || 0) * 100))}%` }} />
+                        <div className="h-2 bg-primary transition-all" style={{ width: `${Math.max(2, Math.round((detail.progress || 0) * 100))}%` }} />
                       </div>
                     </div>
                   ) : null}
@@ -1309,7 +1309,7 @@ export const BacktestRunsPage: React.FC = () => {
                         onClick={() => setTab(item.key)}
                         className={cn(
                           'rounded-lg px-3 py-1.5 text-sm transition',
-                          tab === item.key ? 'bg-cyan/10 font-medium text-cyan' : 'text-secondary-text hover:bg-hover',
+                          tab === item.key ? 'bg-primary-soft font-medium text-primary-text' : 'text-secondary-text hover:bg-hover',
                         )}
                       >
                         {item.label}
@@ -1345,7 +1345,7 @@ export const BacktestRunsPage: React.FC = () => {
                                 </thead>
                                 <tbody>
                                   {researchDecisions.map((decision, index) => (
-                                    <tr key={`${String(decision.session)}-${index}`} className="border-t border-border/40">
+                                    <tr key={`${String(decision.session)}-${index}`}>
                                       <td className="px-2 py-1 text-foreground">{String(decision.session ?? '--')}</td>
                                       <td className="px-2 py-1">{String(decision.status ?? '--')}</td>
                                       <td className="px-2 py-1">{Array.isArray(decision.selected) ? decision.selected.length : 0}</td>
@@ -1391,7 +1391,7 @@ export const BacktestRunsPage: React.FC = () => {
                       <div className="flex flex-wrap gap-2">
                         {(detail.qualityFlags || []).map((flag) => <Badge key={flag} variant="warning">{flag}</Badge>)}
                       </div>
-                      <pre className="max-h-[520px] overflow-auto rounded-xl border border-border/50 bg-surface-2 p-4 text-xs text-secondary-text">
+                      <pre className="max-h-[520px] overflow-auto rounded-xl border border-border/50 bg-muted p-4 text-xs text-secondary-text">
                         {JSON.stringify(diagnostics, null, 2)}
                       </pre>
                     </div>

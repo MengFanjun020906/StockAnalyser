@@ -1,6 +1,5 @@
 /** @type {import('tailwindcss').Config} */
 export default {
-  darkMode: ['class'],
   content: [
     './index.html',
     './src/**/*.{js,ts,jsx,tsx}',
@@ -15,20 +14,8 @@ export default {
     },
     extend: {
       fontFamily: {
-        sans: [
-          'Noto Sans SC',
-          'Source Han Sans SC',
-          'Source Han Sans CN',
-          '思源黑体',
-          '思源黑体 CN',
-          'PingFang SC',
-          'Microsoft YaHei',
-          'system-ui',
-          '-apple-system',
-          'BlinkMacSystemFont',
-          'Segoe UI',
-          'sans-serif',
-        ],
+        sans: ['var(--font-sans)'],
+        mono: ['var(--font-mono)'],
       },
       colors: {
         border: 'hsl(var(--border))',
@@ -39,6 +26,8 @@ export default {
         primary: {
           DEFAULT: 'hsl(var(--primary))',
           foreground: 'hsl(var(--primary-foreground))',
+          soft: 'hsl(var(--primary-soft))',
+          text: 'hsl(var(--primary-text))',
         },
         secondary: {
           DEFAULT: 'hsl(var(--secondary))',
@@ -64,30 +53,31 @@ export default {
           DEFAULT: 'hsl(var(--card))',
           foreground: 'hsl(var(--card-foreground))',
         },
+        // Compatibility names still referenced across page code.
         cyan: {
-          DEFAULT: 'hsl(var(--primary))',
-          dim: 'hsl(var(--primary) / 0.8)',
-          glow: 'hsl(var(--primary) / 0.4)',
+          DEFAULT: 'hsl(var(--primary-text))',
+          dim: 'hsl(var(--primary))',
+          glow: 'hsl(var(--primary) / 0.12)',
         },
         purple: {
-          DEFAULT: 'hsl(var(--accent))',
-          dim: 'hsl(var(--accent) / 0.8)',
-          glow: 'hsl(var(--accent) / 0.3)',
+          DEFAULT: 'hsl(var(--color-purple))',
+          dim: 'hsl(var(--color-purple-dim))',
+          glow: 'hsl(var(--color-purple) / 0.12)',
         },
         success: {
           DEFAULT: 'hsl(var(--success))',
           dim: 'hsl(var(--success) / 0.8)',
-          glow: 'hsl(var(--success) / 0.3)',
+          glow: 'hsl(var(--success) / 0.12)',
         },
         warning: {
           DEFAULT: 'hsl(var(--warning))',
           dim: 'hsl(var(--warning) / 0.8)',
-          glow: 'hsl(var(--warning) / 0.3)',
+          glow: 'hsl(var(--warning) / 0.12)',
         },
         danger: {
           DEFAULT: 'hsl(var(--destructive))',
           dim: 'hsl(var(--destructive) / 0.8)',
-          glow: 'hsl(var(--destructive) / 0.3)',
+          glow: 'hsl(var(--destructive) / 0.12)',
         },
         base: 'hsl(var(--background))',
         elevated: 'hsl(var(--elevated))',
@@ -96,7 +86,6 @@ export default {
         'muted-bg': 'hsl(var(--muted))',
         'secondary-text': 'hsl(var(--secondary-text))',
         'muted-text': 'hsl(var(--muted-text))',
-        // 设计令牌 (Design Tokens)
         dim: 'hsl(var(--border-dim-raw) / 0.06)',
         subtle: 'hsl(var(--bg-subtle-raw) / 0.05)',
         'subtle-hover': 'hsl(var(--bg-subtle-raw) / 0.1)',
@@ -120,25 +109,22 @@ export default {
         'subtle-active': 'hsl(var(--bg-subtle-raw) / 0.15)',
       },
       backgroundImage: {
-        'gradient-purple-cyan': 'linear-gradient(135deg, hsla(var(--accent), 0.2) 0%, hsla(var(--primary), 0.1) 100%)',
-        'gradient-card-border': 'linear-gradient(180deg, hsla(var(--accent), 0.4) 0%, hsla(var(--accent), 0.1) 50%, hsla(var(--primary), 0.2) 100%)',
-        'gradient-cyan': 'linear-gradient(135deg, hsl(var(--primary)) 0%, hsl(var(--primary) / 0.8) 100%)',
-        'primary-gradient': 'linear-gradient(135deg, #00d4ff 0%, #00a8cc 100%)',
+        'primary-gradient': 'linear-gradient(0deg, hsl(var(--primary)), hsl(var(--primary)))',
       },
       boxShadow: {
         'soft-card': 'var(--shadow-soft-card)',
         'soft-card-strong': 'var(--shadow-soft-card-strong)',
-        'glow-cyan': '0 0 20px rgba(0, 212, 255, 0.4)',
-        'glow-purple': '0 0 20px rgba(168, 85, 247, 0.3)',
-        'glow-success': '0 0 20px rgba(0, 255, 136, 0.3)',
-        'glow-danger': '0 0 20px rgba(255, 68, 102, 0.3)',
-        'cyan/20': '0 12px 28px rgba(0, 212, 255, 0.2)',
-        'cyan/22': '0 18px 34px rgba(0, 212, 255, 0.22)',
+        'glow-cyan': 'none',
+        'glow-purple': 'none',
+        'glow-success': 'none',
+        'glow-danger': 'none',
+        'cyan/20': 'none',
+        'cyan/22': 'none',
       },
       borderRadius: {
         lg: 'var(--radius)',
         md: 'calc(var(--radius) - 2px)',
-        sm: 'calc(var(--radius) - 4px)',
+        sm: 'var(--radius-sm)',
         xl: '12px',
         '2xl': '16px',
         '3xl': '20px',
@@ -152,12 +138,10 @@ export default {
         22: '5.5rem',
       },
       animation: {
-        'fade-in': 'fadeIn 0.3s ease-out',
-        'slide-up': 'slideUp 0.4s ease-out',
-        'slide-in-right': 'slideInRight 0.3s ease-out',
-        'pulse-glow': 'pulseGlow 2s ease-in-out infinite',
+        'fade-in': 'fadeIn 0.18s ease-out',
+        'slide-up': 'slideUp 0.22s ease-out',
+        'slide-in-right': 'slideInRight 0.2s ease-out',
         'spin-slow': 'spin 2s linear infinite',
-        'float-in': 'floatIn 0.45s ease-out',
       },
       keyframes: {
         fadeIn: {
@@ -165,20 +149,12 @@ export default {
           to: { opacity: '1' },
         },
         slideUp: {
-          from: { opacity: '0', transform: 'translateY(10px)' },
+          from: { opacity: '0', transform: 'translateY(8px)' },
           to: { opacity: '1', transform: 'translateY(0)' },
         },
         slideInRight: {
-          from: { opacity: '0', transform: 'translateX(100%)' },
+          from: { opacity: '0', transform: 'translateX(24px)' },
           to: { opacity: '1', transform: 'translateX(0)' },
-        },
-        floatIn: {
-          from: { opacity: '0', transform: 'translateY(16px)' },
-          to: { opacity: '1', transform: 'translateY(0)' },
-        },
-        pulseGlow: {
-          '0%, 100%': { boxShadow: '0 0 20px rgba(0, 212, 255, 0.4)' },
-          '50%': { boxShadow: '0 0 40px rgba(0, 212, 255, 0.6)' },
         },
       },
     },
