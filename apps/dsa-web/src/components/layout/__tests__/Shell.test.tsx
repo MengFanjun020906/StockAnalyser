@@ -1,7 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { ThemeProvider } from '../../theme/ThemeProvider';
+import { describe, expect, it, vi } from 'vitest';
 import { Shell } from '../Shell';
 
 const mockLogout = vi.fn().mockResolvedValue(undefined);
@@ -13,69 +12,45 @@ vi.mock('../../../contexts/AuthContext', () => ({
   }),
 }));
 
-beforeAll(() => {
-  Object.defineProperty(window, 'matchMedia', {
-    writable: true,
-    value: vi.fn().mockImplementation((query: string) => ({
-      matches: query === '(prefers-color-scheme: dark)',
-      media: query,
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })),
-  });
-});
-
 describe('Shell', () => {
-  it.skip('renders navigation and theme toggle', () => {
+  it('renders navigation and page content', () => {
     render(
       <MemoryRouter initialEntries={['/agent-trace']}>
-        <ThemeProvider>
-          <Shell>
-            <div>page content</div>
-          </Shell>
-        </ThemeProvider>
+        <Shell>
+          <div>page content</div>
+        </Shell>
       </MemoryRouter>
     );
 
-    expect(screen.getAllByRole('button', { name: '切换主题' }).length).toBeGreaterThan(0);
-    expect(screen.getByRole('link', { name: '链路' })).toBeInTheDocument();
-    const logoutButton = screen.getByRole('button', { name: '退出' });
-    expect(logoutButton).toBeInTheDocument();
-    expect(logoutButton).toHaveClass('cursor-pointer');
+    expect(screen.getByRole('link', { name: '链路追踪' })).toBeInTheDocument();
+    expect(screen.getByText('page content')).toBeInTheDocument();
+    expect(screen.getByRole('navigation', { name: '主导航' })).toBeInTheDocument();
   });
 
-  it.skip('opens the theme menu from the sidebar toggle', async () => {
+  it('exposes the grouped navigation sections', () => {
     render(
-      <MemoryRouter initialEntries={['/agent-trace']}>
-        <ThemeProvider>
-          <Shell>
-            <div>page content</div>
-          </Shell>
-        </ThemeProvider>
+      <MemoryRouter initialEntries={['/portfolio']}>
+        <Shell>
+          <div>page content</div>
+        </Shell>
       </MemoryRouter>
     );
 
-    fireEvent.click(screen.getAllByRole('button', { name: '切换主题' })[0]);
-
-    expect(await screen.findByRole('menu', { name: '主题模式' })).toBeInTheDocument();
+    for (const label of ['研究', '交易', '系统']) {
+      expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+    }
   });
 
   it('shows a confirmation dialog before logout', async () => {
     render(
       <MemoryRouter initialEntries={['/agent-trace']}>
-        <ThemeProvider>
-          <Shell>
-            <div>page content</div>
-          </Shell>
-        </ThemeProvider>
+        <Shell>
+          <div>page content</div>
+        </Shell>
       </MemoryRouter>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: '退出' }));
+    fireEvent.click(screen.getAllByRole('button', { name: '退出登录' })[0]);
 
     expect(await screen.findByRole('heading', { name: '退出登录' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '确认退出' }));

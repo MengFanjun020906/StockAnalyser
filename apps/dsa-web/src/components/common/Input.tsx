@@ -21,19 +21,19 @@ interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   onPasswordVisibleChange?: (visible: boolean) => void;
 }
 
-export const Input = ({ 
-  label, 
-  hint, 
-  error, 
-  className = '', 
-  id, 
-  trailingAction, 
+export const Input = ({
+  label,
+  hint,
+  error,
+  className = '',
+  id,
+  trailingAction,
   appearance = 'default',
   allowTogglePassword,
   iconType = 'none',
   passwordVisible,
   onPasswordVisibleChange,
-  ...props 
+  ...props
 }: InputProps) => {
   const generatedId = useId();
   const inputId = id ?? props.name ?? generatedId;
@@ -45,55 +45,31 @@ export const Input = ({
   const [isPasswordVisible, setIsPasswordVisible] = useState(false);
   const isPasswordInput = props.type === 'password';
   const isVisibilityControlled = typeof passwordVisible === 'boolean';
-  const isLoginAppearance = appearance === 'login';
   const visible = isVisibilityControlled ? passwordVisible : isPasswordVisible;
   const effectiveType = isPasswordInput && allowTogglePassword && visible ? 'text' : props.type;
+  const isLoginAppearance = appearance === 'login';
 
   const renderLeadingIcon = () => {
     if (iconType === 'password') {
-      return (
-        <Lock
-          className={cn(
-            'h-4 w-4',
-            isLoginAppearance ? 'text-[var(--login-input-icon)]' : 'text-muted-text/55'
-          )}
-        />
-      );
+      return <Lock className="h-4 w-4 text-muted-text" />;
     }
     if (iconType === 'key') {
-      return (
-        <Key
-          className={cn(
-            'h-4 w-4',
-            isLoginAppearance ? 'text-[var(--login-input-icon)]' : 'text-muted-text/55'
-          )}
-        />
-      );
+      return <Key className="h-4 w-4 text-muted-text" />;
     }
     return null;
   };
 
   const leadingIcon = renderLeadingIcon();
-  const inputStyle = error
-    ? {
-      ...props.style,
-      ['--input-surface-border-focus' as string]: 'hsla(var(--destructive), 0.4)',
-      ['--input-surface-focus-ring' as string]: '0 0 0 4px hsla(var(--destructive), 0.1)',
-    }
-    : props.style;
 
   const defaultTrailingAction = isPasswordInput && allowTogglePassword ? (
     <button
       type="button"
       className={cn(
-        'inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-all duration-200 focus:outline-none focus:ring-2',
-        isLoginAppearance
-          ? visible
-            ? 'border-[var(--login-input-toggle-active-border)] bg-[var(--login-input-toggle-active-bg)] text-[var(--login-input-toggle-active-text)] shadow-[0_0_14px_var(--login-accent-glow)] focus:ring-[var(--login-input-toggle-ring)]'
-            : 'border-[var(--login-input-toggle-border)] bg-[var(--login-input-toggle-bg)] text-[var(--login-input-toggle-text)] hover:border-[var(--login-input-toggle-border-hover)] hover:bg-[var(--login-input-toggle-bg-hover)] hover:text-[var(--login-input-toggle-text-hover)] focus:ring-[var(--login-input-toggle-ring)]'
-          : visible
-            ? 'border-warning/40 bg-warning/15 text-warning shadow-[0_0_10px_hsla(var(--warning),0.15)]'
-            : 'border-border/40 bg-muted/20 text-muted-text hover:border-warning/40 hover:text-warning hover:shadow-[0_0_10px_hsla(var(--warning),0.15)] focus:ring-primary/30'
+        'inline-flex h-7 w-7 items-center justify-center rounded-md border transition-colors',
+        'focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30',
+        visible
+          ? 'border-primary/30 bg-primary/10 text-primary-text'
+          : 'border-border bg-transparent text-muted-text hover:border-foreground/25 hover:text-foreground',
       )}
       onClick={() => {
         const nextVisible = !visible;
@@ -114,66 +90,40 @@ export const Input = ({
   return (
     <div className="flex flex-col">
       {label ? (
-        <label
-          htmlFor={inputId}
-          className={cn(
-            'mb-2 text-sm font-medium',
-            isLoginAppearance ? 'text-[var(--login-label-text)]' : 'text-foreground'
-          )}
-        >
+        <label htmlFor={inputId} className="mb-1.5 text-[13px] font-medium text-foreground">
           {label}
         </label>
       ) : null}
       <div className="relative flex items-center">
-        {leadingIcon && (
-          <div className="absolute left-3.5 z-10 pointer-events-none">
-            {leadingIcon}
-          </div>
-        )}
+        {leadingIcon && <div className="pointer-events-none absolute left-3 z-10">{leadingIcon}</div>}
         <input
           id={inputId}
           aria-describedby={describedBy}
           aria-invalid={ariaInvalid}
-          style={inputStyle}
           data-appearance={appearance}
           className={cn(
-            'input-surface input-focus-glow h-11 w-full rounded-xl border bg-transparent px-4 text-sm transition-all',
-            'focus:outline-none',
-            isLoginAppearance ? 'input-appearance-login' : '',
-            error ? 'border-danger/30' : '',
+            'input-surface h-9 w-full rounded-lg border bg-card px-3 text-[13px] text-foreground transition-colors',
+            'placeholder:text-muted-text focus:outline-none',
+            isLoginAppearance ? 'input-appearance-login h-10 text-sm' : '',
+            error ? 'border-danger/50' : '',
             leadingIcon ? 'pl-10' : '',
-            finalTrailingAction ? 'pr-12' : '',
-            'disabled:cursor-not-allowed disabled:opacity-60',
+            finalTrailingAction ? 'pr-11' : '',
+            'disabled:cursor-not-allowed disabled:bg-muted disabled:opacity-60',
             className,
           )}
           {...props}
           type={effectiveType}
         />
         {finalTrailingAction ? (
-          <div className="absolute inset-y-0 right-2 flex items-center">
-            {finalTrailingAction}
-          </div>
+          <div className="absolute inset-y-0 right-1.5 flex items-center">{finalTrailingAction}</div>
         ) : null}
       </div>
       {error ? (
-        <p
-          id={errorId}
-          role="alert"
-          className={cn(
-            'mt-2 text-xs',
-            isLoginAppearance ? 'text-[var(--login-error-text)]' : 'text-danger'
-          )}
-        >
+        <p id={errorId} role="alert" className="mt-1.5 text-xs text-danger">
           {error}
         </p>
       ) : hint ? (
-        <p
-          id={hintId}
-          className={cn(
-            'mt-2 text-xs',
-            isLoginAppearance ? 'text-[var(--login-hint-text)]' : 'text-secondary-text'
-          )}
-        >
+        <p id={hintId} className="mt-1.5 text-xs text-muted-text">
           {hint}
         </p>
       ) : null}

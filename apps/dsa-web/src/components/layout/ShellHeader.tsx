@@ -1,7 +1,7 @@
 import type React from 'react';
-import { Menu, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { Menu } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
-import { ThemeToggle } from '../theme/ThemeToggle';
+import { NAV_GROUPS } from './navConfig';
 
 type ShellHeaderProps = {
   collapsed: boolean;
@@ -9,48 +9,27 @@ type ShellHeaderProps = {
   onOpenMobileNav: () => void;
 };
 
-const TITLES: Record<string, { title: string; description: string }> = {
-  '/agent-trace': { title: '链路', description: 'Agent 计划、证据与决策复盘' },
-  '/backtest': { title: '回测', description: '组合实验、资金账本与历史分析诊断' },
-  '/settings': { title: '设置', description: '系统配置、模型与认证管理' },
-};
-
-export const ShellHeader: React.FC<ShellHeaderProps> = ({
-  collapsed,
-  onToggleSidebar,
-  onOpenMobileNav,
-}) => {
+/**
+ * Legacy header. The shell now renders its own slim mobile bar;
+ * this component is kept for API compatibility.
+ */
+export const ShellHeader: React.FC<ShellHeaderProps> = ({ onOpenMobileNav }) => {
   const location = useLocation();
-  const current = TITLES[location.pathname] ?? { title: 'StockAnalyser', description: 'Web 工作台' };
+  const current = NAV_GROUPS.flatMap((group) => group.items).find(
+    (item) => location.pathname === item.to || location.pathname.startsWith(`${item.to}/`),
+  );
 
   return (
-    <header className="sticky top-0 z-30 border-b border-border/60 bg-background/84 backdrop-blur-xl">
-      <div className="mx-auto flex h-16 w-full max-w-[1680px] items-center gap-3 px-4 sm:px-6 lg:px-8">
-        <button
-          type="button"
-          onClick={onOpenMobileNav}
-          className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border/70 bg-card/70 text-secondary-text transition-colors hover:bg-hover hover:text-foreground lg:hidden"
-          aria-label="打开导航菜单"
-        >
-          <Menu className="h-5 w-5" />
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleSidebar}
-          className="hidden h-10 w-10 items-center justify-center rounded-xl border border-border/70 bg-card/70 text-secondary-text transition-colors hover:bg-hover hover:text-foreground lg:inline-flex"
-          aria-label={collapsed ? '展开侧边栏' : '折叠侧边栏'}
-        >
-          {collapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}
-        </button>
-
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-semibold text-foreground">{current.title}</p>
-          <p className="truncate text-xs text-secondary-text">{current.description}</p>
-        </div>
-
-        <ThemeToggle />
-      </div>
+    <header className="sticky top-0 z-30 flex h-12 items-center gap-3 border-b border-border bg-background/95 px-4 backdrop-blur-sm">
+      <button
+        type="button"
+        onClick={onOpenMobileNav}
+        className="inline-flex h-8 w-8 items-center justify-center rounded-md text-secondary-text transition-colors hover:bg-muted hover:text-foreground lg:hidden"
+        aria-label="打开导航菜单"
+      >
+        <Menu className="h-4 w-4" />
+      </button>
+      <p className="truncate text-[13px] font-medium text-foreground">{current?.label ?? 'StockAnalyser'}</p>
     </header>
   );
 };

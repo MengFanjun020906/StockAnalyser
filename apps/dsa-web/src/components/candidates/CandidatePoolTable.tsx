@@ -38,15 +38,15 @@ type CandidatePoolTableProps = {
 
 const actionStyles: Record<CandidateDecisionTone, string> = {
   success: 'border-success/25 bg-success/10 text-success',
-  info: 'border-cyan/25 bg-cyan/10 text-cyan',
+  info: 'border-primary/25 bg-primary-soft text-primary-text',
   warning: 'border-warning/25 bg-warning/10 text-warning',
   danger: 'border-danger/25 bg-danger/10 text-danger',
-  history: 'border-border/60 bg-surface-2 text-secondary-text',
-  default: 'border-border/60 bg-surface-2 text-secondary-text',
+  history: 'border-border bg-muted text-secondary-text',
+  default: 'border-border bg-muted text-secondary-text',
 };
 
 const lifecycleStyles: Record<string, string> = {
-  new: 'border-cyan/25 bg-cyan/10 text-cyan',
+  new: 'border-primary/25 bg-primary-soft text-primary-text',
   active: 'border-success/25 bg-success/10 text-success',
   watching: 'border-warning/25 bg-warning/10 text-warning',
   decayed: 'border-warning/25 bg-warning/5 text-warning',
@@ -55,7 +55,7 @@ const lifecycleStyles: Record<string, string> = {
 
 const scoreColor = (value?: number | null): string => {
   if (value == null) return 'text-muted-text';
-  if (value >= 80) return 'text-cyan';
+  if (value >= 80) return 'text-primary-text';
   if (value >= 60) return 'text-success';
   if (value >= 40) return 'text-warning';
   return 'text-danger';
@@ -75,28 +75,28 @@ const unique = (values: string[]): string[] => Array.from(new Set(values.filter(
 
 export const CandidatePoolTable: React.FC<CandidatePoolTableProps> = ({ rows, selectedId, onSelect, toolbar }) => {
   return (
-    <section className="overflow-hidden rounded-xl border border-border/60 bg-card/80 shadow-sm shadow-black/10">
-      <div className="flex flex-col gap-2 border-b border-border/60 bg-surface-2/35 px-4 py-3 sm:flex-row sm:items-end sm:justify-between">
+    <section className="overflow-hidden rounded-xl border border-border bg-card">
+      <div className="flex flex-col gap-2 border-b border-border px-5 py-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <Target className="h-4 w-4 text-cyan" />
-            <h2 className="text-base font-semibold text-foreground">候选入池榜</h2>
+            <Target className="h-4 w-4 text-primary-text" />
+            <h2 className="text-[15px] font-semibold text-foreground">候选入池榜</h2>
           </div>
-          <p className="mt-1 max-w-3xl text-xs leading-5 text-secondary-text">
+          <p className="mt-1 max-w-3xl text-[13px] leading-6 text-secondary-text">
             按动作建议、信号评分和证据质量排序；点击任意一行查看证据、指标与风险。
           </p>
         </div>
-        <div className="inline-flex h-7 items-center rounded-md border border-border/60 bg-card px-2.5 text-xs font-medium text-secondary-text">
+        <div className="inline-flex h-7 items-center rounded-full border border-border bg-muted px-2.5 text-xs font-medium tabular-nums text-secondary-text">
           {rows.length} 只
         </div>
       </div>
 
-      {toolbar ? <div className="border-b border-border/60 px-4 py-2.5">{toolbar}</div> : null}
+      {toolbar ? <div className="border-b border-border px-5 py-3">{toolbar}</div> : null}
 
       <div className="max-h-[calc(100vh-360px)] overflow-auto">
         <table className="w-full min-w-[1040px] border-collapse text-left">
-          <thead className="sticky top-0 z-10 bg-surface-2/95 backdrop-blur">
-            <tr className="border-b border-border/60 text-[10px] uppercase tracking-[0.12em] text-muted-text">
+          <thead className="sticky top-0 z-10 bg-background">
+            <tr className="border-b border-border text-[11px] uppercase tracking-[0.06em] text-muted-text">
               <th className="w-[190px] px-4 py-2.5 font-medium">代码 / 名称</th>
               <th className="w-[104px] px-2 py-2.5 font-medium">动作</th>
               <th className="w-[122px] px-2 py-2.5 font-medium">评分</th>
@@ -117,8 +117,8 @@ export const CandidatePoolTable: React.FC<CandidatePoolTableProps> = ({ rows, se
                 <tr
                   key={row.id}
                   className={cn(
-                    'cursor-pointer border-b border-border/40 transition-colors hover:bg-hover/45',
-                    isSelected && 'bg-cyan/5',
+                    'cursor-pointer border-b border-border transition-colors hover:bg-foreground/[0.025]',
+                    isSelected && 'bg-primary-soft/60 hover:bg-primary-soft/60',
                   )}
                   onClick={() => onSelect(row)}
                 >
@@ -140,24 +140,24 @@ export const CandidatePoolTable: React.FC<CandidatePoolTableProps> = ({ rows, se
                       <span className={cn('font-mono text-base font-semibold tabular-nums', scoreColor(row.score))}>{formatScore(row.score)}</span>
                       <span className="text-[10px] text-muted-text">分</span>
                     </div>
-                    <div className="mt-1 h-1 w-14 overflow-hidden rounded-full bg-border/50">
-                      <div className="h-full rounded-full bg-cyan/80" style={{ width: scoreWidth(row.score) }} />
+                    <div className="mt-1 h-1 w-14 overflow-hidden rounded-full bg-muted">
+                      <div className="h-full rounded-full bg-primary/70" style={{ width: scoreWidth(row.score) }} />
                     </div>
                   </td>
                   <td className="px-2 py-3 align-top">
                     <div className="flex max-w-[200px] flex-wrap gap-1">
                       {visibleSources.map((source) => (
-                        <span key={source} className="inline-flex max-w-full items-center truncate rounded border border-border/60 bg-surface-2/70 px-1.5 py-0.5 text-[10px] text-secondary-text" title={source}>
+                        <span key={source} className="inline-flex max-w-full items-center truncate rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] text-secondary-text">
                           {source}
                         </span>
                       ))}
-                      {hiddenSources ? <span className="rounded border border-border/60 bg-surface-2/70 px-1.5 py-0.5 text-[10px] text-muted-text">+{hiddenSources}</span> : null}
+                      {hiddenSources ? <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] text-muted-text">+{hiddenSources}</span> : null}
                       {!sources.length ? <span className="text-[10px] text-muted-text">--</span> : null}
                     </div>
                     {row.dimensions.length ? <div className="mt-1 text-[10px] text-muted-text">{row.dimensions.slice(0, 3).join(' · ')}</div> : null}
                   </td>
                   <td className="px-2 py-3 align-top">
-                    <p className="line-clamp-2 max-w-[360px] text-xs leading-5 text-secondary-text" title={row.reason}>{row.reason || '暂无入池理由'}</p>
+                    <p className="line-clamp-2 max-w-[360px] text-xs leading-5 text-secondary-text">{row.reason || '暂无入池理由'}</p>
                     {row.badges.length ? (
                       <div className="mt-1.5 flex flex-wrap gap-1">
                         {row.badges.slice(0, 3).map((badge) => (
@@ -173,7 +173,7 @@ export const CandidatePoolTable: React.FC<CandidatePoolTableProps> = ({ rows, se
                   </td>
                   <td className="px-2 py-3 align-top text-[10px] leading-5 text-muted-text">
                     <div>{row.occurrence}</div>
-                    <div className="truncate" title={row.validUntil || ''}>{row.validUntil ? '有效至 ' + row.validUntil : '--'}</div>
+                    <div className="truncate">{row.validUntil ? '有效至 ' + row.validUntil : '--'}</div>
                   </td>
                   <td className="px-2 py-3 align-middle text-muted-text">
                     <ChevronRight className="h-4 w-4" />
@@ -191,7 +191,7 @@ export const CandidatePoolTable: React.FC<CandidatePoolTableProps> = ({ rows, se
           </tbody>
         </table>
       </div>
-      <div className="flex items-center justify-between border-t border-border/60 px-4 py-2.5 text-[10px] text-muted-text">
+      <div className="flex items-center justify-between border-t border-border px-5 py-2.5 text-[11px] text-muted-text">
         <span>评分仅用于候选池内排序，不代表买卖裁决</span>
         <span>点击行查看证据</span>
       </div>

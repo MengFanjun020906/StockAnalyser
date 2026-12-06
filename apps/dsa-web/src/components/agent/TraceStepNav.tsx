@@ -26,47 +26,42 @@ const StatusIcon: React.FC<{ status: TraceStepStatus }> = ({ status }) => {
 };
 
 const statusClass = (status: TraceStepStatus): string => {
-  if (status === 'done') return 'border-success/25 bg-success/10 text-success';
-  if (status === 'active') return 'border-cyan/25 bg-cyan/10 text-cyan';
-  if (status === 'error') return 'border-danger/25 bg-danger/10 text-danger';
-  return 'border-border/60 bg-surface-2 text-muted-text';
+  if (status === 'done') return 'border-success/30 bg-success/10 text-success';
+  if (status === 'active') return 'border-primary/40 bg-primary-soft text-primary-text';
+  if (status === 'error') return 'border-danger/30 bg-danger/10 text-danger';
+  return 'border-border bg-muted text-muted-text';
 };
 
 export const TraceStepNav: React.FC<TraceStepNavProps> = ({ steps, activeKey, onSelect }) => (
-  <nav className="overflow-y-auto rounded-xl border border-border/60 bg-card/80 p-2 shadow-sm shadow-black/10 xl:sticky xl:top-4 xl:max-h-[calc(100vh-2rem)]" aria-label="Trace 步骤导航">
-    <div className="flex items-center justify-between px-2 py-1.5">
-      <span className="text-[10px] uppercase tracking-[0.14em] text-muted-text">运行步骤</span>
-      <span className="font-mono text-[10px] text-muted-text">{steps.length}</span>
-    </div>
-    <div className="space-y-0.5">
+  <nav className="h-fit rounded-xl border border-border bg-card p-1.5 lg:sticky lg:top-4" aria-label="Trace 步骤导航">
+    <ol className="space-y-0.5">
       {steps.map((step) => {
         const isActive = activeKey === step.key;
         return (
-          <button
-            key={step.key}
-            type="button"
-            onClick={() => onSelect(step.key)}
-            className={cn(
-              'flex w-full items-start gap-2 rounded-lg border px-2 py-2 text-left transition',
-              isActive
-                ? 'border-cyan/25 bg-cyan/8'
-                : 'border-transparent hover:border-border/50 hover:bg-surface-2/50',
-            )}
-            aria-current={isActive ? 'step' : undefined}
-          >
-            <span className={cn('mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border', statusClass(step.status))}>
-              <StatusIcon status={step.status} />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="flex items-center gap-1.5">
-                <span className={cn('font-mono text-[9px] uppercase tracking-[0.08em]', isActive ? 'text-cyan' : 'text-muted-text')}>{step.label}</span>
-                {step.meta ? <span className="truncate text-[9px] text-muted-text">{step.meta}</span> : null}
+          <li key={step.key}>
+            <button
+              type="button"
+              onClick={() => onSelect(step.key)}
+              className={cn(
+                'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors',
+                isActive ? 'bg-muted' : 'hover:bg-muted/60',
+              )}
+              aria-current={isActive ? 'step' : undefined}
+            >
+              <span className={cn('inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border', statusClass(step.status))}>
+                <StatusIcon status={step.status} />
               </span>
-              <span className={cn('mt-0.5 block truncate text-[11px]', isActive ? 'text-foreground' : 'text-secondary-text')}>{step.title}</span>
-            </span>
-          </button>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1.5">
+                  <span className={cn('font-mono text-[10px] font-medium', isActive ? 'text-primary-text' : 'text-muted-text')}>{step.label}</span>
+                  {step.meta ? <span className="truncate text-[10px] text-muted-text">{step.meta}</span> : null}
+                </span>
+                <span className={cn('block truncate text-[13px]', isActive ? 'font-medium text-foreground' : 'text-secondary-text')}>{step.title}</span>
+              </span>
+            </button>
+          </li>
         );
       })}
-    </div>
+    </ol>
   </nav>
 );

@@ -11,11 +11,11 @@ interface InlineAlertProps {
   className?: string;
 }
 
-const variantStyles: Record<InlineAlertVariant, string> = {
-  info: 'border-cyan/20 bg-cyan/10 text-cyan',
+const VARIANT_STYLES: Record<InlineAlertVariant, string> = {
+  info: 'border-primary/20 bg-primary-soft text-primary-text',
   success: 'border-success/20 bg-success/10 text-success',
-  warning: 'border-warning/20 bg-warning/10 text-warning',
-  danger: 'border-[hsl(var(--color-danger-alert-border)/0.3)] bg-[hsl(var(--color-danger-alert-bg)/0.1)] text-[hsl(var(--color-danger-alert-text))]',
+  warning: 'border-warning/25 bg-warning/10 text-warning',
+  danger: 'border-danger/25 bg-danger/10 text-danger',
 };
 
 export const InlineAlert: React.FC<InlineAlertProps> = ({
@@ -28,12 +28,12 @@ export const InlineAlert: React.FC<InlineAlertProps> = ({
   return (
     <div
       role="alert"
-      className={cn('rounded-2xl border px-4 py-3 shadow-soft-card', variantStyles[variant], className)}
+      className={cn('rounded-lg border px-3.5 py-2.5', VARIANT_STYLES[variant], className)}
     >
-      <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-        <div>
-          {title ? <p className="text-sm font-semibold">{title}</p> : null}
-          <div className={cn('text-sm', title ? 'mt-1 opacity-90' : 'opacity-90')}>{message}</div>
+      <div className="flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
+        <div className="min-w-0">
+          {title ? <p className="text-[13px] font-semibold">{title}</p> : null}
+          <div className={cn('text-[13px] leading-6', title ? 'mt-0.5 opacity-90' : 'opacity-90')}>{message}</div>
         </div>
         {action ? <div className="shrink-0">{action}</div> : null}
       </div>

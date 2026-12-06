@@ -1,11 +1,11 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as echarts from 'echarts';
-import { Activity, AlertTriangle, Boxes, CandlestickChart, Database, RefreshCw, ScanLine, Search, TrendingUp } from 'lucide-react';
+import { Activity, Boxes, CandlestickChart, Database, RefreshCw, ScanLine, Search, TrendingUp } from 'lucide-react';
 import { kronosApi, type KronosAnalyzeResponse, type KronosPatternInstance, type KronosStatusResponse } from '../api/kronos';
 import type { ParsedApiError } from '../api/error';
 import { getParsedApiError } from '../api/error';
-import { ApiErrorAlert, AppPage, Badge, Button, EmptyState, Input, StatCard } from '../components/common';
+import { ApiErrorAlert, Badge, Button, EmptyState, Field, FIELD_INPUT_CLASS, InlineAlert, KeyValueList, PageHeader, StatCard } from '../components/common';
 import { buildKronosChartOption } from './kronosChartOption';
 
 function fmtPct(value?: number | null): string {
@@ -90,12 +90,12 @@ const KronosKlineChart: React.FC<{ data: KronosAnalyzeResponse | null }> = ({ da
         title="暂无 K 线结果"
         description="运行一次 Kronos 分析后展示日线、预测线和形态红框。"
         icon={<CandlestickChart className="h-7 w-7" />}
-        className="min-h-[420px]"
+        className="min-h-[420px] rounded-xl border border-dashed border-border"
       />
     );
   }
 
-  return <div ref={ref} className="h-[460px] w-full border border-border/70 bg-card/60" data-testid="kronos-kline-chart" />;
+  return <div className="rounded-xl border border-border bg-card p-2"><div ref={ref} className="h-[460px] w-full" data-testid="kronos-kline-chart" /></div>;
 };
 
 const PatternTable: React.FC<{ patterns: KronosPatternInstance[] }> = ({ patterns }) => {
@@ -111,27 +111,27 @@ const PatternTable: React.FC<{ patterns: KronosPatternInstance[] }> = ({ pattern
   }
 
   return (
-    <div className="overflow-x-auto border border-border/60">
-      <table className="min-w-[880px] divide-y divide-border/50 text-sm">
-        <thead className="bg-elevated/70 text-xs uppercase tracking-[0.08em] text-secondary-text">
+    <div className="overflow-x-auto">
+      <table className="ds-table min-w-[880px]">
+        <thead>
           <tr>
-            <th className="px-3 py-2 text-left">形态</th>
-            <th className="px-3 py-2 text-left">方向</th>
-            <th className="px-3 py-2 text-right">置信度</th>
-            <th className="px-3 py-2 text-left">区间</th>
-            <th className="px-3 py-2 text-right">价格框</th>
-            <th className="px-3 py-2 text-left">摘要</th>
+            <th>形态</th>
+            <th>方向</th>
+            <th className="ds-table-num">置信度</th>
+            <th>区间</th>
+            <th className="ds-table-num">价格框</th>
+            <th>摘要</th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-border/50">
+        <tbody>
           {patterns.map((pattern) => (
-            <tr key={pattern.patternId} className="hover:bg-hover/60">
-              <td className="px-3 py-2 font-medium text-foreground">{pattern.label || pattern.patternType}</td>
-              <td className="px-3 py-2"><Badge variant={patternTone(pattern.direction)}>{biasLabel(pattern.direction)}</Badge></td>
-              <td className="px-3 py-2 text-right tabular-nums text-secondary-text">{confidencePct(pattern.confidence)}</td>
-              <td className="px-3 py-2 text-secondary-text">{pattern.startTime} 至 {pattern.endTime}</td>
-              <td className="px-3 py-2 text-right tabular-nums text-secondary-text">{fmtNum(pattern.priceLow)} / {fmtNum(pattern.priceHigh)}</td>
-              <td className="px-3 py-2 text-secondary-text">{pattern.summary || '--'}</td>
+            <tr key={pattern.patternId}>
+              <td className="font-medium text-foreground">{pattern.label || pattern.patternType}</td>
+              <td><Badge variant={patternTone(pattern.direction)}>{biasLabel(pattern.direction)}</Badge></td>
+              <td className="ds-table-num">{confidencePct(pattern.confidence)}</td>
+              <td className="whitespace-nowrap">{pattern.startTime} 至 {pattern.endTime}</td>
+              <td className="ds-table-num">{fmtNum(pattern.priceLow)} / {fmtNum(pattern.priceHigh)}</td>
+              <td>{pattern.summary || '--'}</td>
             </tr>
           ))}
         </tbody>
@@ -144,36 +144,27 @@ const DataQualityPanel: React.FC<{ data: KronosAnalyzeResponse | null; status: K
   const flags = data?.dataQuality?.flags || [];
   const warnings = data?.dataQuality?.warnings || [];
   return (
-    <div className="border border-border/70 bg-card/60 p-4">
-      <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-foreground">
-        <Database className="h-4 w-4 text-cyan" />
+    <section className="rounded-xl border border-border bg-card p-5">
+      <h3 className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">
+        <Database className="h-3.5 w-3.5 text-primary-text" />
         数据与模型状态
-      </div>
-      <div className="grid gap-3 text-sm md:grid-cols-2 xl:grid-cols-4">
-        <div>
-          <div className="text-xs text-secondary-text">模型</div>
-          <div className="mt-1 text-foreground">{status?.modelName || '--'}</div>
-        </div>
-        <div>
-          <div className="text-xs text-secondary-text">权重</div>
-          <div className="mt-1 text-foreground">{status?.enabled ? '已启用' : '未启用'}</div>
-        </div>
-        <div>
-          <div className="text-xs text-secondary-text">样本</div>
-          <div className="mt-1 text-foreground">{data?.dataQuality?.barCount ?? '--'} / {data?.dataQuality?.requiredBars ?? '--'}</div>
-        </div>
-        <div>
-          <div className="text-xs text-secondary-text">来源</div>
-          <div className="mt-1 text-foreground">{data?.dataQuality?.source || '--'}</div>
-        </div>
-      </div>
+      </h3>
+      <KeyValueList
+        className="mt-2"
+        items={[
+          { label: '模型', value: <span className="font-normal">{status?.modelName || '--'}</span> },
+          { label: '权重', value: status?.enabled ? '已启用' : '未启用', tone: status?.enabled ? 'success' : 'warning' },
+          { label: '样本', value: `${data?.dataQuality?.barCount ?? '--'} / ${data?.dataQuality?.requiredBars ?? '--'}` },
+          { label: '来源', value: <span className="font-normal">{data?.dataQuality?.source || '--'}</span> },
+        ]}
+      />
       {flags.length || warnings.length ? (
-        <div className="mt-4 flex flex-wrap gap-2">
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border/70 pt-3">
           {flags.map((flag) => <Badge key={flag} variant="warning">{flag}</Badge>)}
           {warnings.slice(0, 2).map((warning) => <span key={warning} className="text-xs text-secondary-text">{warning}</span>)}
         </div>
       ) : null}
-    </div>
+    </section>
   );
 };
 
@@ -231,82 +222,85 @@ const KronosPage: React.FC = () => {
   }, [result]);
 
   return (
-    <AppPage className="space-y-5">
-      <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-        <div>
-          <div className="flex items-center gap-2 text-sm text-secondary-text">
-            <CandlestickChart className="h-4 w-4 text-cyan" />
-            Kronos · A股日线
-          </div>
-          <h1 className="mt-2 text-2xl font-semibold tracking-normal text-foreground">K线形态识别</h1>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={status?.enabled ? 'success' : 'warning'}>{status?.enabled ? '模型已启用' : '模型未启用'}</Badge>
-          <Badge variant={status?.repoAvailable ? 'success' : 'warning'}>{status?.repoAvailable ? 'Kronos仓库可用' : 'Kronos仓库未找到'}</Badge>
-          <Button variant="secondary" size="sm" onClick={() => void loadStatus()}>
-            <RefreshCw className="h-4 w-4" />
-            刷新
-          </Button>
-        </div>
-      </div>
+    <div className="ds-page space-y-5">
+      <PageHeader
+        eyebrow="Kronos · A股日线"
+        title="K线形态识别"
+        description="用 Kronos 模型预测未来走势，并在日线上标注识别出的形态区间。"
+        actions={(
+          <>
+            <Badge variant={status?.enabled ? 'success' : 'warning'}>{status?.enabled ? '模型已启用' : '模型未启用'}</Badge>
+            <Badge variant={status?.repoAvailable ? 'success' : 'warning'}>{status?.repoAvailable ? 'Kronos仓库可用' : 'Kronos仓库未找到'}</Badge>
+            <Button variant="secondary" size="sm" onClick={() => void loadStatus()}>
+              <RefreshCw className="h-3.5 w-3.5" />
+              刷新
+            </Button>
+          </>
+        )}
+      />
 
       {error ? <ApiErrorAlert error={error} onDismiss={() => setError(null)} /> : null}
 
-      <div className="border border-border/70 bg-card/60 p-4">
+      <section className="rounded-xl border border-border bg-card p-4">
         <div className="grid gap-3 md:grid-cols-[minmax(160px,1fr)_120px_120px_auto_auto] md:items-end">
-          <Input
-            label="股票代码"
-            value={stockCode}
-            onChange={(event) => setStockCode(event.target.value)}
-            placeholder="600519"
-          />
-          <Input
-            label="Lookback"
-            type="number"
-            min={30}
-            max={512}
-            value={lookback}
-            onChange={(event) => setLookback(Math.max(30, Number(event.target.value) || 30))}
-          />
-          <Input
-            label="预测天数"
-            type="number"
-            min={1}
-            max={60}
-            value={predLen}
-            onChange={(event) => setPredLen(Math.max(1, Number(event.target.value) || 1))}
-          />
-          <label className="flex h-11 items-center gap-2 border border-border/70 bg-elevated/50 px-3 text-sm text-secondary-text">
+          <Field label="股票代码" htmlFor="kronos-stock-code">
+            <input
+              id="kronos-stock-code"
+              className={FIELD_INPUT_CLASS}
+              value={stockCode}
+              onChange={(event) => setStockCode(event.target.value)}
+              onKeyDown={(event) => { if (event.key === 'Enter') void runAnalysis(); }}
+              placeholder="600519"
+            />
+          </Field>
+          <Field label="Lookback" htmlFor="kronos-lookback">
+            <input
+              id="kronos-lookback"
+              className={FIELD_INPUT_CLASS}
+              type="number"
+              min={30}
+              max={512}
+              value={lookback}
+              onChange={(event) => setLookback(Math.max(30, Number(event.target.value) || 30))}
+            />
+          </Field>
+          <Field label="预测天数" htmlFor="kronos-pred-len">
+            <input
+              id="kronos-pred-len"
+              className={FIELD_INPUT_CLASS}
+              type="number"
+              min={1}
+              max={60}
+              value={predLen}
+              onChange={(event) => setPredLen(Math.max(1, Number(event.target.value) || 1))}
+            />
+          </Field>
+          <label className="flex h-9 items-center gap-2 rounded-lg border border-border px-3 text-[13px] text-secondary-text">
             <input
               type="checkbox"
-              className="h-4 w-4 accent-primary"
+              className="h-4 w-4 accent-[hsl(var(--primary))]"
               checked={fallbackToNetwork}
               onChange={(event) => setFallbackToNetwork(event.target.checked)}
             />
             网络补数
           </label>
-          <Button onClick={() => void runAnalysis()} isLoading={loading} loadingText="分析中" className="h-11">
+          <Button onClick={() => void runAnalysis()} isLoading={loading} loadingText="分析中" size="md">
             <Search className="h-4 w-4" />
             分析
           </Button>
         </div>
-      </div>
+      </section>
 
       {result ? (
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={statusTone(result.status)}>{statusLabel(result.status)}</Badge>
           {result.signal?.bias ? <Badge variant={biasTone(result.signal.bias)}>{biasLabel(result.signal.bias)}</Badge> : null}
-          {result.reason ? <span className="text-sm text-secondary-text">{result.reason}</span> : null}
+          {result.reason ? <span className="text-[13px] text-secondary-text">{result.reason}</span> : null}
         </div>
       ) : null}
 
       {result?.status === 'unavailable' ? (
-        <div className="border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning">
-          <div className="flex items-start gap-2">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <div>KRONOS_ENABLED 当前为 false，页面会保留状态但不触发模型推理。</div>
-          </div>
-        </div>
+        <InlineAlert variant="warning" message="KRONOS_ENABLED 当前为 false，页面会保留状态但不触发模型推理。" />
       ) : null}
 
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
@@ -317,32 +311,32 @@ const KronosPage: React.FC = () => {
 
       <KronosKlineChart data={result} />
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
-        <div className="border border-border/70 bg-card/60 p-4">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
-              <ScanLine className="h-4 w-4 text-cyan" />
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <section className="min-w-0 rounded-xl border border-border bg-card">
+          <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3">
+            <h3 className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">
+              <ScanLine className="h-3.5 w-3.5 text-primary-text" />
               形态实例
-            </div>
-            <span className="text-xs text-secondary-text">Seed gate: backtest_pending</span>
+            </h3>
+            <span className="font-mono text-[11px] text-muted-text">Seed gate: backtest_pending</span>
           </div>
           <PatternTable patterns={result?.patternInstances ?? []} />
-        </div>
+        </section>
         <div className="space-y-4">
           <DataQualityPanel data={result} status={status} />
-          <div className="border border-border/70 bg-card/60 p-4">
-            <div className="mb-3 text-sm font-semibold text-foreground">来源链</div>
-            <div className="flex flex-wrap gap-2">
+          <section className="rounded-xl border border-border bg-card p-5">
+            <h3 className="text-[13px] font-semibold text-foreground">来源链</h3>
+            <div className="mt-3 flex flex-wrap gap-1.5">
               {(result?.sourceChain || []).length ? (
                 result?.sourceChain?.map((item) => <Badge key={item} variant="history">{item}</Badge>)
               ) : (
-                <span className="text-sm text-secondary-text">--</span>
+                <span className="text-[13px] text-muted-text">--</span>
               )}
             </div>
-          </div>
+          </section>
         </div>
       </div>
-    </AppPage>
+    </div>
   );
 };
 

@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [改进] Web 前端整体视觉重构：统一为 Claude 风格暖纸白（#F7F5EF）+ 陶土橙（#D97757）扁平浅色设计系统（1px 边框、12px 圆角、无阴影/渐变/光晕），重写 `src/index.css` 设计 token 与公共组件（Button/Card/Badge/Input/Select/Drawer/Tabs/Field 等），保留旧类名兼容层；基础样式与 `ds-*` 组件类改入 CSS `@layer`，Tailwind 工具类可正常覆盖。
+- [改进] Web 移除深色模式与主题切换（删除 `ThemeProvider` / `ThemeToggle` / 粒子背景），`index.html` 不再预加载主题脚本。
+- [改进] Web 侧边栏重新分组为「研究 / 交易 / 系统」并使用全称菜单项；导航配置抽到 `components/layout/navConfig.ts`。
+- [改进] 链路追踪页重构为「左侧会话历史 + 主区」：新增「新建分析」与示例问题；结果按「结论 / 链路 / 评分 / 报告 / 可观测」分页查看，默认结论优先、运行中自动切到链路进度；移除未接入的 L7 托管跟踪占位，L9 落盘信息并入可观测；导出 MD 与继续此 Trace 移到会话标题栏。
+- [改进] 链路追踪的投资画像（风险偏好、持有周期、单票/总权益上限、最大回撤、默认止损、画像备注）移入「投资画像」抽屉，修改后保存到浏览器 localStorage（`dsa.agentTrace.investorProfile.v1`），刷新后保留。
+- [改进] 组合持仓、系统设置、信号预览、登录页按新设计系统重排：组合持仓改为指标卡 + 持仓/录入/导入/流水分页，设置页改为分类导航 + 行式配置项。
+- [改进] 消息信号、候选池、种子池质量、K 线预测、回测中心、入场回测、后验复盘、404 页按新设计系统重排，全部表格统一为 `ds-table`（暖色表头、行悬停、数值右对齐），入场回测的 K 线图配色由冷灰蓝改为暖色系，并把四套策略收益条改为按最大绝对值归一化（此前恒为满宽）。
+- [改进] 入场回测明细表不再内嵌日K：表格行高从约 200px 降到约 124px、宽度从 1740px 收窄到 1180px（无需横向滚动），改为点击行或行尾「日K」按钮打开右侧抽屉，抽屉内展示入场计划、放大日K与出入场标记、四套策略结果对比。
+- [新功能] 恢复「Agent 后验复盘」独立页面入口：`/agent-verdict-reviews` 从重定向改回渲染后验复盘页，侧边栏「研究」组新增「后验复盘」入口，历史拼写别名 `/agent-verdict-reviewsz` 重定向到正式页。页面补充评估窗口说明（7/30 日，优先 30 日）、窗口状态分布（已完成 / 待评估 / 数据不足 / 评估异常）与首屏加载态；平均后验收益改为只统计窗口已完成的样本，未成熟样本不再拉低或抬高均值；「重建样本」明确为只读本地 Trace 与本地行情、不重跑 Agent、不拉外网行情，并回报扫描数、输出数、跳过数与已完成数。
+- [改进] 链路追踪左侧历史记录支持折叠/展开：折叠后收成 56px 窄栏（只留展开按钮与记录条数），主区域从 1008px 扩到 1216px，便于整屏阅读链路与报告；折叠状态存 localStorage（`dsa.agentTrace.historyCollapsed.v1`）刷新后保留，窄屏下折叠即收起列表、保留「新建分析」入口。
 - [新功能] 新增独立消息哨兵进程 `scripts/run_news_event_sentinel.py`：按配置间隔循环调用 `NewsEventSentinel.run_once()`，支持 `--once` 与 SIGTERM 优雅退出；Docker Compose 新增 `sentinel` 服务并给 `analyzer` 设置 `NEWS_EVENT_SENTINEL_ENABLED=false`，避免同一份 `.env` 下重复推送。
 - [改进] 定时 Agent 报告接入确定性价格计划：`main.py --schedule` 的 Agent 结果会把数学引擎主/次场景写入 `dashboard.battle_plan.sniper_points`（理想/次优入场、止损、第一目标），并附加 `deterministic_price_plan` 元数据；只改展示字段，不改 action、评分、阈值或否决逻辑，失败时保留原报告。
 - [改进] Docker 镜像补齐 `scripts/` 目录，容器内可执行 `daily_run.sh`、回填/结算脚本与独立哨兵；compose 增加 `ollama` 服务、`ollama_data` 卷，并为 analyzer/server 注入容器内 `NEO4J_URI`、`OLLAMA_API_BASE`、`GRAPHITI_EMBEDDING_BASE_URL`。

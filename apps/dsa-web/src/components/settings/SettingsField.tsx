@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type React from 'react';
-import { Badge, Button, Select, Input, Tooltip } from '../common';
+import { Badge, Button, FIELD_INPUT_CLASS, Select, Input } from '../common';
 import type { ConfigValidationIssue, SystemConfigFieldSchema, SystemConfigItem } from '../../types/systemConfig';
 import { getFieldDescriptionZh, getFieldTitleZh } from '../../utils/systemConfigI18n';
 import { cn } from '../../utils/cn';
@@ -55,7 +55,7 @@ function renderFieldControl(
   controlId: string,
 ) {
   const schema = item.schema;
-  const commonClass = 'input-surface input-focus-glow h-11 w-full rounded-xl border bg-transparent px-4 text-sm transition-all focus:outline-none disabled:cursor-not-allowed disabled:opacity-60';
+  const commonClass = FIELD_INPUT_CLASS;
   const controlType = schema?.uiControl ?? 'text';
   const isMultiValue = isMultiValueField(item);
 
@@ -63,7 +63,7 @@ function renderFieldControl(
     return (
       <textarea
         id={controlId}
-        className={`${commonClass} min-h-[92px] resize-y py-3`}
+        className={`${commonClass} h-auto min-h-[92px] resize-y py-2 leading-6`}
         value={value}
         disabled={disabled || !schema?.isEditable}
         onChange={(event) => onChange(event.target.value)}
@@ -86,16 +86,34 @@ function renderFieldControl(
 
   if (controlType === 'switch') {
     const checked = value.trim().toLowerCase() === 'true';
+    const switchDisabled = disabled || !schema?.isEditable;
     return (
-      <label className="inline-flex cursor-pointer items-center gap-3">
+      <label className={cn('inline-flex items-center gap-2.5', switchDisabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer')}>
         <input
           id={controlId}
           type="checkbox"
+          role="switch"
+          className="peer sr-only"
           checked={checked}
-          disabled={disabled || !schema?.isEditable}
+          disabled={switchDisabled}
           onChange={(event) => onChange(event.target.checked ? 'true' : 'false')}
         />
-        <span className="text-sm text-secondary-text">{checked ? '已启用' : '未启用'}</span>
+        <span
+          aria-hidden="true"
+          className={cn(
+            'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
+            'peer-focus-visible:ring-2 peer-focus-visible:ring-primary/30 peer-focus-visible:ring-offset-1',
+            checked ? 'bg-primary' : 'bg-foreground/15',
+          )}
+        >
+          <span
+            className={cn(
+              'inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform',
+              checked ? 'translate-x-[18px]' : 'translate-x-0.5',
+            )}
+          />
+        </span>
+        <span className="text-[13px] text-secondary-text">{checked ? '已启用' : '未启用'}</span>
       </label>
     );
   }
@@ -129,9 +147,9 @@ function renderFieldControl(
               </div>
               <Button
                 type="button"
-                variant="settings-secondary"
-                size="lg"
-                className="px-3 text-xs text-muted-text shadow-none hover:text-danger"
+                variant="ghost"
+                size="md"
+                className="px-2.5 text-xs text-muted-text hover:text-danger"
                 disabled={disabled || !schema?.isEditable || values.length <= 1}
                 onClick={() => {
                   const nextValues = values.filter((_, rowIndex) => rowIndex !== index);
@@ -146,9 +164,8 @@ function renderFieldControl(
           <div className="flex items-center gap-2">
             <Button
               type="button"
-              variant="settings-secondary"
+              variant="secondary"
               size="sm"
-              className="text-xs shadow-none"
               disabled={disabled || !schema?.isEditable}
               onClick={() => onChange(serializeMultiValues([...values, '']))}
             >
@@ -204,68 +221,64 @@ export const SettingsField: React.FC<SettingsFieldProps> = ({
   const controlId = `setting-${item.key}`;
 
   return (
-    <div
-      className={cn(
-        'rounded-[1.15rem] border bg-[var(--settings-surface)] p-4 shadow-soft-card transition-[background-color,border-color,box-shadow] duration-200',
-        hasError ? 'border-danger/40 hover:border-danger/55' : 'border-[var(--settings-border)] hover:border-[var(--settings-border-strong)]',
-        'hover:bg-[var(--settings-surface-hover)]',
-      )}
-    >
-      <div className="mb-2 flex flex-wrap items-center gap-2">
-        <label className="text-sm font-semibold text-foreground" htmlFor={controlId}>
-          {title}
-        </label>
-        {schema?.isSensitive ? (
-          <Badge variant="history" size="sm">
-            敏感
-          </Badge>
-        ) : null}
-        {!schema?.isEditable ? (
-          <Badge variant="default" size="sm">
-            只读
-          </Badge>
-        ) : null}
-      </div>
-
-      {description ? (
-        <Tooltip content={description}>
-          <p className="mb-3 inline-flex max-w-full text-xs leading-5 text-muted-text">
-            {description}
-          </p>
-        </Tooltip>
-      ) : null}
-
-      <div>
-        {renderFieldControl(
-          item,
-          value,
-          disabled,
-          (nextValue) => onChange(item.key, nextValue),
-          isPasswordEditable,
-          () => setIsPasswordEditable(true),
-          controlId,
-        )}
-      </div>
-
-      {schema?.isSensitive ? (
-        <p className="mt-3 text-[11px] leading-5 text-secondary-text">
-          敏感内容默认隐藏，可点击眼睛图标查看明文。
-          {isMultiValue ? ' 支持添加多个输入框进行增删。' : ''}
-        </p>
-      ) : null}
-
-      {issues.length ? (
-        <div className="mt-2 space-y-1">
-          {issues.map((issue, index) => (
-            <p
-              key={`${issue.code}-${issue.key}-${index}`}
-              className={issue.severity === 'error' ? 'text-xs text-danger' : 'text-xs text-warning'}
-            >
-              {issue.message}
-            </p>
-          ))}
+    <div className="grid grid-cols-1 gap-3 py-4 first:pt-1 last:pb-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] md:gap-8">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <label className="text-[13px] font-medium text-foreground" htmlFor={controlId}>
+            {title}
+          </label>
+          {schema?.isSensitive ? (
+            <Badge variant="history" size="sm">
+              敏感
+            </Badge>
+          ) : null}
+          {!schema?.isEditable ? (
+            <Badge variant="default" size="sm">
+              只读
+            </Badge>
+          ) : null}
         </div>
-      ) : null}
+        {description ? (
+          <p className="mt-1 text-xs leading-5 text-muted-text">{description}</p>
+        ) : null}
+        {title !== item.key ? (
+          <p className="mt-1 font-mono text-[11px] text-muted-text/80">{item.key}</p>
+        ) : null}
+      </div>
+
+      <div className="min-w-0">
+        <div className={cn(hasError && '[&_.input-surface]:border-danger/50')}>
+          {renderFieldControl(
+            item,
+            value,
+            disabled,
+            (nextValue) => onChange(item.key, nextValue),
+            isPasswordEditable,
+            () => setIsPasswordEditable(true),
+            controlId,
+          )}
+        </div>
+
+        {schema?.isSensitive ? (
+          <p className="mt-1.5 text-[11px] leading-5 text-muted-text">
+            敏感内容默认隐藏，点击眼睛图标查看明文。
+            {isMultiValue ? ' 支持增删多个 Key。' : ''}
+          </p>
+        ) : null}
+
+        {issues.length ? (
+          <div className="mt-1.5 space-y-0.5">
+            {issues.map((issue, index) => (
+              <p
+                key={`${issue.code}-${issue.key}-${index}`}
+                className={issue.severity === 'error' ? 'text-xs text-danger' : 'text-xs text-warning'}
+              >
+                {issue.message}
+              </p>
+            ))}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 };

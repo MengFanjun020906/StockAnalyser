@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useAuth, useSystemConfig } from '../hooks';
 import { createParsedApiError, getParsedApiError, type ParsedApiError } from '../api/error';
 import { systemConfigApi } from '../api/systemConfig';
-import { ApiErrorAlert, Button, ConfirmDialog, EmptyState } from '../components/common';
+import { ApiErrorAlert, Button, ConfirmDialog, EmptyState, PageHeader } from '../components/common';
 import {
   AuthSettingsCard,
   ChangePasswordCard,
@@ -409,21 +409,29 @@ const SettingsPage: React.FC = () => {
 
   const desktopUpdateNotice = getDesktopUpdateNotice(desktopUpdateState);
 
-  return (
-    <div className="settings-page min-h-full px-4 pb-6 pt-4 md:px-6">
-      <div className="mb-5 rounded-[1.5rem] border settings-border bg-card/94 px-5 py-5 shadow-soft-card-strong backdrop-blur-sm">
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight text-foreground">系统设置</h1>
-            <p className="text-xs leading-6 text-muted-text">
-              统一管理模型、数据源、通知、安全认证与导入能力。
-            </p>
-          </div>
+  const versionTiles: Array<{ label: string; value: string }> = [
+    { label: 'WebUI 版本', value: WEB_BUILD_INFO.version },
+    { label: '构建标识', value: WEB_BUILD_INFO.buildId },
+    { label: '构建时间', value: WEB_BUILD_INFO.buildTime },
+    ...(shouldShowDesktopVersionCard ? [{ label: '桌面端版本', value: desktopAppVersion }] : []),
+  ];
 
-          <div className="flex flex-wrap items-center gap-2">
+  return (
+    <div className="mx-auto w-full max-w-[1200px] px-4 pb-16 pt-5 sm:px-6 lg:px-8">
+      <PageHeader
+        title="系统设置"
+        description="统一管理模型、数据源、通知、安全认证与导入能力。"
+        actions={(
+          <>
+            {hasDirty ? (
+              <span className="mr-1 inline-flex items-center gap-1.5 text-xs text-warning">
+                <span className="h-1.5 w-1.5 rounded-full bg-warning" />
+                {dirtyCount} 项未保存
+              </span>
+            ) : null}
             <Button
               type="button"
-              variant="settings-secondary"
+              variant="secondary"
               onClick={resetDraft}
               disabled={isLoading || isSaving}
             >
@@ -431,7 +439,7 @@ const SettingsPage: React.FC = () => {
             </Button>
             <Button
               type="button"
-              variant="settings-primary"
+              variant="primary"
               onClick={() => void save()}
               disabled={!hasDirty || isSaving || isLoading}
               isLoading={isSaving}
@@ -439,143 +447,115 @@ const SettingsPage: React.FC = () => {
             >
               {isSaving ? '保存中...' : `保存配置${dirtyCount ? ` (${dirtyCount})` : ''}`}
             </Button>
-          </div>
-        </div>
+          </>
+        )}
+      />
 
-        {saveError ? (
-          <ApiErrorAlert
-            className="mt-3"
-            error={saveError}
-            actionLabel={retryAction === 'save' ? '重试保存' : undefined}
-            onAction={retryAction === 'save' ? () => void retry() : undefined}
-          />
-        ) : null}
-      </div>
+      {saveError ? (
+        <ApiErrorAlert
+          className="mt-4"
+          error={saveError}
+          actionLabel={retryAction === 'save' ? '重试保存' : undefined}
+          onAction={retryAction === 'save' ? () => void retry() : undefined}
+        />
+      ) : null}
 
       {loadError ? (
         <ApiErrorAlert
           error={loadError}
           actionLabel={retryAction === 'load' ? '重试加载' : '重新加载'}
           onAction={() => void retry()}
-          className="mb-4"
+          className="mt-4"
         />
       ) : null}
 
-      {isLoading ? (
-        <SettingsLoading />
-      ) : (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[280px_1fr]">
-          <aside className="lg:sticky lg:top-4 lg:self-start">
-            <SettingsCategoryNav
-              categories={categories}
-              itemsByCategory={itemsByCategory}
-              activeCategory={activeCategory}
-              onSelect={setActiveCategory}
-            />
-          </aside>
+      <div className="mt-6">
+        {isLoading ? (
+          <SettingsLoading />
+        ) : (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[200px_minmax(0,1fr)]">
+            <aside className="lg:sticky lg:top-5 lg:self-start">
+              <SettingsCategoryNav
+                categories={categories}
+                itemsByCategory={itemsByCategory}
+                activeCategory={activeCategory}
+                onSelect={setActiveCategory}
+              />
+            </aside>
 
-          <section className="space-y-4">
-            {activeCategory === 'system' ? <AuthSettingsCard /> : null}
-            {activeCategory === 'system' ? (
-              <SettingsSectionCard
-                title="版本信息"
-                description="用于确认当前 WebUI 静态资源是否已经切换到最新构建。"
-              >
-                <div
-                  className={`grid grid-cols-1 gap-3 ${shouldShowDesktopVersionCard ? 'md:grid-cols-4' : 'md:grid-cols-3'}`}
+            <section className="min-w-0 space-y-5">
+              {activeCategory === 'system' ? <AuthSettingsCard /> : null}
+              {activeCategory === 'system' ? (
+                <SettingsSectionCard
+                  title="版本信息"
+                  description="确认当前 WebUI 静态资源是否已切换到最新构建。"
                 >
-                  <div className="rounded-2xl border settings-border bg-background/40 px-4 py-3">
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-muted-text">
-                      WebUI 版本
-                    </p>
-                    <p className="mt-2 break-all font-mono text-sm text-foreground">
-                      {WEB_BUILD_INFO.version}
-                    </p>
+                  <div
+                    className={`grid grid-cols-1 gap-3 ${shouldShowDesktopVersionCard ? 'md:grid-cols-4' : 'md:grid-cols-3'}`}
+                  >
+                    {versionTiles.map((tile) => (
+                      <div key={tile.label} className="rounded-lg bg-background px-3.5 py-3">
+                        <p className="text-[11px] text-muted-text">{tile.label}</p>
+                        <p className="mt-1 break-all font-mono text-[13px] text-foreground">{tile.value}</p>
+                      </div>
+                    ))}
                   </div>
-                  <div className="rounded-2xl border settings-border bg-background/40 px-4 py-3">
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-muted-text">
-                      构建标识
-                    </p>
-                    <p className="mt-2 break-all font-mono text-sm text-foreground">
-                      {WEB_BUILD_INFO.buildId}
-                    </p>
-                  </div>
-                  <div className="rounded-2xl border settings-border bg-background/40 px-4 py-3">
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-muted-text">
-                      构建时间
-                    </p>
-                    <p className="mt-2 break-all font-mono text-sm text-foreground">
-                      {WEB_BUILD_INFO.buildTime}
-                    </p>
-                  </div>
-                  {shouldShowDesktopVersionCard ? (
-                    <div className="rounded-2xl border settings-border bg-background/40 px-4 py-3">
-                      <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-muted-text">
-                        桌面端版本
-                      </p>
-                      <p className="mt-2 break-all font-mono text-sm text-foreground">
-                        {desktopAppVersion}
-                      </p>
+                  <p className="text-xs leading-6 text-muted-text">
+                    重新执行前端构建或 Docker 镜像构建后，构建标识和构建时间会更新，可用来确认页面资源是否已切换。
+                  </p>
+                  {canCheckDesktopUpdate ? (
+                    <div className="space-y-3 border-t border-border pt-4">
+                      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                        <div>
+                          <p className="text-[13px] font-medium text-foreground">桌面端更新</p>
+                          <p className="mt-0.5 text-xs leading-5 text-muted-text">
+                            启动后自动检查 GitHub Releases 最新正式版；发现更新时仅提醒并跳转下载页，不会静默安装。
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={() => void handleDesktopUpdateCheck()}
+                          disabled={isCheckingDesktopUpdate}
+                          isLoading={isCheckingDesktopUpdate}
+                          loadingText="检查中..."
+                        >
+                          检查更新
+                        </Button>
+                      </div>
+                      {desktopUpdateNotice ? (
+                        <SettingsAlert
+                          title={desktopUpdateNotice.title}
+                          message={desktopUpdateNotice.message}
+                          variant={desktopUpdateNotice.variant}
+                          actionLabel={desktopUpdateNotice.actionLabel}
+                          onAction={desktopUpdateNotice.actionLabel ? () => {
+                            void openDesktopReleasePage();
+                          } : undefined}
+                        />
+                      ) : (
+                        <p className="text-xs leading-6 text-muted-text">
+                          当前尚无更新状态，应用启动后会在后台自动检查。
+                        </p>
+                      )}
                     </div>
                   ) : null}
-                </div>
-                <p className="text-xs leading-6 text-muted-text">
-                  重新执行前端构建或 Docker 镜像构建后，此处的构建标识和构建时间会更新，可用来确认当前页面资源是否已切换。
-                </p>
-                {canCheckDesktopUpdate ? (
-                  <div className="mt-4 space-y-3 rounded-2xl border settings-border bg-background/30 px-4 py-4">
-                    <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                      <div>
-                        <p className="text-sm font-medium text-foreground">桌面端更新</p>
-                        <p className="text-xs leading-6 text-muted-text">
-                          启动后会自动检查 GitHub Releases 最新正式版；发现更新时仅提醒并跳转下载页，不会静默下载或自动安装。
-                        </p>
-                      </div>
-                      <Button
-                        type="button"
-                        variant="settings-secondary"
-                        onClick={() => void handleDesktopUpdateCheck()}
-                        disabled={isCheckingDesktopUpdate}
-                        isLoading={isCheckingDesktopUpdate}
-                        loadingText="检查中..."
-                      >
-                        检查更新
-                      </Button>
-                    </div>
-                    {desktopUpdateNotice ? (
-                      <SettingsAlert
-                        title={desktopUpdateNotice.title}
-                        message={desktopUpdateNotice.message}
-                        variant={desktopUpdateNotice.variant}
-                        actionLabel={desktopUpdateNotice.actionLabel}
-                        onAction={desktopUpdateNotice.actionLabel ? () => {
-                          void openDesktopReleasePage();
-                        } : undefined}
-                      />
-                    ) : (
-                      <p className="text-xs leading-6 text-muted-text">
-                        当前尚无更新状态，应用启动后会在后台自动检查。
-                      </p>
-                    )}
-                  </div>
-                ) : null}
-                {WEB_BUILD_INFO.isFallbackVersion ? (
-                  <p className="text-xs leading-6 text-amber-700 dark:text-amber-300">
-                    当前 package.json 仍为占位版本 0.0.0，页面已自动回退展示构建标识，避免误判旧资源仍在生效。
-                  </p>
-                ) : null}
-              </SettingsSectionCard>
-            ) : null}
-            {activeCategory === 'system' && isDesktopRuntime ? (
-              <SettingsSectionCard
-                title="配置备份"
-                description="导出当前已保存的 .env 备份，或从备份文件恢复桌面端配置。导入会覆盖备份中出现的键并立即重载。"
-              >
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center gap-3">
+                  {WEB_BUILD_INFO.isFallbackVersion ? (
+                    <p className="text-xs leading-6 text-warning">
+                      当前 package.json 仍为占位版本 0.0.0，页面已自动回退展示构建标识，避免误判旧资源仍在生效。
+                    </p>
+                  ) : null}
+                </SettingsSectionCard>
+              ) : null}
+              {activeCategory === 'system' && isDesktopRuntime ? (
+                <SettingsSectionCard
+                  title="配置备份"
+                  description="导出已保存的 .env 备份，或从备份文件恢复桌面端配置。导入会覆盖备份中出现的键并立即重载。"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
                     <Button
                       type="button"
-                      variant="settings-secondary"
+                      variant="secondary"
                       onClick={() => void downloadDesktopEnv()}
                       disabled={desktopActionDisabled}
                       isLoading={isExportingEnv}
@@ -585,7 +565,7 @@ const SettingsPage: React.FC = () => {
                     </Button>
                     <Button
                       type="button"
-                      variant="settings-primary"
+                      variant="primary"
                       onClick={beginDesktopImport}
                       disabled={desktopActionDisabled}
                       isLoading={isImportingEnv}
@@ -604,7 +584,7 @@ const SettingsPage: React.FC = () => {
                     />
                   </div>
                   <p className="text-xs leading-6 text-muted-text">
-                    导出内容仅包含当前已保存配置，不包含页面上尚未保存的本地草稿。
+                    导出内容仅包含已保存配置，不包含页面上尚未保存的草稿。
                   </p>
                   {desktopActionError ? (
                     <ApiErrorAlert
@@ -616,75 +596,76 @@ const SettingsPage: React.FC = () => {
                   {!desktopActionError && desktopActionSuccess ? (
                     <SettingsAlert title="操作成功" message={desktopActionSuccess} variant="success" />
                   ) : null}
-                </div>
-              </SettingsSectionCard>
-            ) : null}
-            {activeCategory === 'base' ? (
-              <SettingsSectionCard
-                title="智能导入"
-                description="从图片、文件或剪贴板中提取股票代码，并合并到自选股列表。"
-              >
-                <IntelligentImport
-                  stockListValue={
-                    (activeItems.find((i) => i.key === 'STOCK_LIST')?.value as string) ?? ''
-                  }
-                  configVersion={configVersion}
-                  maskToken={maskToken}
-                  onMerged={async () => {
-                    await refreshAfterExternalSave(['STOCK_LIST']);
-                  }}
-                  disabled={isSaving || isLoading}
-                />
-              </SettingsSectionCard>
-            ) : null}
-            {activeCategory === 'ai_model' ? (
-              <SettingsSectionCard
-                title="AI 模型接入"
-                description="统一管理模型渠道、基础地址、API Key、主模型与备选模型。"
-              >
-                <LLMChannelEditor
-                  items={rawActiveItems}
-                  configVersion={configVersion}
-                  maskToken={maskToken}
-                  onSaved={async (updatedItems) => {
-                    await refreshAfterExternalSave(updatedItems.map((item) => item.key));
-                  }}
-                  disabled={isSaving || isLoading}
-                />
-              </SettingsSectionCard>
-            ) : null}
-            {activeCategory === 'system' && passwordChangeable ? (
-              <ChangePasswordCard />
-            ) : null}
-            {activeItems.length ? (
-              <SettingsSectionCard
-                title="当前分类配置项"
-                description={getCategoryDescriptionZh(activeCategory as SystemConfigCategory, '') || '使用统一字段卡片维护当前分类的系统配置。'}
-              >
-                {activeItems.map((item) => (
-                  <SettingsField
-                    key={item.key}
-                    item={item}
-                    value={item.value}
-                    disabled={isSaving}
-                    onChange={setDraftValue}
-                    issues={issueByKey[item.key] || []}
+                </SettingsSectionCard>
+              ) : null}
+              {activeCategory === 'base' ? (
+                <SettingsSectionCard
+                  title="智能导入"
+                  description="从图片、文件或剪贴板中提取股票代码，并合并到自选股列表。"
+                >
+                  <IntelligentImport
+                    stockListValue={
+                      (activeItems.find((i) => i.key === 'STOCK_LIST')?.value as string) ?? ''
+                    }
+                    configVersion={configVersion}
+                    maskToken={maskToken}
+                    onMerged={async () => {
+                      await refreshAfterExternalSave(['STOCK_LIST']);
+                    }}
+                    disabled={isSaving || isLoading}
                   />
-                ))}
-              </SettingsSectionCard>
-            ) : (
-              <EmptyState
-                title="当前分类下暂无配置项"
-                description="当前分类没有可编辑字段；可切换左侧分类继续查看其它系统配置。"
-                className="settings-surface-panel settings-border-strong border-none bg-transparent shadow-none"
-              />
-            )}
-          </section>
-        </div>
-      )}
+                </SettingsSectionCard>
+              ) : null}
+              {activeCategory === 'ai_model' ? (
+                <SettingsSectionCard
+                  title="AI 模型接入"
+                  description="统一管理模型渠道、基础地址、API Key、主模型与备选模型。"
+                >
+                  <LLMChannelEditor
+                    items={rawActiveItems}
+                    configVersion={configVersion}
+                    maskToken={maskToken}
+                    onSaved={async (updatedItems) => {
+                      await refreshAfterExternalSave(updatedItems.map((item) => item.key));
+                    }}
+                    disabled={isSaving || isLoading}
+                  />
+                </SettingsSectionCard>
+              ) : null}
+              {activeCategory === 'system' && passwordChangeable ? (
+                <ChangePasswordCard />
+              ) : null}
+              {activeItems.length ? (
+                <SettingsSectionCard
+                  title="配置项"
+                  description={getCategoryDescriptionZh(activeCategory as SystemConfigCategory, '') || '维护当前分类的系统配置。'}
+                >
+                  <div className="-my-1 divide-y divide-border/70">
+                    {activeItems.map((item) => (
+                      <SettingsField
+                        key={item.key}
+                        item={item}
+                        value={item.value}
+                        disabled={isSaving}
+                        onChange={setDraftValue}
+                        issues={issueByKey[item.key] || []}
+                      />
+                    ))}
+                  </div>
+                </SettingsSectionCard>
+              ) : (
+                <EmptyState
+                  title="当前分类下暂无配置项"
+                  description="当前分类没有可编辑字段，可切换左侧分类继续查看。"
+                />
+              )}
+            </section>
+          </div>
+        )}
+      </div>
 
       {toast ? (
-        <div className="fixed bottom-5 right-5 z-50 w-[320px] max-w-[calc(100vw-24px)]">
+        <div className="fixed bottom-5 right-5 z-50 w-[320px] max-w-[calc(100vw-24px)] rounded-lg bg-card shadow-[var(--shadow-pop)]">
           {toast.type === 'success'
             ? <SettingsAlert title="操作成功" message={toast.message} variant="success" />
             : <ApiErrorAlert error={toast.error} />}
