@@ -98,6 +98,9 @@ static/
 # 本地 agent/IDE 产物
 /.trae/
 
+# 个人面试讲解笔记（仅本地查看，不提交）
+/PROJECT_INTERVIEW_GUIDE.md
+
 # 按日期命名的临时分析产物目录（如 2026-11-17/）
 /2026-*-*/
 

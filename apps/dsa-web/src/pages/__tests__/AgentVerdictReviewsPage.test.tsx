@@ -40,6 +40,10 @@ describe('AgentVerdictReviewsPage', () => {
     expect(screen.getByText('600519')).toBeInTheDocument();
     expect(screen.getByText('+6.00%')).toHaveClass('text-danger');
     expect(screen.getByText('+3.00%')).toHaveClass('text-danger');
+
+    // Window status is broken out so pending/insufficient samples stay visible.
+    expect(screen.getByText(/评估窗口：7 \/ 30 个交易日/)).toBeInTheDocument();
+    expect(screen.getByText(/只计入样本数/)).toBeInTheDocument();
   });
 
   it('submits filters to the API', async () => {
@@ -61,6 +65,46 @@ describe('AgentVerdictReviewsPage', () => {
     });
   });
 
+  it('excludes pending and insufficient windows from the average return', async () => {
+    const base = makeResponse();
+    const immatureRows = [
+      {
+        chainType: 'stock_selection',
+        traceId: 'trace-pending',
+        decisionDate: '2024-01-02',
+        symbol: '000001',
+        name: '待评估样本',
+        reviewLabel: 'neutral_ok',
+        windows: { 30: { evalStatus: 'pending', futureReturnPct: null } },
+      },
+      {
+        chainType: 'stock_selection',
+        traceId: 'trace-insufficient',
+        decisionDate: '2024-01-02',
+        symbol: '000002',
+        name: '数据不足样本',
+        reviewLabel: 'insufficient_data',
+        windows: { 30: { evalStatus: 'insufficient_data', futureReturnPct: -300 } },
+      },
+    ];
+    mocks.list.mockResolvedValue({
+      ...base,
+      total: 3,
+      summary: { ...base.summary, total: 3, completedCount: 1, completionRatePct: 33.33, avgFutureReturnPct: -97 },
+      items: [...base.items, ...immatureRows],
+    });
+
+    render(<AgentVerdictReviewsPage />);
+
+    await screen.findByText('Agent 后验复盘');
+    // 数据不足 appears in the label filter, the row badge and the status strip.
+    expect(screen.getAllByText('数据不足').length).toBeGreaterThan(1);
+    expect(screen.getByText(/评估异常/)).toBeInTheDocument();
+    // Completed-only average over the two fixture rows: (6 + 3) / 2 = 4.50%.
+    expect(screen.getByText('+4.50%')).toBeInTheDocument();
+    expect(screen.queryByText('-97.00%')).not.toBeInTheDocument();
+  });
+
   it('shows empty state when no review rows exist', async () => {
     mocks.list.mockResolvedValue({ exists: false, total: 0, summary: {}, items: [] });
 
@@ -76,7 +120,8 @@ describe('AgentVerdictReviewsPage', () => {
     await screen.findByText('Agent 后验复盘');
     fireEvent.click(screen.getByRole('button', { name: '重建样本' }));
 
-    expect(await screen.findByText(/已重建 2 条复盘样本/)).toBeInTheDocument();
+    expect(await screen.findByText(/输出 2 条样本/)).toBeInTheDocument();
+    expect(screen.getByText(/未重跑 Agent、未拉取外网行情/)).toBeInTheDocument();
     expect(mocks.rebuild).toHaveBeenCalledWith({ windows: '7,30', limit: 300 });
     expect(mocks.list).toHaveBeenCalledTimes(2);
   });

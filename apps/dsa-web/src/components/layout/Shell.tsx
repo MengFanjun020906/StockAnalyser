@@ -1,19 +1,29 @@
 import type React from 'react';
 import { useEffect, useState } from 'react';
 import { Menu } from 'lucide-react';
-import { Outlet } from 'react-router-dom';
+import { useLocation, Outlet } from 'react-router-dom';
 import { Drawer } from '../common/Drawer';
+import { NAV_GROUPS } from './navConfig';
 import { SidebarNav } from './SidebarNav';
-import { cn } from '../../utils/cn';
-import { ThemeToggle } from '../theme/ThemeToggle';
 
 type ShellProps = {
   children?: React.ReactNode;
 };
 
+const findCurrentLabel = (pathname: string): string => {
+  const item = NAV_GROUPS.flatMap((group) => group.items).find(
+    (navItem) => pathname === navItem.to || pathname.startsWith(`${navItem.to}/`),
+  );
+  return item?.label ?? 'StockAnalyser';
+};
+
 export const Shell: React.FC<ShellProps> = ({ children }) => {
-  const [mobileOpen, setMobileOpen] = useState(false);
-  const collapsed = false;
+  // Remember which path the mobile drawer was opened on, so navigating away closes it.
+  const [mobileOpenPath, setMobileOpenPath] = useState<string | null>(null);
+  const location = useLocation();
+  const currentLabel = findCurrentLabel(location.pathname);
+  const mobileOpen = mobileOpenPath === location.pathname;
+  const setMobileOpen = (open: boolean) => setMobileOpenPath(open ? location.pathname : null);
 
   useEffect(() => {
     if (!mobileOpen) {
@@ -22,7 +32,7 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
 
     const handleResize = () => {
       if (window.innerWidth >= 1024) {
-        setMobileOpen(false);
+        setMobileOpenPath(null);
       }
     };
 
@@ -34,44 +44,41 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
 
   return (
     <div className="min-h-screen bg-background text-foreground">
-      <div className="pointer-events-none fixed inset-x-0 top-3 z-40 flex items-start justify-between px-3 lg:hidden">
-        <button
-          type="button"
-          onClick={() => setMobileOpen(true)}
-          className="pointer-events-auto inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border/70 bg-card/85 text-secondary-text shadow-soft-card backdrop-blur-md transition-colors hover:bg-hover hover:text-foreground"
-          aria-label="打开导航菜单"
-        >
-          <Menu className="h-5 w-5" />
-        </button>
-        <div className="pointer-events-auto">
-          <ThemeToggle />
-        </div>
-      </div>
-
-      <div className="mx-auto flex min-h-screen w-full max-w-[1680px] px-3 py-3 sm:px-4 sm:py-4 lg:px-5">
+      <div className="flex min-h-screen">
         <aside
-          className={cn(
-            'sticky top-3 z-40 hidden shrink-0 overflow-visible rounded-[1.5rem] border border-[var(--shell-sidebar-border)] bg-card/72 p-2 shadow-soft-card backdrop-blur-sm transition-[width] duration-200 lg:flex',
-            'max-h-[calc(100vh-1.5rem)] self-start sm:top-4 sm:max-h-[calc(100vh-2rem)]',
-            collapsed ? 'w-[64px]' : 'w-[116px]'
-          )}
+          className="sticky top-0 hidden h-screen w-[228px] shrink-0 flex-col border-r border-border bg-[hsl(40_24%_94%)] px-2.5 py-3 lg:flex"
           aria-label="桌面侧边导航"
         >
-          <SidebarNav collapsed={collapsed} onNavigate={() => setMobileOpen(false)} />
+          <SidebarNav onNavigate={() => setMobileOpen(false)} />
         </aside>
 
-        <main className="min-h-0 min-w-0 flex-1 pt-14 lg:pl-3 lg:pt-0 touch-pan-y">
-          {children ?? <Outlet />}
-        </main>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="sticky top-0 z-30 flex h-12 items-center gap-3 border-b border-border bg-background/95 px-4 backdrop-blur-sm lg:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-secondary-text transition-colors hover:bg-muted hover:text-foreground"
+              aria-label="打开导航菜单"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <span className="text-[13px] font-medium text-foreground">{currentLabel}</span>
+          </header>
+
+          <main className="min-h-0 min-w-0 flex-1 touch-pan-y">
+            {children ?? <Outlet />}
+          </main>
+        </div>
       </div>
 
       <Drawer
         isOpen={mobileOpen}
         onClose={() => setMobileOpen(false)}
         title="导航菜单"
-        width="max-w-xs"
+        width="max-w-[260px]"
         zIndex={90}
         side="left"
+        backdropClassName="bg-[hsl(40_20%_12%/0.3)]"
       >
         <SidebarNav onNavigate={() => setMobileOpen(false)} />
       </Drawer>

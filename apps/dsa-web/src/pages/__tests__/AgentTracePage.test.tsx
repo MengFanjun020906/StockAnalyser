@@ -7,7 +7,9 @@ const mocks = vi.hoisted(() => ({
   getAccounts: vi.fn(),
   getRuntimeConfig: vi.fn(),
   getTraceSession: vi.fn(),
+  getTraceRun: vi.fn(),
   listTraceSessions: vi.fn(),
+  listTraceThreads: vi.fn(),
   runTrace: vi.fn(),
   traceStream: vi.fn(),
 }));
@@ -16,7 +18,9 @@ vi.mock('../../api/agent', () => ({
   agentApi: {
     getRuntimeConfig: mocks.getRuntimeConfig,
     getTraceSession: mocks.getTraceSession,
+    getTraceRun: mocks.getTraceRun,
     listTraceSessions: mocks.listTraceSessions,
+    listTraceThreads: mocks.listTraceThreads,
     runTrace: mocks.runTrace,
     traceStream: mocks.traceStream,
   },
@@ -44,12 +48,16 @@ describe('AgentTracePage', () => {
     mocks.getAccounts.mockReset();
     mocks.getRuntimeConfig.mockReset();
     mocks.getTraceSession.mockReset();
+    mocks.getTraceRun.mockReset();
     mocks.listTraceSessions.mockReset();
+    mocks.listTraceThreads.mockReset();
     mocks.runTrace.mockReset();
     mocks.traceStream.mockReset();
     mocks.getRuntimeConfig.mockResolvedValue({ runtime_config: { agent_orchestration_mode: 'legacy' } });
     mocks.getTraceSession.mockRejectedValue(new Error('not found'));
+    mocks.getTraceRun.mockRejectedValue(new Error('not found'));
     mocks.listTraceSessions.mockResolvedValue({ sessions: [] });
+    mocks.listTraceThreads.mockResolvedValue({ threads: [] });
   });
 
   it('runs a trace and renders planner, events, tools, and final output', async () => {
@@ -399,6 +407,51 @@ describe('AgentTracePage', () => {
     expect(mocks.getTraceSession).toHaveBeenCalledTimes(1);
   });
 
+  it('collapses and expands the history sidebar and remembers the choice', async () => {
+    mocks.getAccounts.mockResolvedValue({ accounts: [] });
+    window.localStorage.setItem('dsa.agentTrace.history.v1', JSON.stringify([
+      {
+        id: 'trace-collapse',
+        createdAt: '2026-05-03T10:00:00.000Z',
+        message: '可折叠的历史问题',
+        stockCode: '600519',
+        status: 'success',
+        result: {
+          success: true,
+          session_id: 'trace-collapse',
+          content: '历史结论',
+          error: null,
+          total_steps: 1,
+          total_tokens: 10,
+          provider: 'deepseek',
+          model: 'deepseek-v4',
+          mode: 'planning_execute',
+          events: [],
+          tool_calls: [],
+          planner: {},
+          debate: null,
+        },
+      },
+    ]));
+
+    renderPage();
+
+    expect(await screen.findByText('可折叠的历史问题')).toBeInTheDocument();
+
+    // Collapsing must remove the list from the DOM so the main panel gets the width.
+    fireEvent.click(screen.getByRole('button', { name: '收起历史列表' }));
+    await waitFor(() => {
+      expect(screen.queryByText('可折叠的历史问题')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: '展开历史列表' })).toHaveAttribute('aria-expanded', 'false');
+    expect(window.localStorage.getItem('dsa.agentTrace.historyCollapsed.v1')).toBe('1');
+
+    fireEvent.click(screen.getByRole('button', { name: '展开历史列表' }));
+    expect(await screen.findByText('可折叠的历史问题')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '收起历史列表' })).toHaveAttribute('aria-expanded', 'true');
+    expect(window.localStorage.getItem('dsa.agentTrace.historyCollapsed.v1')).toBe('0');
+  });
+
   it('loads a completed trace from local history', async () => {
     mocks.getAccounts.mockResolvedValue({ accounts: [] });
     mocks.getRuntimeConfig.mockResolvedValue({ runtime_config: { agent_orchestration_mode: 'expert_graph' } });
@@ -506,14 +559,13 @@ describe('AgentTracePage', () => {
     expect(await screen.findByText('服务端历史报告')).toBeInTheDocument();
   });
 
-  it('continues a local history trace from the history row button', async () => {
-    vi.spyOn(crypto, 'randomUUID').mockReturnValue('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb');
+  it('continues a local history trace in the same session from the history row button', async () => {
     mocks.getAccounts.mockResolvedValue({ accounts: [] });
     mocks.traceStream.mockResolvedValue(makeStreamResponse([
       {
         type: 'done',
         success: true,
-        session_id: 'trace-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        session_id: 'trace-row-old',
         content: '历史继续后的结论',
         tool_calls: [],
         stock_selection: { enabled: true, success: true },
@@ -553,14 +605,13 @@ describe('AgentTracePage', () => {
 
     await waitFor(() => {
       expect(mocks.traceStream).toHaveBeenCalledWith(expect.objectContaining({
-        session_id: 'trace-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-        resume_from_session_id: 'trace-row-old',
+        session_id: 'trace-row-old',
+        resume_from_session_id: undefined,
         message: '历史选股问题',
         account_id: 9,
       }));
     });
     expect(await screen.findByText('历史继续后的结论')).toBeInTheDocument();
-    vi.spyOn(crypto, 'randomUUID').mockRestore();
   });
 
   it('loads a completed trace from backend artifact when URL session is not in local history', async () => {
@@ -824,8 +875,7 @@ describe('AgentTracePage', () => {
     expect((await screen.findAllByText(/辩论失败，未形成有效裁决/)).length).toBeGreaterThan(0);
   });
 
-  it('continues a loaded trace by passing the source session id to trace stream', async () => {
-    vi.spyOn(crypto, 'randomUUID').mockReturnValue('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa');
+  it('continues a loaded trace in the same session by passing the source session id to trace stream', async () => {
     mocks.getAccounts.mockResolvedValue({ accounts: [] });
     mocks.getRuntimeConfig.mockResolvedValue({ runtime_config: { agent_orchestration_mode: 'expert_graph' } });
     mocks.getTraceSession.mockResolvedValue({
@@ -858,14 +908,14 @@ describe('AgentTracePage', () => {
     mocks.traceStream.mockResolvedValue(makeStreamResponse([
       {
         type: 'selection_resume_loaded',
-        session_id: 'trace-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        session_id: 'trace-half-done',
         message: '已找到历史 Trace，可继续运行',
         payload: { source_run_id: 'trace-half-done', resumable_stages: [] },
       },
       {
         type: 'done',
         success: true,
-        session_id: 'trace-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        session_id: 'trace-half-done',
         content: '继续运行后的结论',
         tool_calls: [],
         stock_selection: { enabled: true, success: true },
@@ -879,14 +929,13 @@ describe('AgentTracePage', () => {
 
     await waitFor(() => {
       expect(mocks.traceStream).toHaveBeenCalledWith(expect.objectContaining({
-        session_id: 'trace-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        session_id: 'trace-half-done',
         resume_from_session_id: 'trace-half-done',
         message: '帮我选一下可以入手的股票',
         candidate_discovery_mode: 'thesis_desk_committee',
       }));
     });
     expect(await screen.findByText('继续运行后的结论')).toBeInTheDocument();
-    vi.spyOn(crypto, 'randomUUID').mockRestore();
   });
 
   it('does not show OK for get_capital_flow events without explicit success', async () => {
@@ -2319,6 +2368,70 @@ describe('AgentTracePage', () => {
     expect(screen.getByText('裁决合理性')).toBeInTheDocument();
     expect(screen.getByText('open_without_position_plan')).toBeInTheDocument();
     expect(screen.getByText('等待回踩确认。')).toBeInTheDocument();
+  });
+
+  it('reuses the current session for follow-up questions and creates a new session on demand', async () => {
+    const randomUUID = vi.spyOn(crypto, 'randomUUID')
+      .mockReturnValueOnce('11111111-1111-1111-1111-111111111111')
+      .mockReturnValueOnce('22222222-2222-2222-2222-222222222222');
+    mocks.getAccounts.mockResolvedValue({ accounts: [] });
+    mocks.traceStream.mockResolvedValueOnce(makeStreamResponse([
+      {
+        type: 'done',
+        success: true,
+        session_id: 'trace-11111111111111111111111111111111',
+        content: '第一轮结论',
+        tool_calls: [],
+      },
+    ]));
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /^运行$/ }));
+
+    await waitFor(() => {
+      expect(mocks.traceStream).toHaveBeenLastCalledWith(expect.objectContaining({
+        session_id: 'trace-11111111111111111111111111111111',
+      }));
+    });
+    expect(await screen.findByText('第一轮结论')).toBeInTheDocument();
+
+    mocks.traceStream.mockResolvedValueOnce(makeStreamResponse([
+      {
+        type: 'done',
+        success: true,
+        session_id: 'trace-11111111111111111111111111111111',
+        content: '第二轮结论',
+        tool_calls: [],
+      },
+    ]));
+    fireEvent.click(screen.getByRole('button', { name: /^运行$/ }));
+
+    await waitFor(() => {
+      expect(mocks.traceStream).toHaveBeenLastCalledWith(expect.objectContaining({
+        session_id: 'trace-11111111111111111111111111111111',
+      }));
+    });
+    expect(await screen.findByText('第二轮结论')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /新建会话/ }));
+    mocks.traceStream.mockResolvedValueOnce(makeStreamResponse([
+      {
+        type: 'done',
+        success: true,
+        session_id: 'trace-22222222222222222222222222222222',
+        content: '新会话结论',
+        tool_calls: [],
+      },
+    ]));
+    fireEvent.click(screen.getByRole('button', { name: /^运行$/ }));
+
+    await waitFor(() => {
+      expect(mocks.traceStream).toHaveBeenLastCalledWith(expect.objectContaining({
+        session_id: 'trace-22222222222222222222222222222222',
+      }));
+    });
+    expect(await screen.findByText('新会话结论')).toBeInTheDocument();
+    randomUUID.mockRestore();
   });
 });
 

@@ -52,11 +52,14 @@ export function buildKronosChartOption(data: KronosAnalyzeResponse) {
   return {
     backgroundColor: 'transparent',
     grid: { left: 56, right: 28, top: 42, bottom: 54 },
-    legend: { top: 6, textStyle: { color: '#64748b' } },
+    legend: { top: 6, textStyle: { color: '#8a857a' } },
     tooltip: {
       trigger: 'axis',
       axisPointer: { type: 'cross' },
       borderWidth: 1,
+      borderColor: '#e6e2d8',
+      backgroundColor: '#ffffff',
+      textStyle: { color: '#28251f', fontSize: 12 },
       formatter: (params: unknown) => {
         const rows = Array.isArray(params) ? params : [params];
         const first = rows[0] as { axisValue?: string } | undefined;
@@ -74,9 +77,9 @@ export function buildKronosChartOption(data: KronosAnalyzeResponse) {
         return parts.join('<br/>');
       },
     },
-    xAxis: { type: 'category', data: dates, boundaryGap: true, axisLine: { lineStyle: { color: '#94a3b8' } }, axisLabel: { color: '#64748b' } },
-    yAxis: { scale: true, splitLine: { lineStyle: { color: 'rgba(148,163,184,0.18)' } }, axisLabel: { color: '#64748b' } },
-    dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 14 }],
+    xAxis: { type: 'category', data: dates, boundaryGap: true, axisLine: { lineStyle: { color: '#d9d3c7' } }, axisLabel: { color: '#8a857a' } },
+    yAxis: { scale: true, splitLine: { lineStyle: { color: 'rgba(120, 108, 88, 0.12)' } }, axisLabel: { color: '#8a857a' } },
+    dataZoom: [{ type: 'inside' }, { type: 'slider', height: 18, bottom: 14, borderColor: '#e6e2d8', fillerColor: 'rgba(212, 120, 91, 0.12)', handleStyle: { color: '#ffffff', borderColor: '#d4785b' }, textStyle: { color: '#8a857a' } }],
     series: [
       {
         name: '日线',
@@ -90,8 +93,8 @@ export function buildKronosChartOption(data: KronosAnalyzeResponse) {
           data: markAreaData,
         },
       },
-      { name: '收盘', type: 'line', data: closeValues, showSymbol: false, smooth: true, lineStyle: { color: '#64748b', width: 1.2 } },
-      { name: 'Kronos预测', type: 'line', data: forecastValues, showSymbol: true, smooth: true, lineStyle: { color: '#0ea5e9', width: 2 } },
+      { name: '收盘', type: 'line', data: closeValues, showSymbol: false, smooth: true, lineStyle: { color: '#a39d90', width: 1.2 } },
+      { name: 'Kronos预测', type: 'line', data: forecastValues, showSymbol: true, smooth: true, lineStyle: { color: '#d4785b', width: 2 }, itemStyle: { color: '#d4785b' } },
     ],
   };
 }

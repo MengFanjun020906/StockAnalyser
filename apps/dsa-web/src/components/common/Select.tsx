@@ -1,4 +1,5 @@
 import React, { useId } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { cn } from '../../utils/cn';
 
 interface SelectOption {
@@ -21,7 +22,7 @@ interface SelectProps {
 }
 
 /**
- * Select component with terminal-inspired styling.
+ * Native select styled to match the flat input surfaces.
  */
 export const Select: React.FC<SelectProps> = ({
   id,
@@ -38,7 +39,11 @@ export const Select: React.FC<SelectProps> = ({
 
   return (
     <div className={cn('flex flex-col', className)}>
-      {label ? <label htmlFor={resolvedId} className="mb-2 text-sm font-medium text-foreground">{label}</label> : null}
+      {label ? (
+        <label htmlFor={resolvedId} className="mb-1.5 text-[13px] font-medium text-foreground">
+          {label}
+        </label>
+      ) : null}
       <div className="relative">
         <select
           id={resolvedId}
@@ -46,8 +51,8 @@ export const Select: React.FC<SelectProps> = ({
           onChange={(e) => onChange(e.target.value)}
           disabled={disabled}
           className={cn(
-            'input-surface input-focus-glow h-11 w-full appearance-none rounded-xl border bg-transparent px-4 py-2.5 pr-10 text-sm text-foreground',
-            'transition-all duration-200 focus:outline-none',
+            'input-surface h-9 w-full appearance-none rounded-lg border bg-card px-3 pr-9 text-[13px] text-foreground',
+            'focus:outline-none',
             disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
           )}
         >
@@ -57,22 +62,13 @@ export const Select: React.FC<SelectProps> = ({
             </option>
           )}
           {options.map((option) => (
-            <option key={option.value} value={option.value} className="bg-elevated text-foreground">
+            <option key={option.value} value={option.value}>
               {option.label}
             </option>
           ))}
         </select>
-
-        {/* Dropdown arrow */}
-        <div className="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none">
-          <svg
-            className="h-4 w-4 text-secondary-text"
-            fill="none"
-            stroke="currentColor"
-            viewBox="0 0 24 24"
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-          </svg>
+        <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-2.5">
+          <ChevronDown className="h-4 w-4 text-muted-text" />
         </div>
       </div>
     </div>

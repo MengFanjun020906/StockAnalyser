@@ -74,6 +74,12 @@ CORS_ORIGINS=https://你的域名
 SCHEDULE_RUN_IMMEDIATELY=false
 # 定时任务也走 Agent 链路（含确定性价格计划）
 AGENT_MODE=true
+# 每日自动选股（开启后定时任务改为运行 Agent 选股流水线并推送飞书；
+# 关闭时继续分析 STOCK_LIST 固定自选股）
+AGENT_DAILY_SELECTION_ENABLED=true
+AGENT_DAILY_SELECTION_NOTIFY=true
+# 影子账本：两本各 10 万初始资金，消费选股/单股分析产物，不碰真实持仓
+AGENT_PAPER_TRADING_ENABLED=true
 ```
 
 全市场日线、复权因子、财务快照和新闻维护不在 `--schedule` 内，建议宿主机 cron
@@ -236,6 +242,9 @@ journalctl -u stock-analyzer -f
 | 配置项 | 默认值 | 说明 |
 |--------|--------|------|
 | `SCHEDULE_ENABLED` | `false` | 是否启用定时任务 |
+| `AGENT_DAILY_SELECTION_ENABLED` | `false` | 定时任务改为每日自动选股并推送飞书；关闭时分析 `STOCK_LIST` |
+| `AGENT_DAILY_SELECTION_NOTIFY` | `true` | 是否推送每日选股报告 |
+| `AGENT_PAPER_TRADING_ENABLED` | `false` | 两本各 10 万初始资金的影子账本 |
 | `POSITION_WATCH_ENABLED` | `true` | 在独立定时进程中启用持仓信号监控；A/H 18:00、美股收盘后运行 |
 | `SCHEDULE_TIME` | `18:00` | 每日执行时间 |
 | `MARKET_REVIEW_ENABLED` | `true` | 是否启用大盘复盘 |

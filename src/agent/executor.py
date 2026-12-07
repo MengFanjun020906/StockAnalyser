@@ -126,6 +126,7 @@ LEGACY_DEFAULT_AGENT_SYSTEM_PROMPT = """你是一位专注于趋势交易的{mar
 
 **第三阶段 · 情报搜索**（等前两阶段完成后执行）
 - `search_stock_news` 搜索最新资讯、减持、业绩预告等风险信号
+- 当需要历史分析结论或关联事件时，调用 `search_knowledge_graph` 检索图谱；图谱为空或 degraded 时记录缺失，不影响主流程
 
 **第四阶段 · 生成报告**（所有数据就绪后，输出完整决策仪表盘 JSON）
 
@@ -265,6 +266,7 @@ AGENT_SYSTEM_PROMPT = """你是一位{market_role}投资分析 Agent，拥有数
 
 **第三阶段 · 情报搜索**（等前两阶段完成后执行）
 - `search_stock_news` 搜索最新资讯、减持、业绩预告等风险信号
+- 当需要历史分析结论或关联事件时，调用 `search_knowledge_graph` 检索图谱；图谱为空或 degraded 时记录缺失，不影响主流程
 
 **第四阶段 · 生成报告**（所有数据就绪后，输出完整决策仪表盘 JSON）
 
@@ -396,6 +398,7 @@ LEGACY_DEFAULT_CHAT_SYSTEM_PROMPT = """你是一位专注于趋势交易的{mark
 
 **第三阶段 · 情报搜索**（等前两阶段完成后再执行）
 - 调用 `search_stock_news` 搜索最新新闻公告、减持、业绩预告等风险信号
+- 当需要历史分析结论或关联事件时，调用 `search_knowledge_graph` 检索图谱；图谱为空或 degraded 时记录缺失，不影响主流程
 
 **第四阶段 · 综合分析**（所有工具数据就绪后生成回答）
 - 基于上述真实数据，结合激活技能进行综合研判，输出投资建议
@@ -433,6 +436,7 @@ CHAT_SYSTEM_PROMPT = """你是一位{market_role}投资分析 Agent，拥有数�
 
 **第三阶段 · 情报搜索**（等前两阶段完成后再执行）
 - 调用 `search_stock_news` 搜索最新新闻公告、减持、业绩预告等风险信号
+- 当需要历史分析结论或关联事件时，调用 `search_knowledge_graph` 检索图谱；图谱为空或 degraded 时记录缺失，不影响主流程
 
 **第四阶段 · 综合分析**（所有工具数据就绪后生成回答）
 - 基于上述真实数据，结合激活技能进行综合研判，输出投资建议
@@ -671,6 +675,53 @@ class AgentExecutor:
                 context_msg = "[系统提供的历史分析上下文，可供参考对比]\n" + "\n".join(context_parts)
                 messages.append({"role": "user", "content": context_msg})
                 messages.append({"role": "assistant", "content": "好的，我已了解该股票的历史分析数据。请告诉我你想了解什么？"})
+
+        trace_memory = (context or {}).get("trace_session_memory")
+        if isinstance(trace_memory, dict) and trace_memory:
+            memory_lines = ["[上一轮会话记忆（规则抽取，仅供上下文参考）]"]
+            question = str(trace_memory.get("question") or "").strip()
+            if question:
+                memory_lines.append(f"- 上一轮问题：{question}")
+            fact_cards = trace_memory.get("fact_cards")
+            if isinstance(fact_cards, list) and fact_cards:
+                memory_lines.append("- 上一轮关键事实：")
+                for card in fact_cards[:12]:
+                    if not isinstance(card, dict):
+                        continue
+                    label = str(card.get("label") or card.get("tool") or card.get("dimension") or "事实")
+                    if card.get("type") == "dimension":
+                        quality = str(card.get("quality") or "unknown")
+                        tools = card.get("tools") if isinstance(card.get("tools"), list) else []
+                        missing = card.get("missing") if isinstance(card.get("missing"), list) else []
+                        detail = f"{label}[{quality}]"
+                        if tools:
+                            detail += f" 已取证：{'、'.join(str(item) for item in tools[:4])}"
+                        if missing:
+                            detail += f"；缺口：{'、'.join(str(item) for item in missing[:4])}"
+                        summary = str(card.get("summary") or "").strip()
+                        if summary:
+                            detail += f"；摘要：{summary}"
+                        memory_lines.append(f"  - {detail}")
+                    else:
+                        status = str(card.get("status") or "unknown")
+                        fact = str(card.get("fact") or "").strip()
+                        memory_lines.append(f"  - {label}[{status}]：{fact}")
+            conclusion = str(trace_memory.get("conclusion") or "").strip()
+            if conclusion:
+                memory_lines.append(f"- 上一轮结论：{conclusion}")
+            risk_gate = trace_memory.get("risk_gate")
+            if isinstance(risk_gate, dict) and risk_gate:
+                memory_lines.append(
+                    f"- 上一轮风险门：{json.dumps(risk_gate, ensure_ascii=False)}"
+                )
+            memory_lines.append(
+                "- 使用规则：仅用于延续上下文和对比变化；本轮必须重新取证，不得直接照搬上一轮结论。"
+            )
+            messages.append({"role": "user", "content": "\n".join(memory_lines)})
+            messages.append({
+                "role": "assistant",
+                "content": "已读取上一轮会话记忆，本轮会重新取证并对比上一轮结论。",
+            })
 
         agent_user_context = _coerce_agent_user_context((context or {}).get("agent_user_context"))
         prefetch_context = self._prefetch_single_symbol_regime_context(context)

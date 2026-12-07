@@ -1,5 +1,6 @@
 import type React from 'react';
 import { useEffect, useCallback } from 'react';
+import { X } from 'lucide-react';
 import { cn } from '../../utils/cn';
 
 let activeDrawerCount = 0;
@@ -16,7 +17,7 @@ interface DrawerProps {
 }
 
 /**
- * Side drawer component with terminal-inspired styling.
+ * Side sheet with a warm scrim and a flat white panel.
  */
 export const Drawer: React.FC<DrawerProps> = ({
   isOpen,
@@ -28,7 +29,6 @@ export const Drawer: React.FC<DrawerProps> = ({
   side = 'right',
   backdropClassName,
 }) => {
-  // Close the drawer when Escape is pressed.
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -60,16 +60,11 @@ export const Drawer: React.FC<DrawerProps> = ({
 
   const titleId = title ? `drawer-title-${side}` : undefined;
   const sidePositionClass = side === 'left' ? 'left-0 justify-start' : 'right-0 justify-end';
-  const borderClass = side === 'left' ? 'border-r' : 'border-l';
 
   return (
     <div className="fixed inset-0 overflow-hidden" style={{ zIndex }} role="presentation">
-      {/* Backdrop */}
       <div
-        className={cn(
-          'absolute inset-0 bg-background/80 backdrop-blur-sm transition-opacity duration-300',
-          backdropClassName,
-        )}
+        className={cn('absolute inset-0 bg-[hsl(40_20%_12%/0.28)]', backdropClassName)}
         onClick={onClose}
       />
 
@@ -79,33 +74,26 @@ export const Drawer: React.FC<DrawerProps> = ({
           aria-modal="true"
           aria-labelledby={titleId}
           className={cn(
-            'relative flex w-full flex-col bg-card',
-            borderClass,
-            side === 'right' ? 'border-border/80' : 'border-border/70 shadow-2xl',
-            side === 'left' ? 'animate-slide-in-left' : 'animate-slide-in-right'
+            'relative flex w-full flex-col border-border bg-card',
+            side === 'left' ? 'border-r animate-slide-in-left' : 'border-l shadow-[var(--shadow-pop)] animate-slide-in-right'
           )}
         >
-          <div className="flex items-center justify-between border-b border-border/60 px-6 py-4">
+          <div className="flex items-center justify-between gap-4 border-b border-border px-5 py-3.5">
             {title ? (
-              <div>
-                <span className="label-uppercase">DETAIL VIEW</span>
-                <h2 id={titleId} className="mt-1 text-lg font-semibold text-foreground">{title}</h2>
-              </div>
+              <h2 id={titleId} className="text-[15px] font-semibold text-foreground">
+                {title}
+              </h2>
             ) : <div />}
             <button
               type="button"
               onClick={onClose}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border/70 bg-card/80 text-secondary-text transition-colors hover:bg-hover hover:text-foreground"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-text transition-colors hover:bg-muted hover:text-foreground"
               aria-label="关闭抽屉"
             >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
+              <X className="h-4 w-4" />
             </button>
           </div>
-          <div className="flex-1 overflow-y-auto p-6">
-            {children}
-          </div>
+          <div className="flex-1 overflow-y-auto p-5">{children}</div>
         </div>
       </div>
     </div>

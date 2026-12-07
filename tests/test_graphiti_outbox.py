@@ -12,7 +12,7 @@ from src.config import Config
 from src.repositories.graphiti_outbox_repo import GraphitiOutboxRepository
 from src.repositories.news_signal_repo import NewsSignalRepository
 from src.services.graphiti.outbox_worker import GraphitiOutboxWorker
-from src.storage import DatabaseManager
+from src.storage import DatabaseManager, GraphitiOutbox
 
 
 def _setup_db(tmp_path: Path) -> DatabaseManager:
@@ -223,5 +223,35 @@ def test_outbox_claims_delete_before_older_episode_write() -> None:
             claimed = outbox.claim_batch(limit=1)
 
             assert claimed[0]["event_type"] == "news_signal_card_delete"
+        finally:
+            _cleanup_db()
+
+
+def test_outbox_claims_newest_card_episode_before_older_backlog() -> None:
+    with tempfile.TemporaryDirectory() as temp_dir:
+        db = _setup_db(Path(temp_dir))
+        try:
+            outbox = GraphitiOutboxRepository(db)
+            outbox.enqueue(
+                event_type="news_signal_card_episode",
+                aggregate_id="card:old",
+                payload={"card_id": "card:old"},
+            )
+            outbox.enqueue(
+                event_type="news_signal_card_episode",
+                aggregate_id="card:new",
+                payload={"card_id": "card:new"},
+            )
+            with db.get_session() as session:
+                session.query(GraphitiOutbox).filter(
+                    GraphitiOutbox.aggregate_id == "card:old"
+                ).update({"created_at": datetime(2026, 1, 1)})
+                session.query(GraphitiOutbox).filter(
+                    GraphitiOutbox.aggregate_id == "card:new"
+                ).update({"created_at": datetime(2026, 12, 3)})
+
+            claimed = outbox.claim_batch(limit=1)
+
+            assert claimed[0]["aggregate_id"] == "card:new"
         finally:
             _cleanup_db()

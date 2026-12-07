@@ -10,18 +10,18 @@ interface StatCardProps {
   hint?: React.ReactNode;
   /** Optional trailing icon. */
   icon?: React.ReactNode;
-  /** Tone variant that affects the border color. */
+  /** Tone variant that affects the value color. */
   tone?: 'default' | 'primary' | 'success' | 'warning' | 'danger';
   /** Optional extra className. */
   className?: string;
 }
 
-const toneStyles = {
-  default: 'border-subtle',
-  primary: 'border-cyan/18',
-  success: 'border-success/18',
-  warning: 'border-warning/18',
-  danger: 'border-danger/18',
+const VALUE_TONE = {
+  default: 'text-foreground',
+  primary: 'text-primary-text',
+  success: 'text-success',
+  warning: 'text-warning',
+  danger: 'text-danger',
 };
 
 export const StatCard: React.FC<StatCardProps> = ({
@@ -33,14 +33,16 @@ export const StatCard: React.FC<StatCardProps> = ({
   className = '',
 }) => {
   return (
-    <div className={cn('rounded-2xl border bg-card/75 p-4 shadow-soft-card', toneStyles[tone], className)}>
+    <div className={cn('rounded-xl border border-border bg-card p-4', className)}>
       <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-xs uppercase tracking-[0.22em] text-secondary-text">{label}</p>
-          <div className="mt-2 text-2xl font-semibold text-foreground">{value}</div>
-          {hint ? <div className="mt-2 text-sm text-secondary-text">{hint}</div> : null}
+        <div className="min-w-0">
+          <p className="text-xs text-muted-text">{label}</p>
+          <div className={cn('mt-1.5 text-xl font-semibold tabular-nums tracking-tight', VALUE_TONE[tone])}>
+            {value}
+          </div>
+          {hint ? <div className="mt-1 text-xs text-secondary-text">{hint}</div> : null}
         </div>
-        {icon ? <div className="text-cyan">{icon}</div> : null}
+        {icon ? <div className="text-muted-text">{icon}</div> : null}
       </div>
     </div>
   );

@@ -270,11 +270,11 @@ const KpiCard: React.FC<{ label: string; value: React.ReactNode; foot: string; i
   tone = 'default',
 }) => (
   <div className={cn(
-    'rounded-xl border bg-card/70 px-4 py-3.5 shadow-sm shadow-black/5',
+    'rounded-xl border bg-card px-4 py-3.5 ',
     tone === 'good' && 'border-success/25',
     tone === 'warn' && 'border-warning/25',
     tone === 'bad' && 'border-danger/25',
-    tone === 'default' && 'border-border/60',
+    tone === 'default' && 'border-border',
   )}>
     <div className="flex items-center justify-between gap-3">
       <span className="text-[10px] uppercase tracking-[0.12em] text-muted-text">{label}</span>
@@ -283,7 +283,7 @@ const KpiCard: React.FC<{ label: string; value: React.ReactNode; foot: string; i
         tone === 'good' && 'border-success/20 bg-success/10 text-success',
         tone === 'warn' && 'border-warning/20 bg-warning/10 text-warning',
         tone === 'bad' && 'border-danger/20 bg-danger/10 text-danger',
-        tone === 'default' && 'border-border/60 bg-surface-2 text-secondary-text',
+        tone === 'default' && 'border-border bg-muted text-secondary-text',
       )}>{icon}</span>
     </div>
     <div className="mt-2 flex items-baseline gap-2">
@@ -296,7 +296,7 @@ const KpiCard: React.FC<{ label: string; value: React.ReactNode; foot: string; i
 const CountStrip: React.FC<{ title: string; counts?: Record<string, number>; labels?: Record<string, string> }> = ({ title, counts, labels }) => {
   const entries = countEntries(counts);
   return (
-    <section className="rounded-xl border border-border/60 bg-card/60 p-3">
+    <section className="rounded-xl border border-border bg-card p-3">
       <div className="mb-2 flex items-center justify-between gap-3">
         <h3 className="text-xs font-medium text-secondary-text">{title}</h3>
         <span className="text-[10px] text-muted-text">{entries.length} 类</span>
@@ -318,7 +318,7 @@ const CountStrip: React.FC<{ title: string; counts?: Record<string, number>; lab
 };
 
 const QualityItem: React.FC<{ label: string; value: React.ReactNode; foot?: string }> = ({ label, value, foot }) => (
-  <div className="min-w-0 border-l border-border/50 pl-3 first:border-l-0 first:pl-0">
+  <div className="min-w-0 border-l border-border pl-3 first:border-l-0 first:pl-0">
     <div className="text-[9px] uppercase tracking-[0.1em] text-muted-text">{label}</div>
     <div className="mt-1 truncate text-xs font-medium text-foreground">{value}</div>
     {foot ? <div className="mt-0.5 truncate text-[10px] text-muted-text">{foot}</div> : null}
@@ -450,7 +450,7 @@ const CandidatePoolPage: React.FC = () => {
 
   const toolbar = (
     <div className="flex flex-col gap-2 xl:flex-row xl:items-center">
-      <div className="inline-flex w-fit items-center gap-0.5 rounded-lg border border-border/60 bg-surface-2/40 p-0.5">
+      <div className="inline-flex w-fit items-center gap-0.5 rounded-lg border border-border bg-background p-0.5">
         {tabItems.map((tab) => (
           <button
             key={tab.key}
@@ -459,12 +459,12 @@ const CandidatePoolPage: React.FC = () => {
             className={cn(
               'inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[11px] transition',
               activeView === tab.key
-                ? 'bg-card text-foreground shadow-sm'
+                ? 'bg-card text-foreground '
                 : 'text-muted-text hover:text-secondary-text',
             )}
           >
             {tab.label}
-            <span className={cn('font-mono text-[10px]', activeView === tab.key ? 'text-cyan' : 'text-muted-text')}>{viewCounts[tab.key]}</span>
+            <span className={cn('font-mono text-[10px]', activeView === tab.key ? 'text-primary-text' : 'text-muted-text')}>{viewCounts[tab.key]}</span>
           </button>
         ))}
       </div>
@@ -475,14 +475,14 @@ const CandidatePoolPage: React.FC = () => {
           onChange={(event) => setQuery(event.target.value)}
           placeholder="搜索代码 / 名称 / 来源 / 理由"
           aria-label="搜索候选"
-          className="h-8 w-full rounded-md border border-border/60 bg-surface-2/40 pl-8 pr-2 text-xs text-foreground outline-none transition placeholder:text-muted-text focus:border-cyan/40"
+          className="h-8 w-full rounded-md border border-border bg-background pl-8 pr-2 text-xs text-foreground outline-none transition placeholder:text-muted-text focus:border-primary/40"
         />
       </div>
       <select
         aria-label="筛选维度"
         value={activeDimension}
         onChange={(event) => setActiveDimension(event.target.value)}
-        className="h-8 rounded-md border border-border/60 bg-surface-2/40 px-2 text-[11px] text-secondary-text outline-none focus:border-cyan/40"
+        className="h-8 rounded-md border border-border bg-background px-2 text-[11px] text-secondary-text outline-none focus:border-primary/40"
       >
         {dimensionOptions.map((dimension) => (
           <option key={dimension} value={dimension}>
@@ -498,9 +498,9 @@ const CandidatePoolPage: React.FC = () => {
 
   return (
     <div className="space-y-4 p-4 sm:p-6">
-      <header className="flex flex-col gap-4 border-b border-border/60 pb-4 lg:flex-row lg:items-end lg:justify-between">
+      <header className="flex flex-col gap-4 border-b border-border pb-4 lg:flex-row lg:items-end lg:justify-between">
         <div className="min-w-0">
-          <div className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-[0.16em] text-cyan">
+          <div className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-[0.16em] text-primary-text">
             <ListFilter className="h-3.5 w-3.5" />
             Agent L1 / Candidate Pool
           </div>
@@ -522,7 +522,7 @@ const CandidatePoolPage: React.FC = () => {
           <select
             id="candidate-run-select"
             aria-label="选择候选池运行"
-            className="h-9 min-w-[230px] rounded-md border border-border/70 bg-surface-2/60 px-2.5 text-xs text-foreground outline-none focus:border-cyan/40"
+            className="h-9 min-w-[230px] rounded-md border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary/40"
             value={selectedRunId}
             onChange={(event) => void loadRun(event.target.value)}
           >
@@ -535,7 +535,7 @@ const CandidatePoolPage: React.FC = () => {
           </select>
           <button
             type="button"
-            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-border/70 bg-surface-2 px-3 text-xs font-medium text-secondary-text transition hover:bg-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-border bg-muted px-3 text-xs font-medium text-secondary-text transition hover:bg-hover hover:text-foreground disabled:cursor-not-allowed disabled:opacity-60"
             onClick={() => void loadLatest()}
             disabled={isLoading}
           >
@@ -562,7 +562,7 @@ const CandidatePoolPage: React.FC = () => {
             <KpiCard label="兜底 / 硬排除" value={String(fallbackCount) + ' / ' + String(hardExclusionCount)} tone={fallbackCount > 0 || hardExclusionCount > 0 ? 'warn' : 'default'} foot="兜底不代表真实推荐" icon={<AlertTriangle className="h-3.5 w-3.5" />} />
           </section>
 
-          <section className="grid gap-3 rounded-xl border border-border/60 bg-card/50 px-4 py-3 md:grid-cols-4">
+          <section className="grid gap-3 rounded-xl border border-border bg-card px-4 py-3 md:grid-cols-4">
             <QualityItem label="运行状态" value={detail?.run?.status || '--'} foot={detail?.run?.market ? '市场 ' + (marketLabels[detail.run.market] || detail.run.market) : undefined} />
             <QualityItem
               label="基本面发现"
@@ -590,7 +590,7 @@ const CandidatePoolPage: React.FC = () => {
 
           <Collapsible title="数据诊断" defaultOpen={false} icon={<Database className="h-4 w-4" />}>
             <div className="grid gap-3 text-xs md:grid-cols-2">
-              <div className="rounded-lg border border-border/60 bg-surface-2/30 p-3">
+              <div className="rounded-lg border border-border bg-background p-3">
                 <div className="mb-2 text-[10px] uppercase tracking-[0.1em] text-muted-text">基本面快照</div>
                 <div className="space-y-1.5 text-secondary-text">
                   <div className="flex justify-between gap-3"><span>状态</span><span>{fundamentalStatus.status || '--'}</span></div>
@@ -600,7 +600,7 @@ const CandidatePoolPage: React.FC = () => {
                   <div className="flex justify-between gap-3"><span>数据表</span><span className="max-w-[60%] break-all text-right">{fundamentalStatus.table || '--'}</span></div>
                 </div>
               </div>
-              <div className="rounded-lg border border-border/60 bg-surface-2/30 p-3">
+              <div className="rounded-lg border border-border bg-background p-3">
                 <div className="mb-2 text-[10px] uppercase tracking-[0.1em] text-muted-text">诊断与限制</div>
                 <div className="space-y-1.5 leading-5 text-secondary-text">
                   {[fundamentalStatus.dbPath, ...(fundamentalStatus.errors || []), ...(fundamentalStatus.warnings || [])].filter(Boolean).length ? (

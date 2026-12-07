@@ -401,3 +401,103 @@ def test_trace_finalize_preserves_multi_agent_opinion_and_adds_tool_coverage(tmp
     assert dimensions["fundamental"]["tool_evidence"]["available_tools"] == [
         "get_tushare_financial_indicators"
     ]
+
+
+def test_build_trace_session_memory_records_question_facts_and_conclusion(tmp_path, monkeypatch):
+    from api.v1.endpoints import agent as agent_module
+
+    monkeypatch.setattr(agent_module, "_trace_artifact_root", lambda: tmp_path)
+    artifact_dir = tmp_path / "20261206-120000-trace-memory"
+    artifact_dir.mkdir()
+
+    request = agent_module.AgentTraceRunRequest(
+        message="分析 600519 的入场机会",
+        session_id="trace-memory",
+    )
+    context = {
+        "stock_code": "600519",
+        "_trace_intent_resolution": {"intent": "entry_analysis"},
+    }
+    memory = agent_module._build_trace_session_memory(
+        session_id="trace-memory",
+        artifact_dir=artifact_dir,
+        request=request,
+        context=context,
+        result=SimpleNamespace(success=True, error=None),
+        tool_calls=[
+            {
+                "tool": "get_realtime_quote",
+                "success": True,
+                "result_preview": json.dumps({
+                    "code": "600519",
+                    "price": 1500,
+                    "pct_change": 2.1,
+                    "items": [1, 2, 3],
+                }),
+            },
+            {
+                "tool": "get_capital_flow",
+                "success": False,
+                "result_preview": "timeout",
+            },
+        ],
+        dimension_evidence={
+            "technical": {
+                "status": "completed",
+                "tool_evidence": {
+                    "quality": "ok",
+                    "available_tools": ["analyze_trend"],
+                    "partial_tools": [],
+                    "missing_evidence": [],
+                },
+                "opinion": {"summary": "趋势向上"},
+            },
+        },
+        composite_verdict={"score": 0.72, "status": "ok", "reasons": ["a"]},
+        risk_gate={"status": "passed", "risk_level": "medium"},
+        final_content="## 最终结论\n\n可以分批建仓。\n\n## 多维证据\n\n细节略。",
+    )
+
+    assert memory["round"] == 1
+    assert memory["session_id"] == "trace-memory"
+    assert memory["question"].startswith("分析 600519")
+    assert memory["stock_code"] == "600519"
+    assert memory["intent"] == "entry_analysis"
+    assert memory["success"] is True
+    assert memory["conclusion"] == "可以分批建仓。"
+    assert memory["risk_gate"] == {"status": "passed", "risk_level": "medium"}
+
+    cards = memory["fact_cards"]
+    dimension_card = next(card for card in cards if card["type"] == "dimension")
+    assert dimension_card["label"] == "技术面"
+    assert dimension_card["quality"] == "ok"
+    assert dimension_card["tools"] == ["analyze_trend"]
+    assert dimension_card["summary"] == "趋势向上"
+
+    quote_card = next(card for card in cards if card.get("tool") == "get_realtime_quote")
+    assert quote_card["status"] == "success"
+    assert "1500" in quote_card["fact"]
+    assert "list[3]" in quote_card["fact"]
+
+    failed_card = next(card for card in cards if card.get("tool") == "get_capital_flow")
+    assert failed_card["status"] == "failed"
+    assert failed_card["fact"] == "timeout"
+
+
+def test_load_trace_session_memory_prefers_latest_artifact_with_memory(tmp_path, monkeypatch):
+    from api.v1.endpoints import agent as agent_module
+
+    monkeypatch.setattr(agent_module, "_trace_artifact_root", lambda: tmp_path)
+    older = tmp_path / "20261206-110000-trace-memory"
+    older.mkdir()
+    (older / "session_memory.json").write_text('{"round": 1}', encoding="utf-8")
+    latest_without_memory = tmp_path / "20261206-130000-trace-memory"
+    latest_without_memory.mkdir()
+
+    assert agent_module._load_trace_session_memory("trace-memory") == {"round": 1}
+
+    newer = tmp_path / "20261206-120000-trace-memory"
+    newer.mkdir()
+    (newer / "session_memory.json").write_text('{"round": 2}', encoding="utf-8")
+
+    assert agent_module._load_trace_session_memory("trace-memory") == {"round": 2}

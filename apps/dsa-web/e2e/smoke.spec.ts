@@ -10,7 +10,7 @@ async function login(page: Page) {
 
   const passwordInput = page.locator('#password');
   const submitButton = page.getByRole('button', { name: /授权进入工作台|完成设置并登录/ });
-  const traceLink = page.getByRole('link', { name: '链路' });
+  const traceLink = page.getByRole('link', { name: '链路追踪' });
 
   const isAlreadyAuthenticated =
     page.url().includes('/agent-trace') ||
@@ -44,8 +44,8 @@ test.describe('web smoke', () => {
     await page.waitForLoadState('domcontentloaded');
 
     // Check for branding
-    await expect(page.getByText('DAILY STOCK').first()).toBeVisible();
-    await expect(page.getByText('Analysis Engine')).toBeVisible();
+    await expect(page.getByText('StockAnalyser').first()).toBeVisible();
+    await expect(page.getByRole('heading', { name: /欢迎回来|设置访问密码/ })).toBeVisible();
 
     // Check for password input
     await expect(page.locator('#password')).toBeVisible();
@@ -58,11 +58,23 @@ test.describe('web smoke', () => {
     await login(page);
 
     await expect(page).toHaveURL(/\/agent-trace$/);
-    await expect(page.getByRole('link', { name: '链路' })).toBeVisible();
-    await expect(page.getByRole('link', { name: '信号' })).toBeVisible();
+    await expect(page.getByRole('link', { name: '链路追踪' })).toBeVisible();
+    await expect(page.getByRole('link', { name: '信号预览' })).toBeVisible();
+    await expect(page.getByRole('link', { name: '后验复盘' })).toBeVisible();
     await expect(page.getByRole('link', { name: '首页' })).toHaveCount(0);
     await expect(page.getByRole('link', { name: '问股' })).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Jev' })).toHaveCount(0);
+  });
+
+  test('verdict review page is reachable from the sidebar', async ({ page }) => {
+    await login(page);
+
+    await page.getByRole('link', { name: '后验复盘' }).click();
+    await page.waitForLoadState('domcontentloaded');
+
+    // The route must stay canonical instead of bouncing into the signal preview page.
+    await expect(page).toHaveURL(/\/agent-verdict-reviews$/, { timeout: 10_000 });
+    await expect(page.getByRole('heading', { name: 'Agent 后验复盘' })).toBeVisible({ timeout: 10_000 });
   });
 
   test('mobile shell opens navigation drawer after login', async ({ page }) => {
@@ -76,7 +88,7 @@ test.describe('web smoke', () => {
     }
 
     // Check if navigation is visible
-    await expect(page.getByRole('link', { name: '回测' })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('link', { name: '回测中心' })).toBeVisible({ timeout: 5000 });
   });
 
   test('settings page renders title and save actions after login', async ({ page }) => {
@@ -97,7 +109,7 @@ test.describe('web smoke', () => {
     await login(page);
 
     // Navigate to backtest page by clicking the link
-    await page.getByRole('link', { name: '回测' }).click();
+    await page.getByRole('link', { name: '回测中心' }).click();
     await page.waitForLoadState('domcontentloaded');
     await page.waitForTimeout(1000);
 

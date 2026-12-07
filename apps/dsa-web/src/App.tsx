@@ -8,6 +8,7 @@ import PortfolioPage from './pages/PortfolioPage';
 import AgentTracePage from './pages/AgentTracePage';
 import SignalPreviewPage from './pages/SignalPreviewPage';
 import AgentEntryExecutionBacktestsPage from './pages/AgentEntryExecutionBacktestsPage';
+import AgentVerdictReviewsPage from './pages/AgentVerdictReviewsPage';
 import CandidatePoolPage from './pages/CandidatePoolPage';
 import SeedPoolQualityPage from './pages/SeedPoolQualityPage';
 import NewsSignalsPage from './pages/NewsSignalsPage';
@@ -22,15 +23,15 @@ const AppContent: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-base">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-cyan/20 border-t-cyan" />
+      <div className="flex min-h-screen items-center justify-center bg-background">
+        <div className="h-6 w-6 animate-spin rounded-full border-2 border-border border-t-primary" />
       </div>
     );
   }
 
   if (loadError) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-base px-4">
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-background px-4">
         <div className="w-full max-w-lg">
           <ApiErrorAlert error={loadError} />
         </div>
@@ -64,8 +65,9 @@ const AppContent: React.FC = () => {
         <Route path="/agent-trace" element={<AgentTracePage />} />
         <Route path="/agent-trace/:sessionId" element={<AgentTracePage />} />
         <Route path="/signal-preview" element={<SignalPreviewPage />} />
-        <Route path="/agent-verdict-reviews" element={<Navigate to="/signal-preview" replace />} />
-        <Route path="/agent-verdict-reviewsz" element={<Navigate to="/signal-preview" replace />} />
+        <Route path="/agent-verdict-reviews" element={<AgentVerdictReviewsPage />} />
+        {/* Historical typo alias kept so old bookmarks still land on the canonical page. */}
+        <Route path="/agent-verdict-reviewsz" element={<Navigate to="/agent-verdict-reviews" replace />} />
         <Route path="/agent-entry-execution-backtests" element={<AgentEntryExecutionBacktestsPage />} />
         <Route path="/candidate-pool" element={<CandidatePoolPage />} />
         <Route path="/seed-pool-quality" element={<SeedPoolQualityPage />} />

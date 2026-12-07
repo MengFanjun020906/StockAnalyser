@@ -82,8 +82,9 @@ class GraphitiOutboxRepository:
                         (GraphitiOutbox.event_type == "news_signal_edge_projection", 1),
                         else_=2,
                     ),
-                    GraphitiOutbox.available_at,
-                    GraphitiOutbox.id,
+                    # Keep the graph current: newest cards first, then older backlog.
+                    GraphitiOutbox.created_at.desc(),
+                    GraphitiOutbox.id.desc(),
                 )
                 .limit(capped_limit)
             ).scalars().all()

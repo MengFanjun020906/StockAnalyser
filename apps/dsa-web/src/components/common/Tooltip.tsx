@@ -133,7 +133,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
                 left: style.left,
               }}
               className={cn(
-                'pointer-events-none z-[120] min-w-max max-w-[18rem] rounded-xl border border-border/70 bg-elevated/95 px-3 py-1.5 text-xs leading-5 text-foreground shadow-[0_16px_40px_rgba(3,8,20,0.18)] backdrop-blur-xl',
+                'pointer-events-none z-[120] min-w-max max-w-[18rem] rounded-md bg-foreground px-2.5 py-1.5 text-[11px] leading-5 text-background shadow-[var(--shadow-pop)]',
                 resolvedSide === 'top' ? 'origin-bottom' : 'origin-top',
                 contentClassName,
               )}

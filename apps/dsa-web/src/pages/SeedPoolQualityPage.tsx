@@ -148,7 +148,7 @@ const MetricTile: React.FC<{ label: string; value: string; hint?: string; tone?:
     good: 'text-danger border-danger/20 bg-danger/8',
     bad: 'text-success border-success/20 bg-success/8',
     warn: 'text-warning border-warning/20 bg-warning/8',
-    neutral: 'text-foreground border-border/70 bg-card/70',
+    neutral: 'text-foreground border-border bg-card',
   }[tone];
   return (
     <div className={cn('min-h-[106px] border px-4 py-3', toneClass)}>
@@ -227,7 +227,7 @@ const CandlestickPanel: React.FC<{ data: SeedPoolChartData | null }> = ({ data }
     return <EmptyState title="选择一只 Seed 查看 K 线" description="K 线会展示 T-20 到 T+5、seed close 和 T+1 标记。" icon={<CandlestickChart className="h-7 w-7" />} />;
   }
 
-  return <div ref={ref} className="h-[420px] w-full border border-border/70 bg-card/60" data-testid="seed-quality-kline" />;
+  return <div ref={ref} className="h-[420px] w-full border border-border bg-card" data-testid="seed-quality-kline" />;
 };
 
 const AttributionChart: React.FC<{ rows: SeedPoolQualityGroupStat[] }> = ({ rows }) => {
@@ -373,26 +373,26 @@ const SeedPoolQualityPage: React.FC = () => {
   return (
     <div className="min-h-full bg-base px-4 py-4 sm:px-6 lg:px-8">
       <div className="mx-auto flex max-w-[1600px] flex-col gap-5">
-        <header className="border border-border/70 bg-card/80 px-5 py-4 shadow-soft-card">
+        <header className="border border-border bg-card px-5 py-4 shadow-soft-card">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
             <div>
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-cyan">
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-primary-text">
                 <DatabaseZap className="h-4 w-4" />
                 Seed Pool Quality
               </div>
               <h1 className="mt-2 text-2xl font-semibold text-foreground">种子池质量监控</h1>
               <p className="mt-1 text-sm text-secondary-text">按日期复盘 Seed Pool 的 T+1 收盘收益、Alpha、流动性状态和四席位过滤质量。</p>
               <div className="mt-3 flex flex-wrap gap-2 text-xs text-secondary-text">
-                <span className="border border-border/60 bg-elevated px-2 py-1">快照生成：{fmtDateTime(quality?.snapshot?.generatedAt)}</span>
-                <span className="border border-border/60 bg-elevated px-2 py-1">T+1评估更新：{fmtDateTime(latestEvaluationUpdatedAt)}</span>
-                <span className="border border-border/60 bg-elevated px-2 py-1">未评估：{summary.missingPriceCount ?? 0}</span>
+                <span className="border border-border bg-elevated px-2 py-1">快照生成：{fmtDateTime(quality?.snapshot?.generatedAt)}</span>
+                <span className="border border-border bg-elevated px-2 py-1">T+1评估更新：{fmtDateTime(latestEvaluationUpdatedAt)}</span>
+                <span className="border border-border bg-elevated px-2 py-1">未评估：{summary.missingPriceCount ?? 0}</span>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <select
                 value={selectedDate}
                 onChange={(event) => setSelectedDate(normalizeSeedDate(event.target.value))}
-                className="h-10 min-w-[180px] border border-border/70 bg-elevated px-3 text-sm text-foreground outline-none"
+                className="h-10 min-w-[180px] border border-border bg-elevated px-3 text-sm text-foreground outline-none"
                 aria-label="选择 seed date"
               >
                 {dates.map((item) => (
@@ -432,10 +432,10 @@ const SeedPoolQualityPage: React.FC = () => {
             </section>
 
             <section className="grid gap-5 xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1.35fr)]">
-              <div className="border border-border/70 bg-card/70 p-4">
+              <div className="border border-border bg-card p-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <h2 className="text-base font-semibold text-foreground">归因分析</h2>
-                  <div className="inline-flex border border-border/70 bg-elevated p-1">
+                  <div className="inline-flex border border-border bg-elevated p-1">
                     {([
                       ['source', 'Source'],
                       ['desk', 'Desk'],
@@ -445,7 +445,7 @@ const SeedPoolQualityPage: React.FC = () => {
                         key={key}
                         type="button"
                         onClick={() => setActiveTab(key)}
-                        className={cn('h-8 px-3 text-xs font-medium', activeTab === key ? 'bg-cyan text-black' : 'text-secondary-text hover:text-foreground')}
+                        className={cn('h-8 px-3 text-xs font-medium', activeTab === key ? 'bg-primary text-black' : 'text-secondary-text hover:text-foreground')}
                       >
                         {label}
                       </button>
@@ -455,13 +455,13 @@ const SeedPoolQualityPage: React.FC = () => {
                 <AttributionChart rows={attributionRows} />
               </div>
 
-              <div className="border border-border/70 bg-card/70 p-4">
+              <div className="border border-border bg-card p-4">
                 <div className="mb-3 flex items-center justify-between gap-3">
                   <h2 className="text-base font-semibold text-foreground">T+1 K 线复盘</h2>
                   {selectedItem ? <Badge variant="info">{selectedItem.code} {selectedItem.name}</Badge> : null}
                 </div>
                 {chartLoading ? (
-                  <div className="flex h-[420px] items-center justify-center border border-border/70 text-sm text-secondary-text">加载 K 线...</div>
+                  <div className="flex h-[420px] items-center justify-center border border-border text-sm text-secondary-text">加载 K 线...</div>
                 ) : (
                   <CandlestickPanel data={chartData} />
                 )}
@@ -469,8 +469,8 @@ const SeedPoolQualityPage: React.FC = () => {
             </section>
 
             <section className="grid gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(360px,0.8fr)]">
-              <div className="overflow-hidden border border-border/70 bg-card/70">
-                <div className="border-b border-border/70 px-4 py-3">
+              <div className="overflow-hidden border border-border bg-card">
+                <div className="border-b border-border px-4 py-3">
                   <h2 className="text-base font-semibold text-foreground">Seed 明细</h2>
                 </div>
                 <div className="overflow-x-auto">
@@ -485,14 +485,14 @@ const SeedPoolQualityPage: React.FC = () => {
                         <th className="px-4 py-3">流动性</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-border/60">
+                    <tbody className="divide-y divide-border/70">
                       {quality.items.map((item) => {
                         const evaluation = item.evaluation || {};
                         const active = item.id === selectedItemId;
                         return (
                           <tr
                             key={item.id}
-                            className={cn('cursor-pointer transition-colors hover:bg-hover', active ? 'bg-cyan/8' : '')}
+                            className={cn('cursor-pointer transition-colors hover:bg-hover', active ? 'bg-primary-soft' : '')}
                             onClick={() => setSelectedItemId(item.id)}
                           >
                             <td className="px-4 py-3">
@@ -521,11 +521,11 @@ const SeedPoolQualityPage: React.FC = () => {
                 </div>
               </div>
 
-              <aside className="border border-border/70 bg-card/70 p-4">
+              <aside className="border border-border bg-card p-4">
                 <h2 className="text-base font-semibold text-foreground">席位复盘</h2>
                 {selectedItem ? (
                   <div className="mt-3 flex flex-col gap-3">
-                    <div className="border border-border/60 bg-elevated/60 p-3">
+                    <div className="border border-border bg-elevated/60 p-3">
                       <div className="flex items-start justify-between gap-3">
                         <div>
                           <div className="text-sm font-medium text-foreground">{selectedItem.name} · {selectedItem.code}</div>
@@ -534,7 +534,7 @@ const SeedPoolQualityPage: React.FC = () => {
                         {quality.snapshot?.traceId ? (
                           <Link
                             to={`/agent-trace/${encodeURIComponent(quality.snapshot.traceId)}`}
-                            className="inline-flex shrink-0 items-center gap-1 border border-border/70 bg-card px-2 py-1 text-xs text-secondary-text transition-colors hover:text-foreground"
+                            className="inline-flex shrink-0 items-center gap-1 border border-border bg-card px-2 py-1 text-xs text-secondary-text transition-colors hover:text-foreground"
                           >
                             <ExternalLink className="h-3.5 w-3.5" />
                             Trace
@@ -556,7 +556,7 @@ const SeedPoolQualityPage: React.FC = () => {
                     </div>
                     <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-1">
                       {orderedDeskOutcomes(selectedItem.deskOutcomes).map((outcome) => (
-                      <div key={`${selectedItem.id}-${outcome.desk}-${outcome.stance}`} className={cn('border p-3', outcome.stance === 'missing' || outcome.stance === 'not_in_scope' ? 'border-border/40 bg-elevated/30 opacity-80' : 'border-border/60')}>
+                      <div key={`${selectedItem.id}-${outcome.desk}-${outcome.stance}`} className={cn('border p-3', outcome.stance === 'missing' || outcome.stance === 'not_in_scope' ? 'border-border bg-elevated/30 opacity-80' : 'border-border')}>
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium text-foreground">{deskLabel(outcome.desk)}</span>
                           <Badge variant={stanceVariant(outcome.stance)}>

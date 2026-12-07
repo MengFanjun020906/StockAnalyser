@@ -207,7 +207,7 @@ python main.py --serve-only
 
 ![FastAPI Web UI](../assets/fastapi_server.png)
 
-Web 工作台提供配置管理、任務監控、手動分析、歷史報告、回測、持倉管理、智能匯入和淺色 / 深色主題。啟動方式：
+Web 工作台提供配置管理、任務監控、手動分析、歷史報告、回測、持倉管理與智能匯入，採用統一的暖紙白淺色介面。啟動方式：
 
 ```bash
 python main.py --webui

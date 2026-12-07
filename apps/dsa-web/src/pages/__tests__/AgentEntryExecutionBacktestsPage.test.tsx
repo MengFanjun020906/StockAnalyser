@@ -73,10 +73,29 @@ describe('AgentEntryExecutionBacktestsPage', () => {
     expect(screen.getByText('A 股 T+1，买入日不判卖出')).toBeInTheDocument();
     expect(screen.getAllByText('+9.80%').some((item) => item.classList.contains('text-danger'))).toBe(true);
     expect(screen.getAllByText('已成交').length).toBeGreaterThan(0);
-    expect(screen.getByTestId('entry-execution-kline')).toBeInTheDocument();
+
+    // The daily K-line now lives in a row drawer instead of inflating every table row.
+    expect(screen.queryByTestId('entry-execution-kline')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '查看 600001 的日K与策略明细' }));
+
+    expect(await screen.findByTestId('entry-execution-kline')).toBeInTheDocument();
     expect(screen.getByText('当前策略入场')).toBeInTheDocument();
     expect(screen.getByText('当前策略出场')).toBeInTheDocument();
     expect(screen.getByText('AI 入场区')).toBeInTheDocument();
+    expect(screen.getByText('四套策略结果')).toBeInTheDocument();
+    expect(screen.getByText('入场计划')).toBeInTheDocument();
+  });
+
+  it('opens and closes the sample drawer from a table row', async () => {
+    render(<AgentEntryExecutionBacktestsPage />);
+
+    fireEvent.click(await screen.findByText('10.00 - 10.20'));
+    expect(await screen.findByTestId('entry-execution-kline')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '关闭抽屉' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('entry-execution-kline')).not.toBeInTheDocument();
+    });
   });
 
   it('submits filters to the API', async () => {

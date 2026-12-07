@@ -83,12 +83,36 @@ export interface AgentTraceRunResponse {
 
 export interface AgentTraceHistoryItemResponse {
   id: string;
+  run_id?: string;
+  session_id?: string;
   createdAt: string;
   message: string;
   stockCode: string;
   accountId?: number | null;
   status: 'success' | 'error';
   result: AgentTraceRunResponse;
+}
+
+export interface AgentTraceThreadRun {
+  run_id: string;
+  session_id: string;
+  created_at: string;
+  message: string;
+  stock_code: string;
+  account_id?: number | null;
+  status: 'success' | 'error';
+  artifact_dir: string;
+}
+
+export interface AgentTraceThread {
+  session_id: string;
+  title: string;
+  round_count: number;
+  latest_status: 'success' | 'error';
+  latest_run_id: string;
+  created_at: string;
+  last_active: string;
+  runs: AgentTraceThreadRun[];
 }
 
 export interface AgentRuntimeConfigResponse {
@@ -114,6 +138,18 @@ export const agentApi = {
     const response = await apiClient.get<{ sessions: AgentTraceHistoryItemResponse[] }>('/api/v1/agent/trace/sessions', {
       params: { limit },
     });
+    return response.data;
+  },
+  async listTraceThreads(limit = 20, runsPerThread = 30): Promise<{ threads: AgentTraceThread[] }> {
+    const response = await apiClient.get<{ threads: AgentTraceThread[] }>('/api/v1/agent/trace/threads', {
+      params: { limit, runs_per_thread: runsPerThread },
+    });
+    return response.data;
+  },
+  async getTraceRun(runId: string): Promise<AgentTraceHistoryItemResponse> {
+    const response = await apiClient.get<AgentTraceHistoryItemResponse>(
+      `/api/v1/agent/trace/runs/${encodeURIComponent(runId)}`,
+    );
     return response.data;
   },
   async traceStream(
