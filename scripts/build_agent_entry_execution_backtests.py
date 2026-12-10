@@ -21,11 +21,12 @@ def main() -> int:
     parser.add_argument("--trace-root", type=Path, default=None, help="Agent trace root. Defaults to DB sibling agent_traces/.")
     parser.add_argument("--output", type=Path, default=None, help="Output JSONL path. Defaults to data/agent_reviews/entry_execution_backtest.jsonl.")
     parser.add_argument("--limit", type=int, default=None, help="Limit most recent trace directories.")
+    parser.add_argument("--start-date", default=None, help="Keep decision dates on or after this date (YYYY-MM-DD).")
     parser.add_argument("--dry-run", action="store_true", help="Build rows and print summary without writing JSONL.")
     args = parser.parse_args()
 
     service = AgentEntryExecutionBacktestService()
-    rows = service.build_backtests(trace_root=args.trace_root, limit=args.limit)
+    rows = service.build_backtests(trace_root=args.trace_root, limit=args.limit, start_date=args.start_date)
     if args.dry_run:
         print(json.dumps({
             "trace_root": str(args.trace_root or service.default_trace_root()),

@@ -12,6 +12,7 @@
 # 执行顺序:
 #   1. update_sequoia_candidates.py   (tushare, 批量更新 stock_daily 个股日线 + 指数)
 #   1b. sync_main_db_daily.py         (tushare, 按交易日把主库全市场日线/复权因子缺口补齐)
+#   1c. sync_benchmark_cache.py       (tushare, 同步 000985.CSI 指数基准 CSV 缓存)
 #   2. update_fundamental_candidates.py (tushare, 更新财务快照, 可跳过)
 #   3. maintain_news_signals.py       (opt-in, 新闻卡片/事件/outcome/Graphiti repair)
 #   4. evaluate_seed_pool_quality.py  (opt-in, Seed Pool T+1 质量评估)
@@ -235,6 +236,23 @@ else
         info "同步后: $(main_db_stat "$MAIN_DB")"
     else
         warn "主库日线同步部分失败，已有 $(main_db_stat "$MAIN_DB") 仍可用；下次日更会自动重试"
+    fi
+fi
+
+# ============================================================
+# Step 1c: 同步指数基准 CSV 缓存（种子池质量评估使用）
+# ============================================================
+sep
+log ">>> [1c/4] 同步指数基准缓存 000985.CSI  (tushare index_daily)"
+
+if [ "$DRY_RUN" = true ]; then
+    warn "dry-run: 跳过"
+else
+    T1C=$SECONDS
+    if "$PYTHON" scripts/sync_benchmark_cache.py --days 30; then
+        ok "指数基准缓存同步完成  (耗时: $(elapsed $((SECONDS - T1C))))"
+    else
+        warn "指数基准缓存同步失败，种子池评估可能缺基准；稍后重跑会重试"
     fi
 fi
 

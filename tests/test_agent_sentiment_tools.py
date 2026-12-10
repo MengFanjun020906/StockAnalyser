@@ -34,6 +34,26 @@ def test_market_sentiment_snapshot_degrades_when_sources_fail():
     assert any(item["status"] == "error" for item in payload["source_chain"])
 
 
+def test_market_sentiment_snapshot_bounds_slow_sources():
+    import time
+
+    def slow_indices(**kwargs):
+        time.sleep(1.0)
+        return {"status": "ok", "indices": []}
+
+    with patch("src.agent.tools.sentiment_tools._fetch_limit_up_pool", return_value={"status": "ok", "items": []}), \
+         patch("src.agent.tools.sentiment_tools._fetch_popularity_rank", return_value={"status": "ok", "items": []}), \
+         patch("src.agent.tools.sentiment_tools._fetch_market_indices", side_effect=slow_indices), \
+         patch("src.agent.tools.sentiment_tools._handle_scan_global_risk_events", return_value={"status": "failed"}), \
+         patch("src.agent.tools.sentiment_tools._SENTIMENT_SNAPSHOT_BUDGET_SECONDS", 0.2):
+        started = time.monotonic()
+        payload = _handle_get_market_sentiment_snapshot(region="cn", include_global_risk=True, limit=5)
+        elapsed = time.monotonic() - started
+
+    assert elapsed < 0.8
+    assert any(item["status"] == "timeout" for item in payload["source_chain"])
+
+
 def test_sentiment_heat_candidates_merges_popularity_and_limit_pool():
     popularity = {
         "status": "ok",

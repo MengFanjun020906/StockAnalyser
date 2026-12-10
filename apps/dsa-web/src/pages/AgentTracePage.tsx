@@ -1603,13 +1603,42 @@ const extractSeedPoolDisplay = (
       .map((signal) => String(signal.summary || signal.kind || signal.dimension || ''))
       .filter(Boolean),
   })).filter((item) => item.code);
+
+  // seed_pool_summary.preview is intentionally capped for the model prompt.
+  // The trace view should still show the full seed pool so it matches the
+  // seed-pool quality page.
+  const seedPackets = toRecordList(full.seed_fact_packets).length
+    ? toRecordList(full.seed_fact_packets)
+    : toRecordList(discovery.seed_fact_packets);
+  const previewCodes = new Set(preview.map((item) => item.code));
+  const packetPreview = seedPackets
+    .map((packet) => {
+      const code = String(packet.code || packet.stock_code || '');
+      if (!code || previewCodes.has(code)) return null;
+      const flags = toRecordList(packet.flags);
+      const recallSources = toStringList(packet.recall_sources);
+      const factSheet = asRecord(packet.fact_sheet) || {};
+      return {
+        code,
+        name: String(packet.name || ''),
+        source: recallSources[0] || String(packet.source || ''),
+        hint: flags.map((flag) => String(flag.summary || flag.detector || '')).filter(Boolean).join('；'),
+        sourceDiagnostics: undefined,
+        freshness: String(factSheet.freshness || ''),
+        triggerSignals: flags.map((flag) => String(flag.summary || flag.kind || '')).filter(Boolean),
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+  const fullPreview = [...preview, ...packetPreview];
+  const finalReport = asRecord(asRecord(stockSelection)?.final_report_json);
+  const marketRegime = asRecord(finalReport?.market_regime);
   return {
-    seedDate: String(summary.seed_date || summary.trade_date || '').trim() || undefined,
-    seedCount: Number(summary.seed_count || preview.length || 0),
+    seedDate: String(summary.seed_date || summary.trade_date || marketRegime?.as_of || '').trim() || undefined,
+    seedCount: Number(summary.seed_count || fullPreview.length || 0),
     totalLimit: typeof summary.total_limit === 'number' ? summary.total_limit : undefined,
     sourceCounts: Object.fromEntries(Object.entries(asRecord(summary.seed_sources) || {}).map(([key, value]) => [key, Number(value || 0)])),
     dimensionCounts: Object.fromEntries(Object.entries(asRecord(summary.signal_dimensions) || {}).map(([key, value]) => [key, Number(value || 0)])),
-    preview,
+    preview: fullPreview,
   };
 };
 
@@ -2396,6 +2425,96 @@ const markdownProseClass = [
   '[&_th]:border-b [&_th]:border-border [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:text-xs [&_th]:font-medium [&_th]:text-muted-text',
   '[&_td]:border-b [&_td]:border-border/70 [&_td]:px-3 [&_td]:py-2 [&_td]:tabular-nums',
 ].join(' ');
+
+const SessionConversation: React.FC<{
+  runs: AgentTraceThreadRun[];
+  activeRunId: string;
+  onSelectRun: (run: AgentTraceThreadRun) => void;
+  onOpenReport: (run: AgentTraceThreadRun) => void;
+  onNewSession: () => void;
+}> = ({ runs, activeRunId, onSelectRun, onOpenReport, onNewSession }) => {
+  if (runs.length < 2) return null;
+  return (
+    <section
+      aria-label="会话记录"
+      className="mt-5 rounded-xl border border-border bg-background/60 p-4"
+    >
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <p className="text-[12px] font-medium text-foreground">会话记录</p>
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] text-muted-text">共 {runs.length} 轮</span>
+          <button
+            type="button"
+            onClick={onNewSession}
+            className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-secondary-text transition-colors hover:text-foreground"
+          >
+            <Plus className="h-3 w-3" />
+            开启新对话
+          </button>
+        </div>
+      </div>
+      <div className="space-y-4">
+        {runs.map((run, index) => {
+          const active = run.run_id === activeRunId;
+          return (
+            <div
+              key={run.run_id || `${run.created_at}-${index}`}
+              className={cn('space-y-2 rounded-lg p-1.5 transition-colors', active && 'bg-card ring-1 ring-border')}
+            >
+              <div className="flex justify-end">
+                <div className="max-w-[85%] rounded-2xl rounded-br-md bg-primary px-4 py-2 text-sm leading-6 text-primary-foreground">
+                  <p className="whitespace-pre-wrap break-words">{run.message || '（未记录问题）'}</p>
+                  <p className="mt-1 text-[10px] text-primary-foreground/70">
+                    第 {index + 1} 轮 · {formatHistoryTime(run.created_at)}
+                  </p>
+                </div>
+              </div>
+              <div className="flex justify-start">
+                <div className="max-w-[85%] rounded-2xl rounded-bl-md border border-border bg-card px-4 py-2 text-sm leading-6 text-foreground">
+                  <p className="text-xs leading-5 text-secondary-text">
+                    {run.status === 'success'
+                      ? '本轮分析已完成，报告不在对话中展开。'
+                      : '本轮运行失败，可查看完整 Trace 排查。'}
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
+                    <span className={cn('text-[10px]', run.status === 'success' ? 'text-success' : 'text-danger')}>
+                      {run.status === 'success' ? '成功' : '失败'}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {run.status === 'success' ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenReport(run)}
+                          aria-label={`查看第 ${index + 1} 轮报告`}
+                          className="rounded-md border border-border bg-background px-2 py-1 text-[11px] text-secondary-text transition-colors hover:text-foreground"
+                        >
+                          查看报告
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => onSelectRun(run)}
+                        aria-label={`查看第 ${index + 1} 轮完整 Trace`}
+                        className={cn(
+                          'rounded-md px-2 py-1 text-[11px] transition-colors',
+                          active
+                            ? 'bg-primary-soft text-primary-text'
+                            : 'text-secondary-text hover:bg-muted hover:text-foreground',
+                        )}
+                      >
+                        {active ? '当前查看' : '查看完整 Trace'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+};
 
 /* ═══════════════════════════════════════════════
    Main Page Component
@@ -3246,6 +3365,17 @@ const AgentTracePage: React.FC = () => {
                 <Trash2 className="h-3 w-3" /> 清空
               </button>
             ) : null}
+            {historyCollapsed ? (
+              <button
+                type="button"
+                onClick={handleNewSession}
+                disabled={running}
+                aria-label="开启新对话"
+                className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-text transition-colors hover:bg-card hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 lg:inline-flex"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={toggleHistory}
@@ -3482,7 +3612,7 @@ const AgentTracePage: React.FC = () => {
                       </span>
                     ) : null}
                   </div>
-                  {sessionQuestion ? (
+                  {threadRuns.length <= 1 && sessionQuestion ? (
                     <p className="mt-2 line-clamp-2 break-words text-base font-medium leading-7 text-foreground">{sessionQuestion}</p>
                   ) : null}
                   {analysisRoute !== 'auto' && resolvedRoute && analysisRoute !== resolvedRoute ? (
@@ -3515,6 +3645,24 @@ const AgentTracePage: React.FC = () => {
                   ) : null}
                 </div>
               </div>
+
+              {threadRuns.length > 1 ? (
+                <SessionConversation
+                  runs={threadRuns}
+                  activeRunId={activeRunId}
+                  onSelectRun={(run) => {
+                    const thread = threads.find((item) => item.session_id === activeSessionId);
+                    if (thread) handleSelectThreadRun(thread, run);
+                  }}
+                  onOpenReport={(run) => {
+                    const thread = threads.find((item) => item.session_id === activeSessionId);
+                    if (!thread) return;
+                    handleSelectThreadRun(thread, run);
+                    setActiveTab('report');
+                  }}
+                  onNewSession={handleNewSession}
+                />
+              ) : null}
 
               <Tabs className="mt-4" ariaLabel="Trace 视图" items={tabItems} value={activeTab} onChange={setActiveTab} />
 
@@ -3881,6 +4029,9 @@ const L1Detail: React.FC<{
                 Seed {seedPool.seedCount}{seedPool.totalLimit != null && seedPool.totalLimit >= seedPool.seedCount ? ` / ${seedPool.totalLimit}` : ''}
               </span>
             ) : null}
+            {seedPool?.seedDate ? (
+              <span className="rounded-full bg-surface-2 px-2 py-0.5 text-xxs text-secondary-text">种子日 {seedPool.seedDate}</span>
+            ) : null}
             {thesisDeskPackets.length ? (
               <span className="rounded-full bg-surface-2 px-2 py-0.5 text-xxs text-secondary-text">席位 {thesisDeskPackets.length}</span>
             ) : null}
@@ -3912,7 +4063,7 @@ const L1Detail: React.FC<{
                     Seed Preview ({seedPool.preview.length}{seedPool.seedCount > seedPool.preview.length ? ` / ${seedPool.seedCount}` : ''})
                   </p>
                   <div className="grid max-h-[360px] gap-2 overflow-y-auto pr-1 sm:grid-cols-2 xl:grid-cols-4">
-                    {seedPool.preview.slice(0, 20).map((seed) => (
+                    {seedPool.preview.map((seed) => (
                       <div key={`seed-${seed.code}-${seed.source}`} className="min-h-[92px] rounded-md border border-border/70 bg-surface-2 px-3 py-2">
                         <div className="flex items-baseline gap-2">
                           <span className="font-mono text-xs font-semibold text-foreground">{seed.code}</span>

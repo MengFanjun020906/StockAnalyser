@@ -83,16 +83,17 @@ class MarketDataProvider:
         return self._load_from_db(symbol, start_date, end_date)
 
     def _load_from_db(self, symbol: str, start_date: date, end_date: date) -> List[DailyBar]:
-        sequoia_bars = _load_from_sequoia_db(symbol, start_date, end_date)
-        if sequoia_bars:
-            return sequoia_bars
+        # 主库 stock_daily 是唯一 K 线读取源；Sequoia 仅在主库缺数据时兜底。
         db_bars: List[DailyBar] = []
         for code in _code_variants(symbol):
             rows = self.db.get_data_range(code, start_date, end_date)
             bars = [_bar_from_stock_daily(row, requested_code=symbol) for row in rows if _row_has_ohlc(row)]
             if bars:
                 db_bars.extend(bars)
-        return _merge_daily_bars(db_bars)
+        merged = _merge_daily_bars(db_bars)
+        if merged:
+            return merged
+        return _load_from_sequoia_db(symbol, start_date, end_date)
 
     def _try_online_fill(self, symbol: str, start_date: date, end_date: date, market: str = "cn") -> None:
         try:
@@ -960,7 +961,7 @@ def _is_benchmark(symbol: str) -> bool:
 
 
 def _benchmark_daily_bars(symbol: str, start_date: date, end_date: date) -> List[DailyBar]:
-    """Index benchmark from the index_daily cache; never from ``stock_daily``."""
+    """Index benchmark from the ``index_daily`` CSV cache."""
 
     series = load_benchmark_series(BENCHMARK_CODE, start_date, end_date)
     bars: List[DailyBar] = []

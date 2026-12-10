@@ -654,7 +654,15 @@ def _message_explicitly_requests_watchlist_scan(message: str) -> bool:
         "screen stocks",
         "pick stocks",
     )
-    return any(pattern in text for pattern in positive_patterns)
+    if any(pattern in text for pattern in positive_patterns):
+        return True
+    selection_patterns = (
+        r"选(一下|一选|几只|几支|几个|些)?[^。！？\n]{0,16}(股票|标的|个股)",
+        r"(挑|筛选|推荐|配置)[^。！？\n]{0,16}(股票|标的|个股)",
+        r"(买|入手|配置|关注)[^。！？\n]{0,10}(什么|哪些|哪只|哪支)",
+        r"(明天|今天|下周|近期|这周)[^。！？\n]{0,12}(买什么|买哪些|可以买|能买|入手|候选)",
+    )
+    return any(re.search(pattern, text) for pattern in selection_patterns)
 
 
 def _classify_trace_report_intent_with_mimo(message: str) -> tuple[Optional[ReportIntent], Dict[str, Any]]:

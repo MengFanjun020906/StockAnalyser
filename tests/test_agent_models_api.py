@@ -1227,6 +1227,23 @@ class AgentSkillsEndpointTestCase(unittest.TestCase):
         self.assertEqual(context["candidate_discovery_mode"], "thesis_desk_committee")
 
     @patch.dict(os.environ, {"XIAOMI_MIMO_URL": "", "XIAOMI_MIMO_KEY": "", "XIAOMI_MIMO_API_KEY": ""}, clear=False)
+    def test_trace_context_recognizes_short_natural_stock_selection_requests(self) -> None:
+        for message in ("帮我选一下明天的股票", "明天买什么", "推荐一下明天的股票"):
+            with self.subTest(message=message):
+                context = agent._build_trace_context(
+                    request=agent.AgentTraceRunRequest(
+                        message=message,
+                        inject_portfolio_context=False,
+                        report_intent=None,
+                    ),
+                    config=SimpleNamespace(report_language="zh"),
+                )
+                resolution = context["_trace_intent_resolution"]
+                self.assertEqual(resolution["intent"], "watchlist_scan")
+                self.assertTrue(resolution["explicit_watchlist_request"])
+                self.assertEqual(context["agent_user_context"].report.intent, "watchlist_scan")
+
+    @patch.dict(os.environ, {"XIAOMI_MIMO_URL": "", "XIAOMI_MIMO_KEY": "", "XIAOMI_MIMO_API_KEY": ""}, clear=False)
     def test_trace_context_does_not_default_to_watchlist_without_explicit_selection_request(self) -> None:
         context = agent._build_trace_context(
             request=agent.AgentTraceRunRequest(

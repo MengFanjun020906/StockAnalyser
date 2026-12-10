@@ -832,7 +832,7 @@ class SeedPoolQualityTestCase(unittest.TestCase):
         self.assertEqual([bar["trade_date"] for bar in chart["bars"]], ["2026-06-05", "2026-06-08"])
         self.assertEqual(chart["bars"][0]["source"], "sequoia_stock_daily:000050")
 
-    def test_chart_data_prefers_sequoia_window_over_partial_main_db(self) -> None:
+    def test_chart_data_prefers_main_db_over_sequoia_window(self) -> None:
         seed_date = date(2026, 6, 7)
         payload = {
             "status": "ok",
@@ -868,31 +868,14 @@ class SeedPoolQualityTestCase(unittest.TestCase):
         chart_resp = self.client.get(f"/api/v1/seed-pool-quality/items/{item_id}/chart-data")
         self.assertEqual(chart_resp.status_code, 200)
         chart = chart_resp.json()
-        self.assertEqual([bar["trade_date"] for bar in chart["bars"]], ["2026-06-05", "2026-06-08"])
-        self.assertEqual(chart["bars"][0]["source"], "sequoia_stock_daily:600403")
-        self.assertEqual(chart["bars"][1]["source"], "sequoia_stock_daily:600403")
-        self.assertAlmostEqual(chart["bars"][1]["close"], 11.3)
+        self.assertEqual([bar["trade_date"] for bar in chart["bars"]], ["2026-06-08"])
+        self.assertEqual(chart["bars"][0]["source"], "seed-quality-test")
+        self.assertAlmostEqual(chart["bars"][0]["close"], 11.5)
 
-    def test_chart_data_rebases_sequoia_hfq_prices_to_cash_prices(self) -> None:
-        seed_date = date(2026, 6, 7)
+    def test_sequoia_fallback_bars_are_rebased_to_cash_scale(self) -> None:
+        from src.services.seed_pool_quality_service import _load_from_sequoia_db
+
         factor = 7.669257
-        payload = {
-            "status": "ok",
-            "market": "cn",
-            "seed_pool_summary": {
-                "seed_count": 1,
-                "preview": [{"code": "600519", "name": "贵州茅台", "source": "daily_screener"}],
-            },
-        }
-        SeedPoolQualityService().persist_candidate_discovery_snapshot(
-            candidate_discovery=payload,
-            run_id="run-sequoia-hfq-bars",
-            trace_id="trace-sequoia-hfq-bars",
-            seed_date=seed_date,
-            generated_at=datetime(2026, 6, 7, 18, 0),
-            market="cn",
-            candidate_discovery_mode="thesis_desk_committee",
-        )
         self._save_bars(
             "600519",
             [
@@ -930,14 +913,11 @@ class SeedPoolQualityTestCase(unittest.TestCase):
             ],
         )
 
-        quality = self.client.get("/api/v1/seed-pool-quality", params={"seed_date": "2026-06-07"}).json()
-        item_id = quality["items"][0]["id"]
-        chart_resp = self.client.get(f"/api/v1/seed-pool-quality/items/{item_id}/chart-data")
-        self.assertEqual(chart_resp.status_code, 200)
-        chart = chart_resp.json()
-        self.assertEqual(chart["bars"][0]["source"], "sequoia_stock_daily:600519")
-        self.assertAlmostEqual(chart["bars"][0]["close"], 1000.0)
-        self.assertAlmostEqual(chart["bars"][-1]["close"], 1020.0)
+        bars = _load_from_sequoia_db("600519", date(2026, 6, 5), date(2026, 6, 9))
+
+        self.assertEqual(len(bars), 3)
+        self.assertAlmostEqual(bars[0].close, 1000.0)
+        self.assertAlmostEqual(bars[-1].close, 1020.0)
 
     def test_chart_data_anchors_weekend_seed_to_previous_trading_day(self) -> None:
         seed_date = date(2026, 6, 7)

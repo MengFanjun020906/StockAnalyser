@@ -437,6 +437,24 @@ class BacktestRunRepository:
 
         return bool(self.db._run_write_transaction("start_backtest_data_job", _write))
 
+    def update_data_job_progress(self, job_id: str, *, progress: float) -> None:
+        """Update a running data job's progress without changing its status."""
+        now = datetime.now()
+        bounded = max(0.0, min(float(progress), 0.99))
+
+        def _write(session):
+            session.execute(
+                update(BacktestDataJobRecord)
+                .where(BacktestDataJobRecord.job_id == job_id)
+                .values(
+                    progress=bounded,
+                    heartbeat_at=now,
+                    updated_at=now,
+                )
+            )
+
+        self.db._run_write_transaction("update_backtest_data_job_progress", _write)
+
     def finish_data_job(
         self,
         job_id: str,

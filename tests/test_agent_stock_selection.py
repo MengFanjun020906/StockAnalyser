@@ -2867,6 +2867,8 @@ def test_run_candidate_discovery_tool_uses_committee_when_mode_is_thesis_desk():
     )
     seed_event = next(e for e in events if e.get("type") == "selection_seed_pool_built")
     assert seed_event["payload"]["seed_pool_summary"]["seed_count"] >= 1
+    assert seed_event["payload"]["seed_pool_summary"]["seed_date"]
+    assert seed_event["payload"]["seed_date"]
     assert seed_event["payload"]["seed_pool_diagnostics"]
     assert "seed_market_regime" in seed_event["payload"]
     gate_event = next(e for e in events if e.get("type") == "selection_seed_gate_done")
@@ -2937,7 +2939,7 @@ def test_seed_pool_quality_snapshot_before_open_uses_previous_seed_date():
 
     with patch("src.services.seed_pool_quality_service.SeedPoolQualityService", return_value=service_instance), \
             patch("src.agent.stock_selection.datetime", FixedDateTime):
-        _persist_seed_pool_quality_snapshot(ctx=ctx, payload=payload, today="20260610")
+        _persist_seed_pool_quality_snapshot(ctx=ctx, payload=payload)
 
     kwargs = service_instance.persist_candidate_discovery_snapshot.call_args.kwargs
     assert kwargs["seed_date"].isoformat() == "2026-06-09"
@@ -2946,7 +2948,7 @@ def test_seed_pool_quality_snapshot_before_open_uses_previous_seed_date():
     assert kwargs["generated_at"] == fixed_now
 
 
-def test_seed_pool_quality_snapshot_uses_seed_freshness_and_trace_id():
+def test_seed_pool_quality_snapshot_does_not_backdate_stale_seed_freshness():
     ctx = SelectionRunContext(run_id="trace-abc123", user_message="m", candidate_discovery_mode="thesis_desk_committee")
     payload = {
         "status": "ok",
@@ -2974,11 +2976,11 @@ def test_seed_pool_quality_snapshot_uses_seed_freshness_and_trace_id():
 
     with patch("src.services.seed_pool_quality_service.SeedPoolQualityService", return_value=service_instance), \
             patch("src.agent.stock_selection.datetime", FixedDateTime):
-        _persist_seed_pool_quality_snapshot(ctx=ctx, payload=payload, today="20260612")
+        _persist_seed_pool_quality_snapshot(ctx=ctx, payload=payload)
 
     kwargs = service_instance.persist_candidate_discovery_snapshot.call_args.kwargs
-    assert kwargs["seed_date"].isoformat() == "2026-06-11"
-    assert kwargs["run_id"] == "trace-abc123:2026-06-11"
+    assert kwargs["seed_date"].isoformat() == "2026-06-12"
+    assert kwargs["run_id"] == "trace-abc123:2026-06-12"
     assert kwargs["trace_id"] == "trace-abc123"
     assert kwargs["generated_at"] == fixed_now
 

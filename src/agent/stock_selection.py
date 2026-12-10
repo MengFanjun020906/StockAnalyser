@@ -2342,7 +2342,7 @@ def _run_candidate_discovery_tool(
             _emit(
                 ctx.progress_callback,
                 "selection_seed_pool_built",
-                payload=_compact_seed_pool_build_result(seed_pool_result),
+                payload=_compact_seed_pool_build_result(seed_pool_result, seed_date=today_str),
             )
             seed_count_for_timeout = max(1, len(getattr(seed_pool_result, "seeds", []) or []))
             committee_timeout_s = max(
@@ -2417,7 +2417,7 @@ def _run_candidate_discovery_tool(
                         "packets": payload.get("seed_fact_packets") if isinstance(payload.get("seed_fact_packets"), list) else [],
                     },
                 )
-            _persist_seed_pool_quality_snapshot(ctx=ctx, payload=payload, today=today_str)
+            _persist_seed_pool_quality_snapshot(ctx=ctx, payload=payload)
             _emit(
                 ctx.progress_callback,
                 "selection_seed_gate_done",
@@ -3412,13 +3412,14 @@ def _compact_negative_conclusion_reasons(value: Any, *, limit: int = 40) -> List
     return compact
 
 
-def _compact_seed_pool_build_result(build_result: Any) -> Dict[str, Any]:
+def _compact_seed_pool_build_result(build_result: Any, *, seed_date: Optional[str] = None) -> Dict[str, Any]:
     seeds = list(getattr(build_result, "seeds", []) or [])
     total_limit = int(getattr(build_result, "total_limit", 0) or len(seeds) or 0)
     return _sanitize_non_finite_numbers({
         "status": "ok",
         "phase": "built",
-        "seed_pool_summary": _summarize_seed_items(seeds, total_limit=total_limit),
+        "seed_date": seed_date,
+        "seed_pool_summary": _summarize_seed_items(seeds, total_limit=total_limit, seed_date=seed_date),
         "seed_pool_diagnostics": _compact_seed_pool_diagnostics(getattr(build_result, "diagnostics", []) or []),
         "seed_pool_hard_exclusion": getattr(build_result, "hard_exclusion", {}) or {},
         "seed_source_quality": getattr(build_result, "source_quality", {}) or {},
@@ -3449,7 +3450,7 @@ def _compact_seed_gate_result(seed_result: Dict[str, Any]) -> Dict[str, Any]:
     })
 
 
-def _persist_seed_pool_quality_snapshot(*, ctx: SelectionRunContext, payload: Dict[str, Any], today: str) -> None:
+def _persist_seed_pool_quality_snapshot(*, ctx: SelectionRunContext, payload: Dict[str, Any]) -> None:
     """Persist seed-pool quality snapshot without breaking the selection chain."""
     try:
         from src.services.seed_pool_quality_service import (
@@ -3459,17 +3460,14 @@ def _persist_seed_pool_quality_snapshot(*, ctx: SelectionRunContext, payload: Di
         )
 
         generated_at = datetime.now()
-        try:
-            today_date = datetime.strptime(str(today), "%Y%m%d").date()
-        except Exception:
-            today_date = None
+        effective_date = effective_seed_pool_date(generated_at)
         seed_date = infer_seed_pool_snapshot_date(payload)
         if seed_date is None:
-            seed_date = today_date or effective_seed_pool_date(generated_at)
-            if today_date is not None:
-                effective_date = effective_seed_pool_date(generated_at)
-                if seed_date == generated_at.date() and effective_date < seed_date:
-                    seed_date = effective_date
+            seed_date = effective_date
+        else:
+            # Some seed sources still carry the previous day's freshness. The
+            # snapshot belongs to the selection as-of day, not the stale source.
+            seed_date = max(seed_date, effective_date)
         snapshot_run_id = f"{ctx.run_id}:{seed_date.isoformat()}" if seed_date else ctx.run_id
         if str(ctx.run_id or "").startswith("trace-"):
             snapshot_trace_id = str(ctx.run_id)
@@ -3494,7 +3492,12 @@ def _persist_seed_pool_quality_snapshot(*, ctx: SelectionRunContext, payload: Di
         )
 
 
-def _summarize_seed_items(seeds: Sequence[Any], *, total_limit: int) -> Dict[str, Any]:
+def _summarize_seed_items(
+    seeds: Sequence[Any],
+    *,
+    total_limit: int,
+    seed_date: Optional[str] = None,
+) -> Dict[str, Any]:
     source_counts: Dict[str, int] = {}
     dimension_counts: Dict[str, int] = {}
     preview: List[Dict[str, Any]] = []
@@ -3526,6 +3529,7 @@ def _summarize_seed_items(seeds: Sequence[Any], *, total_limit: int) -> Dict[str
                 "trigger_signals": trigger_signals[:4],
             })
     return {
+        "seed_date": seed_date,
         "seed_count": len(seeds),
         "seed_sources": source_counts,
         "signal_dimensions": dimension_counts,

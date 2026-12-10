@@ -99,7 +99,9 @@
 | `max_hold_days` | 成交后最长持有交易日数，默认 30 |
 | `parse_status` | `ok`、`partial`、`failed`，解析失败不得静默丢弃 |
 
-`entry_rule` 由 `execution_mode` 推断，且必须如实映射：`immediate_open → immediate`、`conditional_open → conditional`、`breakout* → breakout`、`pullback* → pullback`、`wait/plain_wait/monitor → unknown`。`conditional_open` 是有条件限价单，不得标成 `immediate`。
+`entry_rule` 优先从报告选中的定价场景推断：`selected_scenario` 为 `*Breakout*` → `breakout`，`*Pullback*` / `*Reversion*` → `pullback`；否则看 `execution_mode`（`immediate_open → immediate`、`breakout* → breakout`、`pullback* → pullback`），再从 `entry_condition` 文本顺序识别“突破/站上”与“回踩/回落”等关键词。`conditional_open` 是有条件限价单，不得标成 `immediate`。
+
+入场区间与止损优先取报告选中定价场景的结构化字段（`scenarios[selected_scenario].entry_zone` / `stop_loss`），自由文本仅作兜底；不得把 RSI 区间（如“RSI6 回到 60-70”）、平均成本（如“平均成本约 120.44”）等非入场数字当成交易点位。
 
 历史 Trace 中部分点位是自然语言，第一版可以做 best-effort 解析，但必须保留 `parse_status`、`parse_warnings` 与 `trade_plan_adjustments`。后续应推动点位计算层直接输出结构化数值字段，减少自然语言解析误差。
 
@@ -115,15 +117,23 @@
 
 严格 AI 入场策略 `strict_ai_entry`：
 
-1. 如果有入场区间：
+1. 回踩/限价计划（`entry_rule != breakout`），如果有入场区间：
    - 当日 `low <= entry_zone_low`，视为限价买单触发。
    - 成交价取 `min(entry_zone_low, 当日 open)`：正常触及按下沿成交，跳空低开按更优的开盘价成交。
    - `entry_zone_high` 只描述可接受区间上沿，不作为成交价。
-2. 如果只有单一入场价：
-   - 当日 `low <= entry_price`，按 `min(entry_price, 当日 open)` 成交。
-3. 如果是立即开仓：
+2. 突破计划（`entry_rule == breakout`）：
+   - 必须先等 `high >= entry_zone_low`（价格向上触及区间），才视为突破买入触发。
+   - 成交价取 `max(entry_zone_low, 当日 open)`：正常触及按下沿成交，跳空高开按开盘价成交。
+   - 价格未向上触及区间时标记 `not_filled`，不得因为价格低于区间就按更低价格成交。
+3. 如果只有单一入场价：
+   - 回踩计划按 `min(entry_price, 当日 open)` 成交；突破计划按 `max(entry_price, 当日 open)` 成交。
+4. 如果是立即开仓：
    - 按下一交易日开盘价成交。
-4. 如果超过 `entry_expiry_days=5` 仍未触发：
+5. 成交后校验计划仍可执行：
+   - 成交价 `<= stop_loss_price`（跳空跌破止损）标记 `invalid_trade_plan` / `entry_gap_below_stop_loss`。
+   - 成交价 `>= take_profit_price`（跳空高于止盈）标记 `invalid_trade_plan` / `entry_gap_above_take_profit`。
+   - 无效计划不计入成交后胜率，也不得把旧止损/止盈价当成出场价制造虚假盈利。
+6. 如果超过 `entry_expiry_days=5` 仍未触发：
    - 标记为 `not_filled`。
    - 不计入成交后胜率，但计入成交率和错失收益。
 
@@ -177,9 +187,9 @@ close_to_close_return_20d 决策后 20 日收盘收益
 
 如果 `strict_ai_entry` 的 `fill_rate` 很低，但这些机会成本长期为正，说明 AI 选股可能有效，问题集中在入场点位过保守。
 
-## 四套对照策略
+## 五套对照策略
 
-每条 `TradePlan` 同时跑四套策略。
+每条 `TradePlan` 同时跑五套策略。
 
 ### 1. strict_ai_entry
 
@@ -231,6 +241,16 @@ elastic_entry_high = entry_zone_high * 1.02
 - 识别“强势股不给回踩”的情况。
 - 如果 breakout 表现好，后续报告应要求 AI 输出“回踩买点 + 突破买点”双路径。
 
+### 5. strict_entry_hold
+
+使用与 `strict_ai_entry` 完全相同的入场规则，但成交后不设置止盈止损，一直持有到 30 个交易日窗口结束（行情不足时按最后一个可用交易日收盘价退出）。
+
+用途：
+
+- 衡量“买点本身”带来的原始涨跌，剥离止损止盈对结果的裁剪。
+- 若 `strict_entry_hold` 明显优于 `strict_ai_entry`，说明止损过紧、洗盘过多；若明显更差，说明止损在保护本金。
+- 该策略不处理并发持仓，也不代表组合收益。
+
 ## 结果解释
 
 建议按以下规则解释结果：
@@ -240,7 +260,7 @@ elastic_entry_high = entry_zone_high * 1.02
 | `strict_ai_entry.fill_rate` 低，`next_open_baseline.avg_pnl` 高 | AI 选股有效，但入场太保守 |
 | `strict_ai_entry.fill_rate` 低，`atr_elastic_entry.pnl` 高 | 需要放宽入场区间，优先引入 ATR 弹性入场 |
 | `breakout_fallback_entry.pnl` 高，strict 未成交多 | 强势票缺少突破追随脚本 |
-| 四套策略都差 | 选股质量或止损止盈结构有问题 |
+| 五套策略都差 | 选股质量或止损止盈结构有问题 |
 | strict 胜率高但 fill_rate 极低 | 交易脚本过窄，不能只宣传胜率 |
 
 最终报告中必须把成交率和胜率并列展示，避免形成“只看买到的样本，所以胜率很高”的幸存者偏差。
@@ -278,7 +298,8 @@ data/agent_reviews/insights/agent_entry_execution_backtest.md
     },
     "next_open_baseline": {},
     "atr_elastic_entry": {},
-    "breakout_fallback_entry": {}
+    "breakout_fallback_entry": {},
+    "strict_entry_hold": {}
   },
   "missed_opportunity": {},
   "warnings": []
@@ -337,7 +358,8 @@ tests/test_agent_entry_execution_backtest_service.py
 ```text
 GET /api/v1/agent-entry-execution-backtests
 POST /api/v1/agent-entry-execution-backtests/rebuild
-POST /api/v1/agent-entry-execution-backtests/minute-bars/sync
+POST /api/v1/agent-entry-execution-backtests/minute-bars/sync-jobs
+GET  /api/v1/agent-entry-execution-backtests/minute-bars/sync-jobs/{job_id}
 apps/dsa-web/src/pages/AgentEntryExecutionBacktestsPage.tsx
 ```
 
@@ -345,9 +367,10 @@ apps/dsa-web/src/pages/AgentEntryExecutionBacktestsPage.tsx
 
 - 从 `entry_execution_backtest.jsonl` 读取样本，不重跑 Agent。
 - 通过“重建样本”按钮从本地 Trace 与本地 `StockDaily` 刷新 JSONL。
-- 通过“同步历史分钟线至最新”按钮扫描全部历史最终报告标的，从各自决策日期开始补齐 baostock 分钟 K 回测窗口，窗口上限为当前最新可用日期；写入 `stock_minute_bars` 后自动重建 JSONL，页面的决策日期筛选不限制同步范围。
+- 通过“同步历史分钟线至最新”按钮创建异步任务：扫描全部历史最终报告标的，从各自决策日期开始补齐 baostock 分钟 K 回测窗口，窗口上限为当前最新可用交易日；已覆盖到最新交易日的标的直接跳过，只补缺失尾部，写入 `stock_minute_bars` 后自动重建 JSONL。前端轮询任务进度，避免长请求超时。
 - 展示严格 AI 入场成交率。
-- 展示 `strict_ai_entry`、`next_open_baseline`、`atr_elastic_entry`、`breakout_fallback_entry` 四套策略平均收益。
+- 展示 `strict_ai_entry`、`next_open_baseline`、`atr_elastic_entry`、`breakout_fallback_entry`、`strict_entry_hold` 五套策略平均收益。
+- 支持「统计起点」筛选（默认 `2026-11-01`），查询与重建只保留该日期之后的样本，早期报告不再进入统计。
 - 表格逐条展示最终报告标的、入场区间、止盈止损、行情粒度、当前策略状态、收益、退出原因和 Trace。
 - 表格内交互日 K 默认只标注当前策略的入场/出场点，并在图下展示图例；`next_open_baseline` 等对照策略保留在汇总指标和策略切换里，避免多个策略点位叠在同一张小图上造成误读。
 
