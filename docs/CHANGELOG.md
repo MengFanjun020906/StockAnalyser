@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [新功能] 支持通过 `DATABASE_URL` 接入 PostgreSQL：新增 `psycopg[binary]` 驱动依赖，`docker/docker-compose.yml` 增加 `postgres` profile（PostgreSQL 16、健康检查、`postgres_data` 数据卷），并同步 `.env.example` 与 `docs/deployment/DEPLOY.md`；未配置时继续使用 SQLite，本地与 CI 行为不变。
+
 - [文档] README 回测快照同步为最新入场执行回测口径：统计起点 2026-11-01、五套策略单笔平均收益与满仓连乘诊断值、计划校验/去重规则和分钟线优先的数据来源。
 - [改进] 统一 K 线读取口径：种子池评估、图表与候选指标优先读取主库 `stock_daily`（未复权现价），仅在主库无数据时回退 Sequoia 缓存，并对回退数据按主库重叠价做现价换算，避免同一标的在选股与图表中价格差数倍。
 - [修复] 入场执行回测新增交易计划致命校验：做多计划止损价必须低于入场区间下沿、止盈价必须高于入场区间上沿，否则标记 `invalid_stop_loss_relation` / `invalid_take_profit_relation` 并跳过，避免入场即止损的 0% PnL 噪声样本进入统计。
