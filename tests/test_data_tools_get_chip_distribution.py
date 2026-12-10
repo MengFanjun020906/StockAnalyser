@@ -103,6 +103,9 @@ class TestGetChipDistributionContract(unittest.TestCase):
         with patch(
             "src.agent.tools.data_tools._get_fetcher_manager",
             return_value=_DummyManagerOk(),
+        ), patch(
+            "src.agent.tools.data_tools._query_tushare_chip_distribution",
+            return_value={"status": "failed", "errors": [], "source_chain": []},
         ):
             result = _handle_get_chip_distribution("600519")
 
@@ -160,6 +163,9 @@ class TestGetChipDistributionContract(unittest.TestCase):
         ), patch(
             "src.config.get_config",
             return_value=SimpleNamespace(enable_chip_distribution=True, tushare_token="test-token"),
+        ), patch(
+            "data_provider.tushare_client.get_tushare_runtime_health",
+            return_value={"available": True, "status": "configured"},
         ), patch("src.agent.tools.data_tools._query_tushare_chip_distribution", return_value=fast_result):
             result = _handle_get_chip_distribution("603418")
 
@@ -175,6 +181,9 @@ class TestGetChipDistributionContract(unittest.TestCase):
         ), patch(
             "src.config.get_config",
             return_value=SimpleNamespace(enable_chip_distribution=True, tushare_token="test-token"),
+        ), patch(
+            "data_provider.tushare_client.get_tushare_runtime_health",
+            return_value={"available": True, "status": "configured"},
         ), patch(
             "src.agent.tools.data_tools._query_tushare_chip_distribution",
             side_effect=lambda _code: (time.sleep(0.2) or {"status": "ok"}),

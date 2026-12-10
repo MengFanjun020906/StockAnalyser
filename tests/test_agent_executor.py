@@ -2467,11 +2467,13 @@ class TestBuildUserMessage(unittest.TestCase):
         )
 
         executor = AgentExecutor(registry, adapter, max_steps=3)
-        result = executor.chat(
-            "我持有 600519，适合继续拿长线吗？",
-            session_id="test-debate",
-            context={"stock_code": "600519", "agent_user_context": context},
-        )
+        # Keep these debate-format tests independent of live price-plan data/DB state.
+        with patch.object(AgentExecutor, "_prepare_price_plan_for_debate", return_value=None):
+            result = executor.chat(
+                "我持有 600519，适合继续拿长线吗？",
+                session_id="test-debate",
+                context={"stock_code": "600519", "agent_user_context": context},
+            )
 
         self.assertTrue(result.success)
         self.assertIn("## 对抗式辩论裁决", result.content)
@@ -2529,11 +2531,13 @@ class TestBuildUserMessage(unittest.TestCase):
             )
         )
 
-        result = AgentExecutor(registry, adapter, max_steps=3).chat(
-            "分析 600519 是否适合买入",
-            session_id="test-debate-fallback",
-            context={"stock_code": "600519", "agent_user_context": context},
-        )
+        executor = AgentExecutor(registry, adapter, max_steps=3)
+        with patch.object(AgentExecutor, "_prepare_price_plan_for_debate", return_value=None):
+            result = executor.chat(
+                "分析 600519 是否适合买入",
+                session_id="test-debate-fallback",
+                context={"stock_code": "600519", "agent_user_context": context},
+            )
 
         self.assertTrue(result.success)
         self.assertEqual(result.content, primary_report)
@@ -2644,11 +2648,13 @@ class TestBuildUserMessage(unittest.TestCase):
             )
         )
 
-        result = AgentExecutor(registry, adapter, max_steps=3).chat(
-            "天通股份可以加仓吗",
-            session_id="test-short-report-repair",
-            context={"stock_code": "600330", "agent_user_context": context},
-        )
+        executor = AgentExecutor(registry, adapter, max_steps=3)
+        with patch.object(AgentExecutor, "_prepare_price_plan_for_debate", return_value=None):
+            result = executor.chat(
+                "天通股份可以加仓吗",
+                session_id="test-short-report-repair",
+                context={"stock_code": "600330", "agent_user_context": context},
+            )
 
         self.assertTrue(result.success)
         self.assertTrue(result.content.startswith(repaired_report))
