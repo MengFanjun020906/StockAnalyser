@@ -391,6 +391,82 @@ describe('AgentTracePage', () => {
     })));
   });
 
+  it('renders a multi-round session as a conversation with earlier questions and answers', async () => {
+    mocks.getAccounts.mockResolvedValue({ accounts: [] });
+    mocks.getTraceSession.mockResolvedValue({
+      id: 'trace-chat',
+      run_id: 'run-2',
+      createdAt: '2026-12-07T18:51:06',
+      message: '帮我选一下明天的股票',
+      stockCode: '',
+      status: 'success',
+      result: { success: true, session_id: 'trace-chat', content: '第二轮回答：候选池结论', tool_calls: [], events: [] },
+    });
+    mocks.listTraceThreads.mockResolvedValue({
+      threads: [{
+        session_id: 'trace-chat',
+        title: '帮我选一下明天的股票',
+        round_count: 2,
+        latest_status: 'success',
+        latest_run_id: 'run-2',
+        created_at: '2026-12-02T15:18:35',
+        last_active: '2026-12-07T18:51:06',
+        runs: [
+          {
+            run_id: 'run-1',
+            session_id: 'trace-chat',
+            created_at: '2026-12-02T15:18:35',
+            message: '002475分析一下',
+            stock_code: '',
+            account_id: null,
+            status: 'success',
+            artifact_dir: '/tmp/run-1',
+          },
+          {
+            run_id: 'run-2',
+            session_id: 'trace-chat',
+            created_at: '2026-12-07T18:51:06',
+            message: '帮我选一下明天的股票',
+            stock_code: '',
+            account_id: null,
+            status: 'success',
+            artifact_dir: '/tmp/run-2',
+          },
+        ],
+      }],
+    });
+    mocks.getTraceRun.mockImplementation(async (runId: string) => ({
+      id: runId,
+      run_id: runId,
+      createdAt: '2026-12-02T15:18:35',
+      message: runId === 'run-1' ? '002475分析一下' : '帮我选一下明天的股票',
+      stockCode: '',
+      status: 'success',
+      result: {
+        success: true,
+        session_id: 'trace-chat',
+        content: runId === 'run-1' ? '第一轮报告正文' : '第二轮报告正文',
+        tool_calls: [],
+        events: [],
+      },
+    }));
+
+    renderPage('/agent-trace/trace-chat');
+
+    expect(await screen.findByLabelText('会话记录')).toBeInTheDocument();
+    expect(screen.queryByText('第一轮报告正文')).not.toBeInTheDocument();
+    expect(screen.getAllByText('本轮分析已完成，报告不在对话中展开。').length).toBeGreaterThan(0);
+    expect(screen.getByLabelText('查看第 1 轮完整 Trace')).toBeInTheDocument();
+    expect(screen.getAllByText('002475分析一下').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('帮我选一下明天的股票').length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByLabelText('查看第 1 轮报告'));
+    expect(await screen.findByText('第一轮报告正文')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '开启新对话' }));
+    await waitFor(() => expect(screen.queryByLabelText('会话记录')).not.toBeInTheDocument());
+  });
+
   it('preserves an edited question when runtime configuration arrives after history', async () => {
     let finishConfig!: (value: unknown) => void;
     mocks.getRuntimeConfig.mockReturnValue(new Promise((resolve) => { finishConfig = resolve; }));
@@ -2177,6 +2253,11 @@ describe('AgentTracePage', () => {
                     { code: '600002', name: '测试二', source: 'alphasift', priority_score: 91, trigger_signals: [{ summary: '质量修复' }] },
                   ],
                 },
+                seed_fact_packets: [
+                  { code: '600001', name: '测试一', recall_sources: ['daily_screener'], flags: [{ summary: '放量突破' }] },
+                  { code: '600002', name: '测试二', recall_sources: ['alphasift'], flags: [{ summary: '质量修复' }] },
+                  { code: '600004', name: '完整种子', recall_sources: ['sequoia'], flags: [{ summary: '补充种子' }] },
+                ],
                 thesis_desk_packets: [
                   {
                     expert: 'early_turn_desk',
@@ -2259,7 +2340,9 @@ describe('AgentTracePage', () => {
 
     expect(await screen.findByText('P4 四席位可观察性')).toBeInTheDocument();
     expect(screen.getByText('Seed 20')).toBeInTheDocument();
-    expect(screen.getByText('Seed Preview (2 / 20)')).toBeInTheDocument();
+    expect(screen.getByText('Seed Preview (3 / 20)')).toBeInTheDocument();
+    expect(screen.getByText('600004')).toBeInTheDocument();
+    expect(screen.getByText('完整种子')).toBeInTheDocument();
     expect(screen.getByText('低位启动席')).toBeInTheDocument();
     expect(screen.getByText('动量席')).toBeInTheDocument();
     expect(screen.getByText('质量修复席')).toBeInTheDocument();

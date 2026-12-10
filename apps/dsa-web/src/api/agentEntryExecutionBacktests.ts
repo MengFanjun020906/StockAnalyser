@@ -86,6 +86,7 @@ export type EntryExecutionDailyBar = {
 
 export type EntryExecutionBacktestSummary = {
   total?: number;
+  duplicateSignalRows?: number;
   fillRatePct?: number;
   strategyCounts?: Record<string, number>;
   statusCounts?: Record<string, number>;
@@ -171,12 +172,27 @@ export type EntryExecutionMinuteSyncResult = {
   symbolCount?: number;
   fetchedSymbols?: number;
   skippedSymbols?: number;
+  coveredSymbols?: number;
   failedSymbols?: number;
   fetchedRows?: number;
   writtenRows?: number;
   frequency?: string;
   adjustflag?: string;
   items?: EntryExecutionMinuteSyncItem[];
+};
+
+export type EntryExecutionMinuteSyncJob = {
+  jobId: string;
+  jobType: string;
+  status: string;
+  progress?: number;
+  result?: EntryExecutionMinuteSyncResponse | null;
+  request?: Record<string, unknown> | null;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  createdAt?: string | null;
+  startedAt?: string | null;
+  finishedAt?: string | null;
 };
 
 export type EntryExecutionMinuteSyncResponse = {
@@ -188,6 +204,7 @@ export type EntryExecutionBacktestFilters = {
   strategy?: string;
   symbol?: string;
   decisionDate?: string;
+  startDate?: string;
   page?: number;
   pageSize?: number;
   limit?: number;
@@ -195,6 +212,7 @@ export type EntryExecutionBacktestFilters = {
 
 export type EntryExecutionBacktestRebuildOptions = {
   limit?: number;
+  startDate?: string;
 };
 
 export type EntryExecutionMinuteSyncOptions = {
@@ -215,6 +233,10 @@ const strategyKeyAliases: Record<string, EntryExecutionStrategyName> = {
   atr_elastic_entry: 'atr_elastic_entry',
   breakoutFallbackEntry: 'breakout_fallback_entry',
   breakout_fallback_entry: 'breakout_fallback_entry',
+  strictEntryHold: 'strict_entry_hold',
+  strict_entry_hold: 'strict_entry_hold',
+  deterministicPricePlan: 'deterministic_price_plan',
+  deterministic_price_plan: 'deterministic_price_plan',
 };
 
 const statusKeyAliases: Record<string, string> = {
@@ -266,6 +288,7 @@ export const agentEntryExecutionBacktestsApi = {
         strategy: filters.strategy || undefined,
         symbol: filters.symbol || undefined,
         decision_date: filters.decisionDate || undefined,
+        start_date: filters.startDate || undefined,
         page: filters.page ?? 1,
         page_size: filters.pageSize ?? 20,
         limit: filters.limit ?? 300,
@@ -290,9 +313,33 @@ export const agentEntryExecutionBacktestsApi = {
     const response = await apiClient.post<Record<string, unknown>>('/api/v1/agent-entry-execution-backtests/rebuild', undefined, {
       params: {
         limit: options.limit ?? 300,
+        start_date: options.startDate || undefined,
       },
     });
     return toCamelCase<EntryExecutionBacktestBuildResult>(response.data);
+  },
+
+  createMinuteSyncJob: async (options: EntryExecutionMinuteSyncOptions = {}): Promise<EntryExecutionMinuteSyncJob> => {
+    const response = await apiClient.post<Record<string, unknown>>('/api/v1/agent-entry-execution-backtests/minute-bars/sync-jobs', undefined, {
+      params: {
+        limit: options.limit,
+        decision_date: options.decisionDate || undefined,
+        symbol: options.symbol || undefined,
+        frequency: options.frequency ?? '5',
+        adjustflag: options.adjustflag ?? '3',
+        rebuild: options.rebuild ?? true,
+      },
+      timeout: 30000,
+    });
+    return toCamelCase<EntryExecutionMinuteSyncJob>(response.data);
+  },
+
+  getMinuteSyncJob: async (jobId: string): Promise<EntryExecutionMinuteSyncJob> => {
+    const response = await apiClient.get<Record<string, unknown>>(
+      `/api/v1/agent-entry-execution-backtests/minute-bars/sync-jobs/${encodeURIComponent(jobId)}`,
+      { timeout: 30000 },
+    );
+    return toCamelCase<EntryExecutionMinuteSyncJob>(response.data);
   },
 
   syncMinuteBars: async (options: EntryExecutionMinuteSyncOptions = {}): Promise<EntryExecutionMinuteSyncResponse> => {

@@ -2,7 +2,7 @@ import type React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as echarts from 'echarts';
 import { Activity, BarChart3, CalendarDays, ChevronLeft, ChevronRight, CloudDownload, Database, Filter, GitCompareArrows, Percent, RefreshCw, Search } from 'lucide-react';
-import { agentEntryExecutionBacktestsApi, type EntryExecutionBacktestBuildResult, type EntryExecutionBacktestResponse, type EntryExecutionBacktestRow, type EntryExecutionDailyBar, type EntryExecutionMinuteSyncResponse, type EntryExecutionStrategyMetrics, type EntryExecutionStrategyResult, type EntryExecutionTradePlan } from '../api/agentEntryExecutionBacktests';
+import { agentEntryExecutionBacktestsApi, type EntryExecutionBacktestBuildResult, type EntryExecutionBacktestResponse, type EntryExecutionBacktestRow, type EntryExecutionDailyBar, type EntryExecutionMinuteSyncJob, type EntryExecutionMinuteSyncResponse, type EntryExecutionStrategyMetrics, type EntryExecutionStrategyResult, type EntryExecutionTradePlan } from '../api/agentEntryExecutionBacktests';
 import type { ParsedApiError } from '../api/error';
 import { getParsedApiError } from '../api/error';
 import {
@@ -30,6 +30,7 @@ const strategyOptions = [
   'next_open_baseline',
   'atr_elastic_entry',
   'breakout_fallback_entry',
+  'strict_entry_hold',
 ];
 const comparisonStrategies = strategyOptions.filter((item) => item);
 
@@ -38,6 +39,7 @@ const strategyLabels: Record<string, string> = {
   next_open_baseline: '次日开盘',
   atr_elastic_entry: 'ATR 弹性',
   breakout_fallback_entry: '突破跟随',
+  strict_entry_hold: '买入持有（无止损止盈）',
 };
 
 const klineLegendItems = [
@@ -65,6 +67,12 @@ const reasonLabels: Record<string, string> = {
   entry_timeout: '入场窗口未触发',
   missing_entry_zone: '缺少入场区间',
   breakout_not_hit: '突破未触发',
+  stop_loss: '止损',
+  take_profit: '止盈',
+  timeout_exit: '持有到期',
+  ambiguous_stop_first: '同柱止损优先',
+  entry_gap_below_stop_loss: '跳空跌破止损',
+  entry_gap_above_take_profit: '跳空高于止盈',
 };
 
 function fmtPct(value?: number | null): string {
@@ -145,8 +153,8 @@ const StrategyBars: React.FC<{ summary: EntryExecutionBacktestResponse['summary'
     0.01,
   );
   return (
-    <SectionCard title="四套策略平均收益" description="按当前日期与筛选结果汇总">
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+    <SectionCard title="各策略平均收益" description="按当前日期与筛选结果汇总">
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
         {comparisonStrategies.map((strategy) => {
           const value = avg[strategy];
           const hasValue = value != null && Number.isFinite(Number(value));
@@ -200,8 +208,8 @@ const SystemMetricsOverview: React.FC<{
     >
       <div className="grid gap-3 md:grid-cols-4">
         <StatCard
-          label="最佳策略累计 PnL"
-          value={fmtPct(headline.bestCompoundedPnlPct)}
+          label="最佳策略平均单笔 PnL"
+          value={fmtPct(headline.bestAvgPnlPct)}
           hint={`${strategyLabels[bestStrategy] || bestStrategy} · ${fmtCount(bestMetrics.filled)} 笔成交`}
           icon={<BarChart3 className="h-4 w-4" />}
           tone="primary"
@@ -213,8 +221,8 @@ const SystemMetricsOverview: React.FC<{
           icon={<Percent className="h-4 w-4" />}
         />
         <StatCard
-          label="当前策略累计 PnL"
-          value={fmtPct(selectedMetrics.compoundedPnlPct)}
+          label="当前策略平均单笔 PnL"
+          value={fmtPct(selectedMetrics.avgPnlPct)}
           hint={strategyLabels[selectedStrategy] || selectedStrategy}
           icon={<GitCompareArrows className="h-4 w-4" />}
         />
@@ -234,7 +242,7 @@ const SystemMetricsOverview: React.FC<{
               <th className="ds-table-num">成交/样本</th>
               <th className="ds-table-num">成交率</th>
               <th className="ds-table-num">胜率</th>
-              <th className="ds-table-num">累计 PnL</th>
+              <th className="ds-table-num">满仓连乘 PnL</th>
               <th className="ds-table-num">平均 PnL</th>
               <th className="ds-table-num">中位 PnL</th>
               <th className="ds-table-num">最好/最差</th>
@@ -261,6 +269,12 @@ const SystemMetricsOverview: React.FC<{
           </tbody>
         </table>
       </div>
+      <p className="mt-2 text-[11px] leading-relaxed text-muted-text">
+        满仓连乘 PnL：每笔按 100% 资金逐笔复利，未处理并发持仓，不等同组合收益。
+        {(summary.duplicateSignalRows ?? 0) > 0
+          ? ` 已合并同标的同日重复信号 ${fmtCount(summary.duplicateSignalRows)} 条。`
+          : ''}
+      </p>
     </SectionCard>
   );
 };
@@ -645,7 +659,7 @@ const EntryDetailDrawer: React.FC<{
           </div>
 
           <div>
-            <h3 className={heading}>四套策略结果</h3>
+            <h3 className={heading}>各策略结果</h3>
             <div className="overflow-x-auto rounded-lg border border-border">
               <table className="ds-table min-w-[520px]">
                 <thead>
@@ -697,11 +711,13 @@ const AgentEntryExecutionBacktestsPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [rebuilding, setRebuilding] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [syncJob, setSyncJob] = useState<EntryExecutionMinuteSyncJob | null>(null);
   const [buildResult, setBuildResult] = useState<EntryExecutionBacktestBuildResult | null>(null);
   const [syncResult, setSyncResult] = useState<EntryExecutionMinuteSyncResponse | null>(null);
   const [strategy, setStrategy] = useState('');
   const [symbol, setSymbol] = useState('');
   const [decisionDate, setDecisionDate] = useState('');
+  const [startDate, setStartDate] = useState('2026-11-01');
   const [hasAutoSelectedDate, setHasAutoSelectedDate] = useState(false);
   const [page, setPage] = useState(1);
   const [activeRow, setActiveRow] = useState<EntryExecutionBacktestRow | null>(null);
@@ -714,6 +730,7 @@ const AgentEntryExecutionBacktestsPage: React.FC = () => {
         strategy: strategy || undefined,
         symbol: symbol.trim() || undefined,
         decisionDate: decisionDate || undefined,
+        startDate: startDate || undefined,
         page,
         pageSize: PAGE_SIZE,
         limit: 300,
@@ -724,13 +741,13 @@ const AgentEntryExecutionBacktestsPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [decisionDate, page, strategy, symbol]);
+  }, [decisionDate, page, startDate, strategy, symbol]);
 
   const rebuildData = useCallback(async () => {
     setRebuilding(true);
     setError(null);
     try {
-      const result = await agentEntryExecutionBacktestsApi.rebuild({ limit: 300 });
+      const result = await agentEntryExecutionBacktestsApi.rebuild({ limit: 300, startDate: startDate || undefined });
       setBuildResult(result);
       await loadData();
     } catch (err) {
@@ -738,18 +755,34 @@ const AgentEntryExecutionBacktestsPage: React.FC = () => {
     } finally {
       setRebuilding(false);
     }
-  }, [loadData]);
+  }, [loadData, startDate]);
 
   const syncMinuteBars = useCallback(async () => {
     setSyncing(true);
     setError(null);
+    setSyncJob(null);
     try {
-      const result = await agentEntryExecutionBacktestsApi.syncMinuteBars({
+      let job = await agentEntryExecutionBacktestsApi.createMinuteSyncJob({
         symbol: symbol.trim() || undefined,
         frequency: '5',
         adjustflag: '3',
         rebuild: true,
       });
+      setSyncJob(job);
+      const maxPolls = 1800;
+      for (let index = 0; index < maxPolls && (job.status === 'queued' || job.status === 'running'); index += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        job = await agentEntryExecutionBacktestsApi.getMinuteSyncJob(job.jobId);
+        setSyncJob(job);
+      }
+      if (job.status === 'queued' || job.status === 'running') {
+        throw new Error(`分钟线同步仍在后台运行，任务 ${job.jobId}，请稍后刷新查看结果`);
+      }
+      if (job.status === 'failed' || job.status === 'interrupted') {
+        throw new Error(job.errorMessage || '分钟线同步失败');
+      }
+      const result = job.result;
+      if (!result) throw new Error('分钟线同步任务未返回结果');
       setSyncResult(result);
       setBuildResult(result.rebuild ?? null);
       await loadData();
@@ -805,7 +838,7 @@ const AgentEntryExecutionBacktestsPage: React.FC = () => {
                 <Database className="h-4 w-4" />
                 重建样本
               </Button>
-              <Button variant="primary" size="md" onClick={() => void syncMinuteBars()} disabled={loading || rebuilding || syncing} isLoading={syncing} loadingText="同步中">
+              <Button variant="primary" size="md" onClick={() => void syncMinuteBars()} disabled={loading || rebuilding || syncing} isLoading={syncing} loadingText={syncing && typeof syncJob?.progress === 'number' ? `同步中 ${Math.round((syncJob.progress || 0) * 100)}%` : '同步中'}>
                 <CloudDownload className="h-4 w-4" />
                 同步历史分钟线至最新
               </Button>
@@ -814,7 +847,7 @@ const AgentEntryExecutionBacktestsPage: React.FC = () => {
         />
 
         <Card padding="md">
-          <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.2fr)_auto] md:items-end">
+          <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,1.1fr)_auto] md:items-end">
             <Field label="策略视角" htmlFor="entry-strategy-filter">
               <Select
                 id="entry-strategy-filter"
@@ -840,6 +873,19 @@ const AgentEntryExecutionBacktestsPage: React.FC = () => {
                   { value: '', label: '全部日期' },
                   ...availableDates.map((item) => ({ value: item, label: item })),
                 ]}
+              />
+            </Field>
+            <Field label="统计起点" htmlFor="entry-start-date">
+              <Input
+                id="entry-start-date"
+                type="date"
+                value={startDate}
+                onChange={(event) => {
+                  setStartDate(event.target.value);
+                  setDecisionDate('');
+                  setHasAutoSelectedDate(false);
+                  setPage(1);
+                }}
               />
             </Field>
             <Field label="股票代码" htmlFor="entry-symbol-filter">
@@ -869,6 +915,9 @@ const AgentEntryExecutionBacktestsPage: React.FC = () => {
               筛选
             </Button>
           </div>
+          <p className="mt-3 text-[11px] leading-relaxed text-muted-text">
+            分钟线已写入本地数据库；「同步历史分钟线至最新」只补缺失尾部，已覆盖标的会自动跳过。北交所标的（如 920491）不支持 Baostock 分钟线，会使用日线兜底。
+          </p>
         </Card>
 
         {error ? <ApiErrorAlert error={error} /> : null}
@@ -876,7 +925,7 @@ const AgentEntryExecutionBacktestsPage: React.FC = () => {
           <InlineAlert
             variant="success"
             title="分钟线已同步"
-            message={`已同步 ${syncResult.sync.fetchedSymbols ?? 0}/${syncResult.sync.symbolCount ?? 0} 只历史最终报告标的分钟线至最新，拉取 ${syncResult.sync.fetchedRows ?? 0} 根，新增 ${syncResult.sync.writtenRows ?? 0} 根，失败 ${syncResult.sync.failedSymbols ?? 0} 只。`}
+            message={`已同步 ${syncResult.sync.fetchedSymbols ?? 0}/${syncResult.sync.symbolCount ?? 0} 只历史最终报告标的分钟线至最新，跳过已覆盖 ${syncResult.sync.coveredSymbols ?? 0} 只，拉取 ${syncResult.sync.fetchedRows ?? 0} 根，新增 ${syncResult.sync.writtenRows ?? 0} 根，失败 ${syncResult.sync.failedSymbols ?? 0} 只。`}
           />
         ) : null}
         {buildResult ? (
@@ -891,7 +940,7 @@ const AgentEntryExecutionBacktestsPage: React.FC = () => {
           summary={summary}
           selectedStrategy={selectedStrategy}
           title={decisionDate ? '当日总览指标' : '当前筛选总览指标'}
-          description={decisionDate ? `仅统计 ${decisionDate} 的样本；PnL 为逐信号等权复利口径。` : '按当前筛选范围统计；PnL 为逐信号等权复利口径。'}
+          description={decisionDate ? `仅统计 ${decisionDate} 的样本；主指标为平均单笔 PnL，满仓连乘见策略表。` : '按当前筛选范围统计；主指标为平均单笔 PnL，满仓连乘见策略表。'}
         />
 
         <SystemMetricsOverview

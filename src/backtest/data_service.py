@@ -127,6 +127,38 @@ class BacktestDataService:
         self._submit(job_id, "sync_daily_bars", payload)
         return self.get_job(job_id)
 
+    def create_agent_entry_minute_sync_job(
+        self,
+        *,
+        limit: int | None = None,
+        decision_date: date | None = None,
+        symbol: str | None = None,
+        frequency: str = "5",
+        adjustflag: str = "3",
+        rebuild: bool = True,
+    ) -> dict[str, Any]:
+        """Create an async job that syncs Agent-entry minute bars in the background."""
+        if frequency not in {"5", "15", "30", "60"}:
+            raise BacktestValidationError("invalid_frequency", "frequency must be one of 5/15/30/60")
+        if adjustflag not in {"1", "2", "3"}:
+            raise BacktestValidationError("invalid_adjustflag", "adjustflag must be one of 1/2/3")
+        job_id = f"dj-{datetime.now(SHANGHAI).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}"
+        payload = {
+            "limit": limit,
+            "decision_date": decision_date.isoformat() if decision_date else None,
+            "symbol": symbol,
+            "frequency": frequency,
+            "adjustflag": adjustflag,
+            "rebuild": rebuild,
+        }
+        self.repo.create_data_job(
+            job_id=job_id,
+            job_type="agent_entry_minute_sync",
+            request_json=json.dumps(payload, ensure_ascii=True),
+        )
+        self._submit(job_id, "agent_entry_minute_sync", payload)
+        return self.get_job(job_id)
+
     def get_job(self, job_id: str) -> dict[str, Any]:
         job = self.repo.get_data_job(job_id)
         if job is None:
@@ -160,6 +192,10 @@ class BacktestDataService:
             elif job_type == "sync_daily_bars":
                 result = self._run_daily_sync(payload)
                 status = "partial" if result.get("failed_symbols") else "succeeded"
+            elif job_type == "agent_entry_minute_sync":
+                result = self._run_agent_entry_minute_sync(job_id, payload)
+                sync_payload = result.get("sync") or {}
+                status = "partial" if sync_payload.get("failed_symbols") else "succeeded"
             else:
                 raise BacktestValidationError("unsupported_job", f"unsupported job type: {job_type}")
             self.repo.finish_data_job(
@@ -257,6 +293,50 @@ class BacktestDataService:
             "adjustflag": adjustflag,
             "items": items,
         }
+
+    def _run_agent_entry_minute_sync(self, job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Run the incremental Agent-entry minute-bar sync for one background job."""
+        from src.services.agent_entry_execution_backtest_service import (
+            AgentEntryExecutionBacktestService,
+        )
+        from src.services.agent_entry_minute_data_service import AgentEntryMinuteDataService
+
+        raw_decision_date = payload.get("decision_date")
+        decision_date = date.fromisoformat(raw_decision_date) if raw_decision_date else None
+        limit = payload.get("limit")
+        symbol = payload.get("symbol")
+        frequency = str(payload.get("frequency") or "5")
+        adjustflag = str(payload.get("adjustflag") or "3")
+        rebuild = bool(payload.get("rebuild", True))
+
+        def progress_callback(processed: int, total: int, item: dict[str, Any]) -> None:
+            if total <= 0:
+                return
+            try:
+                self.repo.update_data_job_progress(job_id, progress=processed / total)
+            except Exception as exc:
+                logger.debug("Agent entry minute sync progress update failed: %s", exc)
+
+        stock_repo = StockRepository(self.db)
+        sync_result = AgentEntryMinuteDataService(
+            db_manager=self.db,
+            stock_repo=stock_repo,
+        ).sync_for_latest_reports(
+            limit=limit,
+            decision_date=decision_date,
+            symbol=symbol,
+            frequency=frequency,
+            adjustflag=adjustflag,
+            incremental=True,
+            progress_callback=progress_callback,
+        )
+        result: dict[str, Any] = {"sync": sync_result.to_dict()}
+        if rebuild:
+            result["rebuild"] = AgentEntryExecutionBacktestService(
+                db_manager=self.db,
+                stock_repo=stock_repo,
+            ).build_and_write(limit=limit).to_dict()
+        return result
 
     def _run_daily_sync(self, payload: dict[str, Any]) -> dict[str, Any]:
         symbols = self._resolve_symbols(payload)

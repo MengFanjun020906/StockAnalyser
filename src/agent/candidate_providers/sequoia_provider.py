@@ -23,6 +23,7 @@ import pandas as pd
 
 from src.data.stock_index_loader import get_index_stock_name
 from src.data.stock_mapping import STOCK_NAME_MAP, is_meaningful_stock_name
+from src.services.sequoia_price_rebaser import resolve_sequoia_cash_price_factors
 
 logger = logging.getLogger(__name__)
 
@@ -219,7 +220,8 @@ class SequoiaCandidateProvider:
         df = df.dropna(subset=["symbol", "date", "close"])
         df = df[df["symbol"].str.fullmatch(r"\d{6}", na=False)]
         df = df[df["volume"].fillna(0) > 0]
-        return df.sort_values(["symbol", "date"]).reset_index(drop=True)
+        df = df.sort_values(["symbol", "date"]).reset_index(drop=True)
+        return _rebase_ohlc_to_cash_scale(df)
 
     def _run_strategy(self, strategy_name: str, bars: pd.DataFrame) -> List[Dict[str, Any]]:
         if strategy_name == "rps_breakout":
@@ -238,6 +240,34 @@ class SequoiaCandidateProvider:
             if candidate:
                 candidates.append(candidate)
         return candidates
+
+
+def _rebase_ohlc_to_cash_scale(df: pd.DataFrame) -> pd.DataFrame:
+    """Align Sequoia 后复权 OHLC with main-DB cash prices.
+
+    Candidate metrics expose absolute prices (MA/BOLL/20 日高点), so they must
+    use the same cash-price scale as the main ``stock_daily`` K-line source.
+    Strategy signals are ratio-based and unaffected by the uniform rescale.
+    """
+
+    if df.empty:
+        return df
+    recent_dates = sorted(df["date"].dropna().unique())[-10:]
+    recent = df[df["date"].isin(recent_dates)]
+    closes_by_symbol = {
+        str(symbol): dict(zip(group["date"].dt.strftime("%Y-%m-%d"), group["close"]))
+        for symbol, group in recent.groupby("symbol", sort=False)
+    }
+    factors = resolve_sequoia_cash_price_factors(closes_by_symbol, max_overlap_dates=10)
+    if not factors:
+        return df
+    factor_series = df["symbol"].map(factors)
+    if factor_series.isna().all():
+        return df
+    for col in ("open", "high", "low", "close"):
+        df[col] = df[col] / factor_series.fillna(1.0)
+    logger.debug("Sequoia candidate bars rebased to cash scale: %d symbols", len(factors))
+    return df
 
 
 def _default_db_path() -> str:

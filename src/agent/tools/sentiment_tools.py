@@ -10,11 +10,20 @@ from __future__ import annotations
 import logging
 import math
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from src.agent.tools.registry import ToolDefinition, ToolParameter
 
 logger = logging.getLogger(__name__)
+
+# The snapshot aggregates several network-bound sources. Run them in parallel
+# with one shared budget so a single slow provider cannot consume the whole
+# Agent tool timeout and return nothing.
+_SENTIMENT_SNAPSHOT_BUDGET_SECONDS = 15.0
+_GLOBAL_RISK_COOLDOWN_SECONDS = 300.0
+_global_risk_cooldown_until = 0.0
 
 
 _CRITICAL_RISK_TERMS = (
@@ -415,6 +424,11 @@ def _affected_sectors(text: str) -> List[str]:
     return list(dict.fromkeys(sectors))
 
 
+def _set_global_risk_cooldown() -> None:
+    global _global_risk_cooldown_until
+    _global_risk_cooldown_until = time.monotonic() + _GLOBAL_RISK_COOLDOWN_SECONDS
+
+
 def _handle_get_market_sentiment_snapshot(
     region: str = "cn",
     include_global_risk: bool = True,
@@ -422,14 +436,51 @@ def _handle_get_market_sentiment_snapshot(
 ) -> Dict[str, Any]:
     """Build a compact market sentiment snapshot from existing sources."""
     effective_limit = max(5, min(int(limit or 30), 100))
-    limit_pool = _fetch_limit_up_pool(limit=effective_limit)
-    popularity = _fetch_popularity_rank(limit=effective_limit)
-    indices = _fetch_market_indices(region=region or "cn")
-    risk = (
-        _handle_scan_global_risk_events(region="global", lookback_hours=24, limit=10)
-        if include_global_risk
-        else {"status": "skipped", "highest_severity": "unknown", "risk_level": "unknown"}
-    )
+    risk_enabled = include_global_risk and time.monotonic() >= _global_risk_cooldown_until
+    sources = {
+        "limit_up_pool": lambda: _fetch_limit_up_pool(limit=effective_limit),
+        "popularity_rank": lambda: _fetch_popularity_rank(limit=effective_limit),
+        "market_indices": lambda: _fetch_market_indices(region=region or "cn"),
+    }
+    if risk_enabled:
+        sources["global_risk"] = lambda: _handle_scan_global_risk_events(
+            region="global",
+            lookback_hours=24,
+            limit=10,
+        )
+
+    results: Dict[str, Any] = {}
+    pool = ThreadPoolExecutor(max_workers=len(sources), thread_name_prefix="sentiment-snapshot")
+    try:
+        futures = {name: pool.submit(fn) for name, fn in sources.items()}
+        deadline = time.monotonic() + _SENTIMENT_SNAPSHOT_BUDGET_SECONDS
+        for name, future in futures.items():
+            remaining = max(0.0, deadline - time.monotonic())
+            try:
+                results[name] = future.result(timeout=remaining)
+            except FutureTimeoutError:
+                results[name] = {
+                    "status": "timeout",
+                    "error": f"{name} exceeded {_SENTIMENT_SNAPSHOT_BUDGET_SECONDS:.0f}s snapshot budget",
+                }
+                if name == "global_risk":
+                    _set_global_risk_cooldown()
+            except Exception as exc:
+                results[name] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+                if name == "global_risk":
+                    _set_global_risk_cooldown()
+    finally:
+        # Slow providers keep running in the background, but must not block the
+        # tool result once the shared snapshot budget is exhausted.
+        pool.shutdown(wait=False)
+
+    limit_pool = results.get("limit_up_pool") or {"status": "failed", "error": "not_run"}
+    popularity = results.get("popularity_rank") or {"status": "failed", "error": "not_run"}
+    indices = results.get("market_indices") or {"status": "failed", "error": "not_run"}
+    if risk_enabled:
+        risk = results.get("global_risk") or {"status": "failed", "error": "not_run"}
+    else:
+        risk = {"status": "skipped", "highest_severity": "unknown", "risk_level": "unknown"}
 
     limit_items = _extract_items(limit_pool)
     popularity_items = _extract_items(popularity)

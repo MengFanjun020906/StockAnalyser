@@ -61,9 +61,12 @@ _HEAVY_TOOL_TIMEOUT_FLOOR_SECONDS: Dict[str, float] = {
     # structured diagnostics. A flat 30s runner shell can kill them before that
     # diagnostic payload is produced.
     "detect_market_regime": 60.0,
-    "discover_watchlist_candidates": 70.0,
+    "discover_watchlist_candidates": 90.0,
     "get_capital_flow": 45.0,
     "get_chip_distribution": 75.0,
+    "get_market_indices": 45.0,
+    "get_market_sentiment_snapshot": 45.0,
+    "get_realtime_quote": 45.0,
     "get_tushare_financial_indicators": 45.0,
     "get_volume_analysis": 45.0,
 }

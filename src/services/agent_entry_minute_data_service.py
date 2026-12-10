@@ -8,11 +8,12 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import pandas as pd
 
 from data_provider.baostock_fetcher import BaostockFetcher
+from src.core.trading_calendar import is_market_open
 from src.repositories.stock_repo import StockRepository
 from src.services.agent_entry_execution_backtest_service import (
     DEFAULT_MAX_HOLD_DAYS,
@@ -32,6 +33,7 @@ class EntryMinuteSyncResult:
     symbol_count: int = 0
     fetched_symbols: int = 0
     skipped_symbols: int = 0
+    covered_symbols: int = 0
     failed_symbols: int = 0
     fetched_rows: int = 0
     written_rows: int = 0
@@ -46,6 +48,7 @@ class EntryMinuteSyncResult:
             "symbol_count": self.symbol_count,
             "fetched_symbols": self.fetched_symbols,
             "skipped_symbols": self.skipped_symbols,
+            "covered_symbols": self.covered_symbols,
             "failed_symbols": self.failed_symbols,
             "fetched_rows": self.fetched_rows,
             "written_rows": self.written_rows,
@@ -84,8 +87,16 @@ class AgentEntryMinuteDataService:
         frequency: str = DEFAULT_MINUTE_FREQUENCY,
         adjustflag: str = DEFAULT_MINUTE_ADJUSTFLAG,
         current_date: Optional[date] = None,
+        incremental: bool = True,
+        progress_callback: Optional[Callable[[int, int, Dict[str, Any]], None]] = None,
     ) -> EntryMinuteSyncResult:
-        """Fetch final-report minute bars through today; scan all traces by default."""
+        """Fetch final-report minute bars through today; scan all traces by default.
+
+        When ``incremental`` is true, symbols whose cached minute bars already
+        cover the latest trading day are skipped, and partially covered symbols
+        only fetch the missing tail. This keeps repeated syncs fast instead of
+        re-downloading and rewriting the full history every time.
+        """
         normalized_frequency = _normalize_frequency(frequency)
         normalized_adjustflag = str(adjustflag or DEFAULT_MINUTE_ADJUSTFLAG)
         plans = self.backtest_service.collect_trade_plans(trace_root=trace_root, limit=limit)
@@ -96,7 +107,8 @@ class AgentEntryMinuteDataService:
                 if _plan_matches_filter(item, decision_date=decision_date, symbol=normalized_symbol)
             ]
         trace_ids = {str(item.get("trace_id") or "") for item in plans if item.get("trace_id")}
-        ranges = _build_symbol_ranges(plans, current_date=current_date or date.today())
+        target_date = current_date or date.today()
+        ranges = _build_symbol_ranges(plans, current_date=target_date)
         result = EntryMinuteSyncResult(
             trace_count=len(trace_ids),
             plan_count=len(plans),
@@ -105,18 +117,64 @@ class AgentEntryMinuteDataService:
             adjustflag=normalized_adjustflag,
         )
 
-        for symbol, sync_range in sorted(ranges.items()):
+        ordered_symbols = sorted(ranges.items())
+        total_symbols = len(ordered_symbols)
+        for index, (symbol, sync_range) in enumerate(ordered_symbols, start=1):
             if not _is_supported_baostock_stock(symbol):
                 result.skipped_symbols += 1
-                result.items.append({
+                item = {
                     "symbol": symbol,
                     "status": "skipped_unsupported_symbol",
                     "reason": "baostock minute bars support沪深A股，不支持港股/美股/北交所/指数",
-                })
+                }
+                result.items.append(item)
+                _emit_progress(progress_callback, index, total_symbols, item)
                 continue
 
-            start_text = sync_range["start_date"].isoformat()
-            end_text = sync_range["end_date"].isoformat()
+            target_end = _latest_trading_day(min(sync_range["end_date"], target_date))
+            fetch_start = sync_range["start_date"]
+            covered_until: Optional[date] = None
+            if incremental:
+                coverage = self.stock_repo.get_minute_coverage(
+                    code=symbol,
+                    start_date=sync_range["start_date"],
+                    end_date=target_end,
+                    frequency=normalized_frequency,
+                    adjustflag=normalized_adjustflag,
+                )
+                covered_until = _coverage_end_date(coverage)
+                if covered_until is not None and covered_until >= target_end:
+                    result.covered_symbols += 1
+                    item = {
+                        "symbol": symbol,
+                        "status": "covered",
+                        "start_date": sync_range["start_date"].isoformat(),
+                        "end_date": target_end.isoformat(),
+                        "coverage": coverage,
+                        "trace_ids": sorted(sync_range["trace_ids"]),
+                    }
+                    result.items.append(item)
+                    _emit_progress(progress_callback, index, total_symbols, item)
+                    continue
+                if covered_until is not None and covered_until >= fetch_start:
+                    fetch_start = covered_until + timedelta(days=1)
+
+            if fetch_start > target_end:
+                result.covered_symbols += 1
+                item = {
+                    "symbol": symbol,
+                    "status": "covered",
+                    "start_date": fetch_start.isoformat(),
+                    "end_date": target_end.isoformat(),
+                    "reason": "sync_range_already_covered",
+                    "trace_ids": sorted(sync_range["trace_ids"]),
+                }
+                result.items.append(item)
+                _emit_progress(progress_callback, index, total_symbols, item)
+                continue
+
+            start_text = fetch_start.isoformat()
+            end_text = target_end.isoformat()
             try:
                 df = self.baostock_fetcher.get_minute_k_data(
                     symbol,
@@ -135,14 +193,14 @@ class AgentEntryMinuteDataService:
                 coverage = self.stock_repo.get_minute_coverage(
                     code=symbol,
                     start_date=sync_range["start_date"],
-                    end_date=sync_range["end_date"],
+                    end_date=target_end,
                     frequency=normalized_frequency,
                     adjustflag=normalized_adjustflag,
                 )
                 result.fetched_symbols += 1
                 result.fetched_rows += len(records)
                 result.written_rows += written
-                result.items.append({
+                item = {
                     "symbol": symbol,
                     "status": "ok" if records else "empty",
                     "start_date": start_text,
@@ -151,18 +209,21 @@ class AgentEntryMinuteDataService:
                     "written_rows": written,
                     "coverage": coverage,
                     "trace_ids": sorted(sync_range["trace_ids"]),
-                })
+                }
+                result.items.append(item)
             except Exception as exc:
                 logger.warning("同步 Agent 入场分钟线失败 %s: %s", symbol, exc)
                 result.failed_symbols += 1
-                result.items.append({
+                item = {
                     "symbol": symbol,
                     "status": "failed",
                     "start_date": start_text,
                     "end_date": end_text,
                     "error": str(exc),
                     "trace_ids": sorted(sync_range["trace_ids"]),
-                })
+                }
+                result.items.append(item)
+            _emit_progress(progress_callback, index, total_symbols, item)
 
         return result
 
@@ -262,6 +323,41 @@ def _plan_matches_filter(item: Dict[str, Any], *, decision_date: Optional[date],
     if symbol and _normalize_symbol(plan.get("ts_code") or item.get("ts_code")) != symbol:
         return False
     return True
+
+
+def _latest_trading_day(value: date) -> date:
+    """Return the latest CN trading day on or before ``value``."""
+    day = value
+    for _ in range(14):
+        if is_market_open("cn", day):
+            return day
+        day -= timedelta(days=1)
+    return value
+
+
+def _coverage_end_date(coverage: Dict[str, Any]) -> Optional[date]:
+    """Parse the cached minute-bar coverage end date."""
+    raw = coverage.get("max_datetime") if isinstance(coverage, dict) else None
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(str(raw)).date()
+    except (TypeError, ValueError):
+        return None
+
+
+def _emit_progress(
+    callback: Optional[Callable[[int, int, Dict[str, Any]], None]],
+    processed: int,
+    total: int,
+    item: Dict[str, Any],
+) -> None:
+    if callback is None:
+        return
+    try:
+        callback(processed, total, item)
+    except Exception as exc:
+        logger.debug("Agent entry minute sync progress callback failed: %s", exc)
 
 
 def _records_from_baostock_df(

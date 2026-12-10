@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [修复] 修复 backend-gate 中 `get_chip_distribution` 与 debate 用例的隐式环境依赖：显式 mock Tushare 运行时健康度和真实价格计划生成，避免全量测试顺序不同导致 CI 偶发失败。
+
+- [文档] README 回测快照同步为最新入场执行回测口径：统计起点 2026-11-01、五套策略单笔平均收益与满仓连乘诊断值、计划校验/去重规则和分钟线优先的数据来源。
+- [改进] 统一 K 线读取口径：种子池评估、图表与候选指标优先读取主库 `stock_daily`（未复权现价），仅在主库无数据时回退 Sequoia 缓存，并对回退数据按主库重叠价做现价换算，避免同一标的在选股与图表中价格差数倍。
+- [修复] 入场执行回测新增交易计划致命校验：做多计划止损价必须低于入场区间下沿、止盈价必须高于入场区间上沿，否则标记 `invalid_stop_loss_relation` / `invalid_take_profit_relation` 并跳过，避免入场即止损的 0% PnL 噪声样本进入统计。
+- [修复] 入场执行回测计划解析优先使用报告选中的定价场景（`selected_scenario` 的 `entry_zone` / `stop_loss`），不再从混合文本里抓数字，避免把 “RSI6 回到 60-70” 或 “平均成本约 120.44” 误当成入场价。
+- [修复] 严格入场区分突破与回踩：突破计划必须等价格向上触及区间后才成交，回踩计划才按限价买入；跳空跌破止损或跳空高于止盈时标记为无效计划，不再把旧止损/止盈价当成出场价制造虚假盈亏。
+- [修复] 入场执行回测按 `(ts_code, decision_date)` 去重，保留 rank 最高的信号并在保留行写入 `duplicate_count` / `duplicate_trace_ids` 审计字段；重建写盘与查询读取都会执行，旧 JSONL 也立即生效。
+- [改进] 入场执行回测主指标卡由「累计 PnL」改为「平均单笔 PnL」，明细表保留「满仓连乘 PnL」并明确标注其为每笔 100% 资金逐笔复利、未处理并发持仓、不等同组合收益；概览显示已合并重复信号条数。
+- [新功能] 入场执行回测新增「买入持有（无止损止盈）」策略：沿用严格入场买点，成交后不设止盈止损，持有到 30 个交易日窗口结束（行情不足时按最后可用收盘价），用于衡量买点本身的原始涨跌；汇总与明细同步展示五套策略。
+- [修复] 修复入场执行回测新策略的 camelCase 归一化缺失（`strictEntryHold` 未映射回 `strict_entry_hold`），避免切换策略后指标卡与明细状态显示为空。
+- [改进] 入场执行回测新增「统计起点」筛选（页面默认 `2026-11-01`），查询与重建均只保留该日期之后的样本，避免早期不准确报告影响统计。
+- [改进] 链路追踪多轮会话新增对话式「会话记录」面板：按轮次展示用户问题、成功状态与「查看报告 / 查看完整 Trace」入口，不在对话气泡内嵌报告正文；面板内和折叠态侧栏均提供「开启新对话」入口。
+- [修复] 市场情绪快照改为并行取数并设 15s 总预算：指数、涨停池、人气榜、全球风险扫描任一超时只降级为 `timeout` 分项，不再让整个工具被 70s 批次超时杀掉；全球风险搜索失败后进入 5 分钟冷却，避免反复等待 63s。
+- [修复] Agent 工具超时下限调整：`get_market_sentiment_snapshot` / `get_realtime_quote` / `get_market_indices` 提升到 45s，`discover_watchlist_candidates` 提升到 90s，减少多标的批量取数与慢源导致的误超时。
+- [修复] 意图识别补充自然选股表达（如「帮我选一下明天的股票」「明天买什么」「推荐一下明天的股票」），避免被默认判成 `qa`、跳过选股流水线，导致最终报告缺少候选池、定价、组合分配和风控产物。
+- [修复] 链路追踪的种子池预览不再截断为 20 条：合并 `seed_fact_packets` 后展示完整种子池（如 32 条），与「种子池质量」页保持一致。
+- [修复] 种子池质量快照日期不再被个别源的旧 `freshness` 回拨：收盘后按当天、开盘前按前一交易日归属，并在 `seed_pool_summary` 写入 `seed_date`，避免选股 Trace 与种子池质量页日期对不上。
+- [修复] `daily_run.sh` 新增指数基准缓存同步步骤：通过 `scripts/sync_benchmark_cache.py` 更新 `000985.CSI` 的 `index_daily` CSV 缓存，种子池评估不再因基准缓存停留在旧日期而报「缺少下一交易日行情」。
+- [修复] 指数基准 CSV 缓存按文件签名自动失效：dailyrun 写入新缓存后，长驻后端无需重启即可读到最新基准行情。
+- [改进] 入场执行回测“同步历史分钟线”改为异步任务 + 前端轮询，新增 `POST/GET /api/v1/agent-entry-execution-backtests/minute-bars/sync-jobs`；重复同步会跳过已覆盖标的、只补缺失尾部，避免 10 分钟超时和每次全量重写。
+- [修复] Baostock 分钟线代码识别补充 `605/689` 沪市与 `001/003/301` 深市前缀，避免 `605xxx` 被误判为深市导致分钟线为空。
 - [修复] 后端返回 SPA 入口 `index.html` 时补充 `Cache-Control: no-cache, no-store, must-revalidate`、`Pragma: no-cache` 和 `Expires: 0`，避免前端重新构建后浏览器仍加载旧入口；`/assets/` 下带 hash 的静态资源保持原有校验与缓存策略。
 - [新功能] Agent Trace 支持会话复用：同一 session 内可连续追问、切换查看历史轮次，并新增「新建会话」按钮；每轮按规则抽取上一轮问题、关键事实卡片、结论与风险门写入 `session_memory.json`，下一轮自动注入上下文但要求重新取证，不直接照搬旧结论。新增 `GET /api/v1/agent/trace/threads` 与 `GET /api/v1/agent/trace/runs/{run_id}`。
 - [改进] Graphiti outbox 队列改为优先处理最新新闻卡片，避免历史积压阻塞当日消息入图；删除与边投影任务仍保持最高优先级。

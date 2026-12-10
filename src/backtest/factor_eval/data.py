@@ -61,7 +61,7 @@ class BenchmarkSeries:
         return bool(self.bars)
 
 
-_SERIES_CACHE: Dict[Tuple[str, str], BenchmarkSeries] = {}
+_SERIES_CACHE: Dict[Tuple[str, str], Tuple[Tuple[Tuple[str, int, int], ...], BenchmarkSeries]] = {}
 
 
 def reset_benchmark_series_cache() -> None:
@@ -129,11 +129,16 @@ def load_benchmark_series(
 
     directory = Path(cache_dir).expanduser() if cache_dir else default_benchmark_cache_dir()
     cache_key = (normalized, str(directory))
-    cached = _SERIES_CACHE.get(cache_key)
-    if cached is None:
+    cache_files = sorted(directory.glob(f"benchmark_{_safe(normalized)}_*.csv"))
+    signature = tuple(
+        (path.name, path.stat().st_mtime_ns, path.stat().st_size)
+        for path in cache_files
+    )
+    cached_entry = _SERIES_CACHE.get(cache_key)
+    if cached_entry is None or cached_entry[0] != signature:
         bars: Dict[date, Dict[str, float]] = {}
         files: List[str] = []
-        for path in sorted(directory.glob(f"benchmark_{_safe(normalized)}_*.csv")):
+        for path in cache_files:
             files.append(path.name)
             for day, bar in _read_benchmark_csv(path):
                 bars.setdefault(day, bar)
@@ -143,7 +148,9 @@ def load_benchmark_series(
             source="cache" if bars else "none",
             files=tuple(files),
         )
-        _SERIES_CACHE[cache_key] = cached
+        _SERIES_CACHE[cache_key] = (signature, cached)
+    else:
+        cached = cached_entry[1]
 
     if _should_fetch(cached, start, end, allow_fetch):
         fetched = _fetch_benchmark(normalized, start, end, directory, query)
@@ -157,7 +164,12 @@ def load_benchmark_series(
                 source="cache+tushare" if cached.bars else "tushare",
                 files=cached.files,
             )
-            _SERIES_CACHE[cache_key] = cached
+            cache_files = sorted(directory.glob(f"benchmark_{_safe(normalized)}_*.csv"))
+            signature = tuple(
+                (path.name, path.stat().st_mtime_ns, path.stat().st_size)
+                for path in cache_files
+            )
+            _SERIES_CACHE[cache_key] = (signature, cached)
 
     return BenchmarkSeries(
         code=cached.code,

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pandas as pd
+import pytest
 
 from src.agent.candidate_providers.alphasift_provider import AlphaSiftCandidateProvider
 from src.agent.candidate_providers.sequoia_provider import SequoiaCandidateProvider
@@ -496,6 +497,42 @@ def test_sequoia_provider_returns_structured_strategy_candidates(tmp_path):
     assert candidate["matched_strategies"] == ["turtle_trade"]
     assert "breakout" in candidate["strategy_tags"]
     assert candidate["signal_score"] > 0
+
+
+def test_sequoia_provider_rebases_candidate_metrics_to_cash_scale(tmp_path, monkeypatch):
+    factor = 4.0
+    seq_rows = _bars_for_turtle("600002")
+    for row in seq_rows:
+        for key in ("open", "high", "low", "close"):
+            row[key] *= factor
+
+    main_rows = [
+        {
+            "code": "600002",
+            "date": row["date"],
+            "open": row["open"] / factor,
+            "high": row["high"] / factor,
+            "low": row["low"] / factor,
+            "close": row["close"] / factor,
+            "volume": row["volume"],
+            "amount": row["turnover"],
+        }
+        for row in seq_rows[-10:]
+    ]
+    main_db = tmp_path / "main.db"
+    _write_daily_db(main_db, main_rows)
+    monkeypatch.setenv("DATABASE_PATH", str(main_db))
+
+    db_path = tmp_path / "sequoia.db"
+    _write_daily_db(db_path, seq_rows)
+
+    provider = SequoiaCandidateProvider(str(db_path))
+    result = provider.discover(limit=5, strategy_names=["turtle_trade"])
+
+    assert result["status"] == "ok"
+    metrics = result["candidates"][0]["metrics"]
+    # Raw Sequoia bars are 后复权 (high_20 would be 48.8); metrics must be cash scale.
+    assert metrics["high_20"] == pytest.approx(12.2, rel=1e-3)
 
 
 def test_sequoia_provider_supports_private_placement_event_strategy_without_daily_db(tmp_path):

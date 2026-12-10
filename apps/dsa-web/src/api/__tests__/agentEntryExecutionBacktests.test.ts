@@ -30,6 +30,7 @@ describe('agentEntryExecutionBacktestsApi', () => {
           strategy_counts: {
             strict_ai_entry: 1,
             next_open_baseline: 1,
+            strict_entry_hold: 1,
           },
           status_counts: {
             not_filled: 1,
@@ -38,10 +39,12 @@ describe('agentEntryExecutionBacktestsApi', () => {
           avg_pnl_pct: {
             strict_ai_entry: 3.2,
             next_open_baseline: -1.1,
+            strict_entry_hold: 12.3,
           },
           median_pnl_pct: {
             strict_ai_entry: 3.2,
             next_open_baseline: -1.1,
+            strict_entry_hold: 12.3,
           },
           strategy_metrics: {
             strict_ai_entry: {
@@ -55,6 +58,12 @@ describe('agentEntryExecutionBacktestsApi', () => {
               filled: 0,
               win_rate_pct: 0,
               compounded_pnl_pct: null,
+            },
+            strict_entry_hold: {
+              total: 1,
+              filled: 1,
+              win_rate_pct: 100,
+              compounded_pnl_pct: 12.3,
             },
           },
           headline_metrics: {
@@ -104,6 +113,10 @@ describe('agentEntryExecutionBacktestsApi', () => {
               next_open_baseline: {
                 status: 'not_filled',
               },
+              strict_entry_hold: {
+                status: 'filled',
+                pnl_pct: 12.3,
+              },
             },
           },
         ],
@@ -114,16 +127,20 @@ describe('agentEntryExecutionBacktestsApi', () => {
 
     expect(result.summary.avgPnlPct?.strict_ai_entry).toBe(3.2);
     expect(result.summary.avgPnlPct?.next_open_baseline).toBe(-1.1);
-    expect(result.summary.strategyCounts?.strict_ai_entry).toBe(1);
+    expect(result.summary.avgPnlPct?.strict_entry_hold).toBe(12.3);
+    expect(result.summary.strategyCounts?.strict_entry_hold).toBe(1);
     expect(result.summary.statusCounts?.not_filled).toBe(1);
     expect(result.summary.statusCounts?.strategy_skipped).toBe(1);
     expect(result.summary.strategyMetrics?.strict_ai_entry?.compoundedPnlPct).toBe(3.2);
     expect(result.summary.strategyMetrics?.next_open_baseline?.winRatePct).toBe(0);
+    expect(result.summary.strategyMetrics?.strict_entry_hold?.compoundedPnlPct).toBe(12.3);
     expect(result.summary.headlineMetrics?.bestStrategy).toBe('strict_ai_entry');
     expect(result.summary.headlineMetrics?.bestCompoundedPnlPct).toBe(3.2);
     expect(result.historySummary?.strategyMetrics?.strict_ai_entry?.compoundedPnlPct).toBe(4.2);
     expect(result.historySummary?.headlineMetrics?.bestStrategy).toBe('strict_ai_entry');
     expect(result.items[0].strategies?.strict_ai_entry?.entryPrice).toBe(10);
     expect(result.items[0].strategies?.next_open_baseline?.status).toBe('not_filled');
+    expect(result.items[0].strategies?.strict_entry_hold?.status).toBe('filled');
+    expect(result.items[0].strategies?.strict_entry_hold?.pnlPct).toBe(12.3);
   });
 });

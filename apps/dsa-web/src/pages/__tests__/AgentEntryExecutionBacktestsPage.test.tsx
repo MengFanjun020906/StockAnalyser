@@ -5,6 +5,8 @@ import AgentEntryExecutionBacktestsPage from '../AgentEntryExecutionBacktestsPag
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   rebuild: vi.fn(),
+  createMinuteSyncJob: vi.fn(),
+  getMinuteSyncJob: vi.fn(),
   syncMinuteBars: vi.fn(),
 }));
 
@@ -12,6 +14,8 @@ vi.mock('../../api/agentEntryExecutionBacktests', () => ({
   agentEntryExecutionBacktestsApi: {
     list: mocks.list,
     rebuild: mocks.rebuild,
+    createMinuteSyncJob: mocks.createMinuteSyncJob,
+    getMinuteSyncJob: mocks.getMinuteSyncJob,
     syncMinuteBars: mocks.syncMinuteBars,
   },
 }));
@@ -28,6 +32,8 @@ describe('AgentEntryExecutionBacktestsPage', () => {
   beforeEach(() => {
     mocks.list.mockReset();
     mocks.rebuild.mockReset();
+    mocks.createMinuteSyncJob.mockReset();
+    mocks.getMinuteSyncJob.mockReset();
     mocks.syncMinuteBars.mockReset();
     mocks.list.mockResolvedValue(makeResponse());
     mocks.rebuild.mockResolvedValue({
@@ -36,10 +42,12 @@ describe('AgentEntryExecutionBacktestsPage', () => {
       skipped: 0,
       outputPath: 'data/agent_reviews/entry_execution_backtest.jsonl',
     });
-    mocks.syncMinuteBars.mockResolvedValue({
+    const syncResult = {
       sync: {
         symbolCount: 1,
         fetchedSymbols: 1,
+        skippedSymbols: 0,
+        coveredSymbols: 0,
         failedSymbols: 0,
         fetchedRows: 2,
         writtenRows: 2,
@@ -50,6 +58,20 @@ describe('AgentEntryExecutionBacktestsPage', () => {
         skipped: 0,
         outputPath: 'data/agent_reviews/entry_execution_backtest.jsonl',
       },
+    };
+    mocks.createMinuteSyncJob.mockResolvedValue({
+      jobId: 'dj-test',
+      jobType: 'agent_entry_minute_sync',
+      status: 'succeeded',
+      progress: 1,
+      result: syncResult,
+    });
+    mocks.getMinuteSyncJob.mockResolvedValue({
+      jobId: 'dj-test',
+      jobType: 'agent_entry_minute_sync',
+      status: 'succeeded',
+      progress: 1,
+      result: syncResult,
     });
   });
 
@@ -59,10 +81,13 @@ describe('AgentEntryExecutionBacktestsPage', () => {
     expect(await screen.findByText('入场执行回测')).toBeInTheDocument();
     expect(screen.getByText('严格入场成交率')).toBeInTheDocument();
     expect(await screen.findByDisplayValue('2024-01-01')).toBeInTheDocument();
+    expect(screen.getByLabelText('统计起点')).toHaveValue('2026-11-01');
     expect(await screen.findByText('当日总览指标')).toBeInTheDocument();
     expect(screen.getByText('历史总览指标')).toBeInTheDocument();
-    expect(screen.getAllByText('最佳策略累计 PnL').length).toBeGreaterThan(0);
-    expect(screen.getByText('四套策略平均收益')).toBeInTheDocument();
+    expect(screen.getAllByText('最佳策略平均单笔 PnL').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('满仓连乘 PnL').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/不等同组合收益/).length).toBeGreaterThan(0);
+    expect(screen.getByText('各策略平均收益')).toBeInTheDocument();
     expect(screen.getAllByText(/当前日期/).length).toBeGreaterThan(0);
     expect(screen.getByText('600001')).toBeInTheDocument();
     expect(screen.getByText('测试一')).toBeInTheDocument();
@@ -72,6 +97,7 @@ describe('AgentEntryExecutionBacktestsPage', () => {
     expect(screen.getByText('超期未触发则不成交')).toBeInTheDocument();
     expect(screen.getByText('A 股 T+1，买入日不判卖出')).toBeInTheDocument();
     expect(screen.getAllByText('+9.80%').some((item) => item.classList.contains('text-danger'))).toBe(true);
+    expect(screen.getAllByText('买入持有（无止损止盈）').length).toBeGreaterThan(0);
     expect(screen.getAllByText('已成交').length).toBeGreaterThan(0);
 
     // The daily K-line now lives in a row drawer instead of inflating every table row.
@@ -82,7 +108,7 @@ describe('AgentEntryExecutionBacktestsPage', () => {
     expect(screen.getByText('当前策略入场')).toBeInTheDocument();
     expect(screen.getByText('当前策略出场')).toBeInTheDocument();
     expect(screen.getByText('AI 入场区')).toBeInTheDocument();
-    expect(screen.getByText('四套策略结果')).toBeInTheDocument();
+    expect(screen.getByText('各策略结果')).toBeInTheDocument();
     expect(screen.getByText('入场计划')).toBeInTheDocument();
   });
 
@@ -111,6 +137,7 @@ describe('AgentEntryExecutionBacktestsPage', () => {
         strategy: 'atr_elastic_entry',
         symbol: '600001',
         decisionDate: '2024-01-01',
+        startDate: '2026-11-01',
         page: 1,
         pageSize: 20,
         limit: 300,
@@ -125,11 +152,12 @@ describe('AgentEntryExecutionBacktestsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '重建样本' }));
 
     expect(await screen.findByText(/已重建 2 条入场执行样本/)).toBeInTheDocument();
-    expect(mocks.rebuild).toHaveBeenCalledWith({ limit: 300 });
+    expect(mocks.rebuild).toHaveBeenCalledWith({ limit: 300, startDate: '2026-11-01' });
     expect(mocks.list).toHaveBeenCalledWith({
       strategy: undefined,
       symbol: undefined,
       decisionDate: '2024-01-01',
+      startDate: '2026-11-01',
       page: 1,
       pageSize: 20,
       limit: 300,
@@ -143,7 +171,7 @@ describe('AgentEntryExecutionBacktestsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '同步历史分钟线至最新' }));
 
     expect(await screen.findByText(/已同步 1\/1 只历史最终报告标的分钟线至最新/)).toBeInTheDocument();
-    expect(mocks.syncMinuteBars).toHaveBeenCalledWith({
+    expect(mocks.createMinuteSyncJob).toHaveBeenCalledWith({
       symbol: undefined,
       frequency: '5',
       adjustflag: '3',
@@ -153,6 +181,7 @@ describe('AgentEntryExecutionBacktestsPage', () => {
       strategy: undefined,
       symbol: undefined,
       decisionDate: '2024-01-01',
+      startDate: '2026-11-01',
       page: 1,
       pageSize: 20,
       limit: 300,
@@ -169,7 +198,7 @@ describe('AgentEntryExecutionBacktestsPage', () => {
     fireEvent.click(syncButton);
 
     await waitFor(() => {
-      expect(mocks.syncMinuteBars).toHaveBeenCalledWith({
+      expect(mocks.createMinuteSyncJob).toHaveBeenCalledWith({
         symbol: undefined,
         frequency: '5',
         adjustflag: '3',
@@ -204,6 +233,7 @@ function makeResponse() {
         next_open_baseline: 6,
         atr_elastic_entry: 8,
         breakout_fallback_entry: null,
+        strict_entry_hold: 12.3,
       },
       medianPnlPct: {
         strict_ai_entry: 9.8,
@@ -264,10 +294,24 @@ function makeResponse() {
           worstPnlPct: null,
           payoffRatio: null,
         },
+        strict_entry_hold: {
+          total: 1,
+          filled: 1,
+          fillRatePct: 100,
+          winCount: 1,
+          winRatePct: 100,
+          compoundedPnlPct: 12.3,
+          avgPnlPct: 12.3,
+          medianPnlPct: 12.3,
+          bestPnlPct: 12.3,
+          worstPnlPct: 12.3,
+          payoffRatio: null,
+        },
       },
       headlineMetrics: {
         bestStrategy: 'strict_ai_entry',
         bestCompoundedPnlPct: 9.8,
+        bestAvgPnlPct: 9.8,
         bestWinRatePct: 100,
         bestFillRatePct: 100,
         bestFilled: 1,
@@ -303,6 +347,7 @@ function makeResponse() {
       headlineMetrics: {
         bestStrategy: 'strict_ai_entry',
         bestCompoundedPnlPct: 8.2,
+        bestAvgPnlPct: 4.2,
         bestWinRatePct: 50,
         bestFillRatePct: 66.67,
         bestFilled: 2,
@@ -351,6 +396,18 @@ function makeResponse() {
           atr_elastic_entry: {
             status: 'filled',
             pnlPct: 8,
+          },
+          strict_entry_hold: {
+            status: 'filled',
+            entryPrice: 10.2,
+            entryDate: '2024-01-02',
+            exitDate: '2024-02-02',
+            exitPrice: 11.45,
+            exitReason: 'timeout_exit',
+            holdingDays: 30,
+            pnlPct: 12.3,
+            tradeRule: 'cn_t_plus_1',
+            sellableFrom: '2024-01-03',
           },
         },
       },

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from statistics import median
-from typing import Any, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +140,119 @@ def resolve_sequoia_cash_price_rebase(
         return amount_volume_rebase
 
     return SequoiaPriceRebase(adjusted=False, basis="no_main_db_overlap")
+
+
+def resolve_sequoia_cash_price_factors(
+    closes_by_symbol: Mapping[str, Mapping[str, Any]],
+    *,
+    database_path: Optional[str] = None,
+    max_overlap_dates: int = 30,
+) -> Dict[str, float]:
+    """Bulk-resolve cash-price factors with a single main-DB overlap read.
+
+    ``resolve_sequoia_cash_price_rebase`` reads overlap rows per symbol, which
+    is fine for a single stock but too slow when candidate discovery loads
+    thousands of symbols.  This variant queries the recent overlapping closes
+    for all symbols at once and applies the same material/stability checks.
+    Each returned factor is the median overlap ratio, so callers can divide
+    the whole OHLC series for a symbol by one constant.
+    """
+
+    sequoia_closes: Dict[str, Dict[str, float]] = {}
+    for raw_symbol, raw_closes in closes_by_symbol.items():
+        symbol = str(raw_symbol or "").strip()
+        if not symbol or not raw_closes:
+            continue
+        closes: Dict[str, float] = {}
+        for raw_date, raw_close in raw_closes.items():
+            date_key = _date_key(raw_date)
+            close = _safe_float(raw_close)
+            if date_key and close is not None and close > 0:
+                closes[date_key] = close
+        if closes:
+            sequoia_closes[symbol] = closes
+    if not sequoia_closes:
+        return {}
+
+    all_dates = sorted({day for closes in sequoia_closes.values() for day in closes})
+    recent_dates = all_dates[-max_overlap_dates:] if max_overlap_dates > 0 else all_dates
+
+    db_path = Path(database_path or os.getenv("DATABASE_PATH") or "./data/stock_analysis.db").expanduser()
+    if not recent_dates or not db_path.exists():
+        return {}
+    main_closes = _load_main_closes_by_date(db_path, recent_dates)
+    if not main_closes:
+        return {}
+
+    factors: Dict[str, float] = {}
+    for symbol, sequoia_by_date in sequoia_closes.items():
+        for candidates in _main_code_candidate_tiers(symbol):
+            factor_points = _overlap_factor_points(candidates, sequoia_by_date, main_closes)
+            if not factor_points:
+                continue
+            ratios = [factor for _date_key, factor in factor_points]
+            factor = median(ratios)
+            if not _all_material_rebase_factors(ratios):
+                break
+            if not (_is_stable_factor(factor, ratios) or _is_smooth_factor_series(factor_points)):
+                break
+            factors[symbol] = float(factor)
+            break
+    return factors
+
+
+def _load_main_closes_by_date(db_path: Path, dates: Sequence[str]) -> Dict[str, Dict[str, float]]:
+    if not dates:
+        return {}
+    placeholders = ",".join("?" * len(dates))
+    try:
+        with sqlite3.connect(str(db_path)) as conn:
+            rows = conn.execute(
+                f"SELECT code, date, close FROM stock_daily WHERE date IN ({placeholders})",
+                list(dates),
+            ).fetchall()
+    except Exception as exc:
+        logger.debug("Sequoia bulk overlap read failed from %s: %s", db_path, exc)
+        return {}
+
+    result: Dict[str, Dict[str, float]] = {}
+    for raw_code, raw_date, raw_close in rows:
+        date_key = _date_key(raw_date)
+        close = _safe_float(raw_close)
+        if not date_key or close is None or close <= 0:
+            continue
+        for key in _main_code_keys(raw_code):
+            result.setdefault(key, {})[date_key] = close
+    return result
+
+
+def _main_code_keys(code: Any) -> List[str]:
+    text = str(code or "").strip()
+    upper = text.upper()
+    keys = [text, upper]
+    digits = "".join(ch for ch in upper if ch.isdigit())
+    if len(digits) == 6:
+        keys.append(digits)
+    return list(dict.fromkeys(key for key in keys if key))
+
+
+def _overlap_factor_points(
+    candidates: Sequence[str],
+    sequoia_by_date: Mapping[str, float],
+    main_closes: Mapping[str, Mapping[str, float]],
+) -> List[Tuple[str, float]]:
+    factor_points: List[Tuple[str, float]] = []
+    for date_key in sorted(sequoia_by_date):
+        main_close = None
+        for code in candidates:
+            value = main_closes.get(code, {}).get(date_key)
+            if value is not None and value > 0:
+                main_close = value
+                break
+        if main_close is None:
+            continue
+        factor_points.append((date_key, float(sequoia_by_date[date_key]) / float(main_close)))
+    return factor_points
 
 
 def rebase_ohlc_value(value: Any, factor: Optional[float]) -> Any:

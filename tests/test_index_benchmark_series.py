@@ -51,6 +51,23 @@ def test_merges_multiple_cache_files_and_filters_window(tmp_path):
     assert series.bars[date(2024, 1, 2)] == {"open": 100.0, "close": 101.0}
 
 
+def test_new_cache_file_is_picked_up_without_manual_reset(tmp_path):
+    cache = tmp_path / "cache"
+    _write(cache, "benchmark_000985_CSI_20240102_20240103.csv", [(date(2024, 1, 2), 100.0, 101.0)])
+
+    first = benchmark_data.load_benchmark_series(
+        "000985.CSI", date(2024, 1, 2), date(2024, 1, 3), cache_dir=cache
+    )
+    assert sorted(first.bars) == [date(2024, 1, 2)]
+
+    _write(cache, "benchmark_000985_CSI_20240103_20240104.csv", [(date(2024, 1, 3), 101.0, 102.0)])
+
+    second = benchmark_data.load_benchmark_series(
+        "000985.CSI", date(2024, 1, 2), date(2024, 1, 4), cache_dir=cache
+    )
+    assert sorted(second.bars) == [date(2024, 1, 2), date(2024, 1, 3)]
+
+
 def test_unknown_code_returns_empty_without_touching_cache(tmp_path):
     cache = tmp_path / "cache"
     _write(cache, "benchmark_000985_CSI_20240102_20240103.csv", [(date(2024, 1, 2), 100.0, 101.0)])

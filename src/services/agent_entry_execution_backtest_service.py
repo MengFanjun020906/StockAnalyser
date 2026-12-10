@@ -33,7 +33,7 @@ A_SHARE_T_PLUS_ONE_RULE = "cn_t_plus_1"
 MISSING_SIGNAL_VALIDITY_LABEL = "AI 未给出有效期，默认 5 个交易日内未触发买入则失效"
 MAX_SYMBOLS_PER_TRACE = 4
 LEGACY_STRATEGY_NAMES = ("strict_ai_entry", "next_open_baseline", "atr_elastic_entry", "breakout_fallback_entry")
-STRATEGY_NAMES = LEGACY_STRATEGY_NAMES + ("deterministic_price_plan",)
+STRATEGY_NAMES = LEGACY_STRATEGY_NAMES + ("strict_entry_hold", "deterministic_price_plan")
 DEFAULT_MINUTE_FREQUENCY = "5"
 DEFAULT_MINUTE_ADJUSTFLAG = "3"
 REJECT_ACTIONS = {"reject", "skip", "avoid"}
@@ -86,12 +86,13 @@ class AgentEntryExecutionBacktestService:
         *,
         trace_root: Optional[Path] = None,
         limit: Optional[int] = None,
+        start_date: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         root = Path(trace_root) if trace_root is not None else self.default_trace_root()
         rows: List[Dict[str, Any]] = []
         for trace_dir in _iter_trace_dirs(root, limit=limit):
             rows.extend(self.build_backtests_for_trace(trace_dir=trace_dir))
-        return rows
+        return _filter_rows_by_start_date(_dedupe_signal_rows(rows), start_date)
 
     def build_backtests_for_trace(self, *, trace_dir: Path) -> List[Dict[str, Any]]:
         plan_items = self.collect_trade_plans_for_trace(trace_dir=trace_dir)
@@ -270,7 +271,7 @@ class AgentEntryExecutionBacktestService:
         *,
         output_path: Optional[Path] = None,
     ) -> EntryExecutionBacktestResult:
-        rows = list(backtests)
+        rows = _dedupe_signal_rows(list(backtests))
         path = Path(output_path) if output_path is not None else self.default_output_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
@@ -292,12 +293,14 @@ class AgentEntryExecutionBacktestService:
         trace_root: Optional[Path] = None,
         output_path: Optional[Path] = None,
         limit: Optional[int] = None,
+        start_date: Optional[str] = None,
     ) -> EntryExecutionBacktestResult:
         root = Path(trace_root) if trace_root is not None else self.default_trace_root()
         trace_dirs = list(_iter_trace_dirs(root, limit=limit))
         rows: List[Dict[str, Any]] = []
         for trace_dir in trace_dirs:
             rows.extend(self.build_backtests_for_trace(trace_dir=trace_dir))
+        rows = _filter_rows_by_start_date(rows, start_date)
         result = self.write_backtests(rows, output_path=output_path)
         return EntryExecutionBacktestResult(
             trace_count=len(trace_dirs),
@@ -313,12 +316,13 @@ class AgentEntryExecutionBacktestService:
         strategy: Optional[str] = None,
         symbol: Optional[str] = None,
         decision_date: Optional[str] = None,
+        start_date: Optional[str] = None,
         page: int = 1,
         page_size: int = 50,
         limit: int = 200,
     ) -> Dict[str, Any]:
         path = Path(input_path) if input_path is not None else self.default_output_path()
-        rows = _read_jsonl(path)
+        rows = _filter_rows_by_start_date(_dedupe_signal_rows(_read_jsonl(path)), start_date)
         base_filtered = _filter_rows(rows, strategy=strategy, symbol=symbol, decision_date=None)
         available_dates = _available_decision_dates(base_filtered)
         filtered = _filter_rows(base_filtered, strategy=None, symbol=None, decision_date=decision_date)
@@ -348,10 +352,11 @@ class AgentEntryExecutionBacktestService:
         output_path: Optional[Path] = None,
         min_samples: int = 12,
         top_n: int = 12,
+        start_date: Optional[str] = None,
     ) -> Dict[str, Any]:
         source = Path(input_path) if input_path is not None else self.default_output_path()
         target = Path(output_path) if output_path is not None else self.default_insight_output_path()
-        rows = _read_jsonl(source)
+        rows = _filter_rows_by_start_date(_dedupe_signal_rows(_read_jsonl(source)), start_date)
         safe_min_samples = max(1, int(min_samples or 12))
         safe_top_n = max(1, min(int(top_n or 12), 50))
         markdown = _render_markdown(source_path=source, rows=rows, min_samples=safe_min_samples, top_n=safe_top_n)
@@ -444,11 +449,18 @@ class AgentEntryExecutionBacktestService:
                     forward_bars=minute_bars,
                     trade_plan=sanitized_trade_plan,
                 )
+                hold = _simulate_hold(
+                    strategy_name="strict_entry_hold",
+                    start_price=0.0,
+                    forward_bars=minute_bars,
+                    trade_plan=sanitized_trade_plan,
+                )
                 return {
                     "strict_ai_entry": strict,
                     "next_open_baseline": next_open,
                     "atr_elastic_entry": elastic,
                     "breakout_fallback_entry": breakout,
+                    "strict_entry_hold": hold,
                     "deterministic_price_plan": _legacy_price_plan_skip(),
                 }, validation_warnings, {
                     "granularity": "minute",
@@ -507,11 +519,13 @@ class AgentEntryExecutionBacktestService:
         next_open = _simulate_next_open(strategy_name="next_open_baseline", start_price=float(start_bar.close), forward_bars=forward_bars, trade_plan=sanitized_trade_plan)
         elastic = _simulate_elastic(strategy_name="atr_elastic_entry", start_price=float(start_bar.close), forward_bars=forward_bars, trade_plan=sanitized_trade_plan)
         breakout = _simulate_breakout(strategy_name="breakout_fallback_entry", start_price=float(start_bar.close), forward_bars=forward_bars, trade_plan=sanitized_trade_plan)
+        hold = _simulate_hold(strategy_name="strict_entry_hold", start_price=float(start_bar.close), forward_bars=forward_bars, trade_plan=sanitized_trade_plan)
         return {
             "strict_ai_entry": strict,
             "next_open_baseline": next_open,
             "atr_elastic_entry": elastic,
             "breakout_fallback_entry": breakout,
+            "strict_entry_hold": hold,
             "deterministic_price_plan": _legacy_price_plan_skip(),
         }, validation_warnings, {
             "granularity": "daily",
@@ -562,6 +576,20 @@ def _legacy_price_plan_skip() -> Dict[str, Any]:
     }
 
 
+def _selected_pricing_scenario(pricing: Dict[str, Any]) -> Dict[str, Any]:
+    """Return the pricing scenario chosen by the report, if any."""
+    scenarios = pricing.get("scenarios")
+    if not isinstance(scenarios, list):
+        return {}
+    selected = str(pricing.get("selected_scenario") or "").strip()
+    if not selected or selected.lower() == "none":
+        return {}
+    for item in scenarios:
+        if isinstance(item, dict) and str(item.get("scenario_name") or "").strip() == selected:
+            return item
+    return {}
+
+
 def _build_trade_plan(
     *,
     trace_dir: Path,
@@ -572,15 +600,8 @@ def _build_trade_plan(
     plan: Dict[str, Any],
     pricing: Dict[str, Any],
 ) -> Dict[str, Any]:
-    source_text = " ".join(str(value or "") for value in (
-        plan.get("entry_condition"),
-        plan.get("stop_loss_condition"),
-        plan.get("take_profit_condition"),
-        pricing.get("entry_zone"),
-        pricing.get("stop_loss"),
-        pricing.get("take_profit"),
-    ))
     rejected = bool(plan.get("trade_plan_rejected") or pricing.get("trade_plan_rejected"))
+    scenario = _selected_pricing_scenario(pricing)
     entry_low = _safe_float(plan.get("entry_zone_low"))
     entry_high = _safe_float(plan.get("entry_zone_high"))
     stop_loss = _safe_float(plan.get("stop_loss_price"))
@@ -599,22 +620,36 @@ def _build_trade_plan(
             parse_warnings.append(reject_reason)
         parse_status = "failed"
     else:
+        # The selected pricing scenario is the structured source of truth.
+        # Free text can mention RSI ranges ("RSI6 回到 60-70") or average cost
+        # ("平均成本约 120.44"), which must never become entry levels.
         if entry_low is None or entry_high is None:
-            parsed_low, parsed_high = _extract_price_range(
-                plan.get("entry_condition") or pricing.get("entry_zone") or source_text
-            )
+            scenario_low, scenario_high = _extract_price_range(scenario.get("entry_zone"))
+            if entry_low is None:
+                entry_low = scenario_low
+            if entry_high is None:
+                entry_high = scenario_high
+        if entry_low is None or entry_high is None:
+            parsed_low, parsed_high = _extract_price_range(plan.get("entry_condition"))
             if entry_low is None:
                 entry_low = parsed_low
             if entry_high is None:
                 entry_high = parsed_high
         if stop_loss is None:
-            stop_loss = _extract_single_price(plan.get("stop_loss_condition") or pricing.get("stop_loss") or source_text)
+            stop_loss = _extract_single_price(scenario.get("stop_loss"))
+        if stop_loss is None:
+            stop_loss = _extract_single_price(plan.get("stop_loss_condition"))
         if take_profit is None:
-            take_profit = _extract_single_price(plan.get("take_profit_condition") or pricing.get("take_profit") or source_text)
+            take_profit = _extract_single_price(plan.get("take_profit_condition") or pricing.get("take_profit"))
         if breakout is None:
             breakout = _extract_single_price(pricing.get("breakout_trigger") or plan.get("breakout_trigger"))
         if entry_low is None and entry_high is None:
             parse_warnings.append("missing_entry_zone")
+        entry_upper = entry_high if entry_high is not None else entry_low
+        if entry_low is not None and stop_loss is not None and stop_loss >= entry_low:
+            parse_warnings.append("invalid_stop_loss_relation")
+        if entry_upper is not None and take_profit is not None and take_profit <= entry_upper:
+            parse_warnings.append("invalid_take_profit_relation")
         parse_status = "ok" if not parse_warnings else "failed"
         if not any([entry_low, entry_high, stop_loss, take_profit, breakout]):
             parse_status = "failed"
@@ -663,17 +698,27 @@ def _simulate_strict(*, strategy_name: str, start_price: float, forward_bars: Li
     entry_date = None
     limit_price = _safe_float(entry_low if entry_low is not None else entry_high)
     entry_window = _indexed_bars_for_first_trading_days(forward_bars, expiry)
+    breakout_entry = str(trade_plan.get("entry_rule") or "") == "breakout"
     for idx, bar in entry_window:
-        low = _bar_value(bar, "low")
-        if low is None or limit_price is None:
-            continue
-        # 真实限价买单：价格触及下沿即成交，跳空低开按更优的开盘价成交。
-        if float(low) > limit_price:
+        if limit_price is None:
             continue
         open_price = _bar_value(bar, "open")
-        entry_fill = limit_price
-        if open_price is not None and float(open_price) < limit_price:
-            entry_fill = float(open_price)
+        if breakout_entry:
+            # 突破计划：价格必须先向上触及区间下沿，跳空高开按开盘价成交。
+            high = _bar_value(bar, "high")
+            if high is None or float(high) < limit_price:
+                continue
+            entry_fill = limit_price
+            if open_price is not None and float(open_price) > limit_price:
+                entry_fill = float(open_price)
+        else:
+            # 回踩/限价计划：价格触及下沿即成交，跳空低开按更优的开盘价成交。
+            low = _bar_value(bar, "low")
+            if low is None or float(low) > limit_price:
+                continue
+            entry_fill = limit_price
+            if open_price is not None and float(open_price) < limit_price:
+                entry_fill = float(open_price)
         entry_date = _bar_timestamp(bar)
         start_index = idx
         break
@@ -695,6 +740,19 @@ def _simulate_strict(*, strategy_name: str, start_price: float, forward_bars: Li
         stop_loss=stop_loss,
         take_profit=take_profit,
         max_hold=max_hold,
+    )
+
+
+def _simulate_hold(*, strategy_name: str, start_price: float, forward_bars: List[Any], trade_plan: Dict[str, Any]) -> Dict[str, Any]:
+    """Enter with the strict entry rule, then hold to the horizon with no SL/TP."""
+    hold_plan = dict(trade_plan)
+    hold_plan["stop_loss_price"] = None
+    hold_plan["take_profit_price"] = None
+    return _simulate_strict(
+        strategy_name=strategy_name,
+        start_price=start_price,
+        forward_bars=forward_bars,
+        trade_plan=hold_plan,
     )
 
 
@@ -801,6 +859,28 @@ def _exit_after_entry(
 ) -> Dict[str, Any]:
     stop_loss_value = float(stop_loss) if stop_loss is not None else None
     take_profit_value = float(take_profit) if take_profit is not None else None
+    if stop_loss_value is not None and float(entry_fill) <= stop_loss_value:
+        # A gap through both the entry limit and the stop cannot be executed as
+        # planned: treating the old stop price as an exit would fabricate a win.
+        return {
+            "status": "invalid_trade_plan",
+            "strategy": strategy_name,
+            "entry_date": _value_to_iso(entry_date),
+            "entry_price": round(float(entry_fill), 4),
+            "limits": ["entry_gap_below_stop_loss"],
+            "trade_rule": A_SHARE_T_PLUS_ONE_RULE,
+        }
+    if take_profit_value is not None and float(entry_fill) >= take_profit_value:
+        # Breakout gap-up above the target: buying here would put the target
+        # below cost and mark an instant "take profit" loss.
+        return {
+            "status": "invalid_trade_plan",
+            "strategy": strategy_name,
+            "entry_date": _value_to_iso(entry_date),
+            "entry_price": round(float(entry_fill), 4),
+            "limits": ["entry_gap_above_take_profit"],
+            "trade_rule": A_SHARE_T_PLUS_ONE_RULE,
+        }
     horizon = _sellable_bars_after_entry_for_trading_days(forward_bars, entry_index, max_hold)
     if not horizon:
         return {
@@ -1284,16 +1364,32 @@ def _value_to_iso(value: Any) -> Optional[str]:
     return text or None
 
 
+PULLBACK_ENTRY_PATTERN = re.compile(r"回踩|回落|低吸|回调|下探")
+BREAKOUT_ENTRY_PATTERN = re.compile(r"突破|站上|站回|上破|越过")
+
+
 def _infer_entry_rule(plan: Dict[str, Any], pricing: Dict[str, Any]) -> str:
+    selected = str(pricing.get("selected_scenario") or "").strip().lower()
+    if "breakout" in selected:
+        return "breakout"
+    if "pullback" in selected or "reversion" in selected:
+        return "pullback"
     value = str(plan.get("execution_mode") or pricing.get("execution_mode") or "").strip().lower()
     if "break" in value:
         return "breakout"
     if "immediate" in value:
         return "immediate"
-    if "conditional" in value:
-        return "conditional"
     if "pullback" in value:
         return "pullback"
+    text = str(plan.get("entry_condition") or plan.get("entry_zone") or "")
+    pullback = PULLBACK_ENTRY_PATTERN.search(text)
+    breakout = BREAKOUT_ENTRY_PATTERN.search(text)
+    if pullback is not None and (breakout is None or pullback.start() < breakout.start()):
+        return "pullback"
+    if breakout is not None:
+        return "breakout"
+    if "conditional" in value:
+        return "conditional"
     return "unknown"
 
 
@@ -1457,6 +1553,18 @@ def _plan_for_symbol(items: Any, symbol: str) -> Dict[str, Any]:
     return {}
 
 
+def _filter_rows_by_start_date(rows: List[Dict[str, Any]], start_date: Optional[str]) -> List[Dict[str, Any]]:
+    cutoff = _parse_date(start_date)
+    if cutoff is None:
+        return list(rows)
+    filtered: List[Dict[str, Any]] = []
+    for row in rows:
+        decision_date = _parse_date(row.get("decision_date"))
+        if decision_date is not None and decision_date >= cutoff:
+            filtered.append(row)
+    return filtered
+
+
 def _filter_rows(
     rows: List[Dict[str, Any]],
     *,
@@ -1487,6 +1595,46 @@ def _available_decision_dates(rows: List[Dict[str, Any]]) -> List[str]:
 def _row_has_strategy(row: Dict[str, Any], strategy: str) -> bool:
     strategies = row.get("strategies") if isinstance(row.get("strategies"), dict) else {}
     return strategy in strategies
+
+
+def _dedupe_signal_rows(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Collapse repeated signals for the same symbol and decision date.
+
+    Re-running the same trace historically appended one row per run, which
+    double-counts wins and losses. Keep the highest-priority signal (smallest
+    rank, then latest trace) and record how many copies were merged.
+    """
+    grouped: Dict[tuple, List[Dict[str, Any]]] = {}
+    order: List[tuple] = []
+    for row in rows:
+        key = (str(row.get("ts_code") or ""), str(row.get("decision_date") or "")[:10])
+        if key not in grouped:
+            grouped[key] = []
+            order.append(key)
+        grouped[key].append(row)
+
+    deduped: List[Dict[str, Any]] = []
+    for key in order:
+        candidates = grouped[key]
+        best_rank = min(_row_rank(item) for item in candidates)
+        preferred = [item for item in candidates if _row_rank(item) == best_rank]
+        kept = max(preferred, key=lambda item: str(item.get("trace_id") or ""))
+        duplicates = [item for item in candidates if item is not kept]
+        merged = dict(kept)
+        merged["duplicate_count"] = int(kept.get("duplicate_count") or 0) + len(duplicates)
+        merged["duplicate_trace_ids"] = sorted(
+            {str(value) for value in kept.get("duplicate_trace_ids") or [] if value}
+            | {str(item.get("trace_id") or "") for item in duplicates if item.get("trace_id")}
+        )
+        deduped.append(merged)
+    return deduped
+
+
+def _row_rank(row: Dict[str, Any]) -> int:
+    try:
+        return int(row.get("rank"))
+    except (TypeError, ValueError):
+        return 10**9
 
 
 def _summarize_rows(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -1544,6 +1692,7 @@ def _summarize_rows(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
     return {
         "total": total,
+        "duplicate_signal_rows": sum(int(row.get("duplicate_count") or 0) for row in rows),
         "fill_rate_pct": round(fill_count / total * 100, 2) if total else 0,
         "strategy_counts": strategy_counts,
         "status_counts": status_counts,
