@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [新功能] 新增模拟盘只读展示页 `/paper-trading`：A/B 账本切换、总资产/今日收益/累计收益/超额收益/最大回撤/仓位、净值 vs 基准、持仓、成交与决策台账，30s/60s 轮询并显式标注盘中估值与结算状态。
+- [新功能] 新增只读接口 `GET /api/v1/paper-trading/{books,overview,positions,nav,trades,decisions}` 与 `GET /api/v1/market/indices/dashboard`（上证指数/深证成指/创业板指实时 + 分时 + 日 K，服务端短 TTL 缓存，数据源失败降级）。
+- [新功能] 新增 `POST /api/v1/paper-trading/settle` 与页面「立即执行首次结算」按钮：账本未初始化时可在页面一键跑一次入账 + 收盘结算（同日幂等、并发返回 409），无需 SSH 手动执行脚本。
+- [新功能] 模拟盘新增风控参数并在展示页可配：`AGENT_PAPER_TRADING_POSITION_CAP_PCT`（单票仓位硬上限）与 `AGENT_PAPER_TRADING_MAX_DRAWDOWN_PCT`（组合回撤阈值，触发后停止开仓并忽略止损继续持有，止盈照常）；新增 `GET/PUT /api/v1/paper-trading/risk-config` 写服务器 `.env` 并重载配置，后台结算任务每 tick 重新读配置。
+
 - [修复] 修复 backend-gate 中 `get_chip_distribution` 与 debate 用例的隐式环境依赖：显式 mock Tushare 运行时健康度和真实价格计划生成，避免全量测试顺序不同导致 CI 偶发失败。
 
 - [文档] README 回测快照同步为最新入场执行回测口径：统计起点 2026-11-01、五套策略单笔平均收益与满仓连乘诊断值、计划校验/去重规则和分钟线优先的数据来源。

@@ -524,3 +524,130 @@ def test_report_writes_both_books(tmp_path, monkeypatch):
     assert report["books"]["A"]["account"]["equity"] > 0
     assert report["books"]["B"]["close_mode"]["fills"] == 1
     assert report["comparison"]["decisions_b"] == 1
+
+
+# ---------------------------------------------------------------------------
+# risk guard / position cap
+# ---------------------------------------------------------------------------
+def test_position_cap_truncates_plan_budget(tmp_path, monkeypatch):
+    config = _config(tmp_path, agent_paper_trading_position_cap_pct=5.0)
+    store = _store(tmp_path, "A")
+    store.save_plans(DECISION_DAY, [_plan(ai_action="open", ai_pct=20.0)])
+    _patch_session(monkeypatch, {"600519": _bar(), "000985": _bar(close=13.67)})
+
+    runner.run_paper_session(
+        book="A", as_of=DAY, config=config, store=store, db=_FakeDb(), write_report=False
+    )
+
+    # 20% of 100k would buy 1900 shares; the 5% hard cap leaves room for 400.
+    assert store.trades_on(DAY)[0]["quantity"] == 400
+
+
+def test_risk_guard_is_disabled_by_default(tmp_path, monkeypatch):
+    config = _config(tmp_path)
+    store = _store(tmp_path, "A")
+    store.save_plans(DECISION_DAY, [_plan(ai_action="open")])
+    _patch_session(monkeypatch, {"600519": _bar(), "000985": _bar(close=13.67)})
+
+    result = runner.run_paper_session(
+        book="A", as_of=DAY, config=config, store=store, db=_FakeDb(), write_report=False
+    )
+
+    assert result["risk_guard"]["enabled"] is False
+    assert result["risk_guard"]["triggered"] is False
+
+
+def _seed_drawdown_book(store):
+    """Two settled sessions ending 10% below the peak, holding one position."""
+
+    store.ensure_account(100000.0)
+    store.save_nav(
+        "2026-11-20",
+        {
+            "cash": 100000.0,
+            "market_value": 0.0,
+            "equity": 100000.0,
+            "benchmark_close": 13.0,
+            "benchmark_nav": 100000.0,
+            "positions_count": 0,
+        },
+    )
+    store.save_nav(
+        "2026-11-23",
+        {
+            "cash": 40000.0,
+            "market_value": 50000.0,
+            "equity": 90000.0,
+            "benchmark_close": 13.2,
+            "benchmark_nav": 99000.0,
+            "positions_count": 1,
+        },
+    )
+    store.save_positions(
+        "2026-11-23",
+        [
+            {
+                "symbol": "600519",
+                "quantity": 1000,
+                "available_quantity": 1000,
+                "avg_price": 50.0,
+                "last_price": 50.0,
+                "stop_loss": 45.0,
+                "target_1": 60.0,
+                "target_2": 70.0,
+                "target_1_exit_ratio": 0.5,
+                "target_1_done": 0,
+                "decision_id": "pd-old",
+            }
+        ],
+    )
+
+
+def test_drawdown_guard_stops_opening_and_holds_through_stop_loss(tmp_path, monkeypatch):
+    config = _config(tmp_path, agent_paper_trading_max_drawdown_pct=5.0)
+    store = _store(tmp_path, "A")
+    _seed_drawdown_book(store)
+    store.save_plans(DECISION_DAY, [_plan(symbol="000001", ai_action="open")])
+    _patch_session(
+        monkeypatch,
+        {
+            "600519": Bar(DAY, 46.0, 47.0, 44.0, 44.5, 1000.0, -3.0),  # stop-loss touched
+            "000001": _bar(),  # entry zone touched
+            "000985": _bar(close=13.67),
+        },
+    )
+
+    result = runner.run_paper_session(
+        book="A", as_of=DAY, config=config, store=store, db=_FakeDb(), write_report=False
+    )
+
+    assert result["risk_guard"]["triggered"] is True
+    assert result["risk_guard"]["drawdown_pct"] == pytest.approx(-10.0, abs=0.01)
+    assert store.trades_on(DAY) == []  # no new buy, no stop-loss sell
+    held = store.positions_on(DAY)
+    assert len(held) == 1
+    assert held[0]["symbol"] == "600519"
+    assert held[0]["quantity"] == 1000
+
+
+def test_drawdown_guard_below_threshold_keeps_normal_rules(tmp_path, monkeypatch):
+    config = _config(tmp_path, agent_paper_trading_max_drawdown_pct=50.0)
+    store = _store(tmp_path, "A")
+    _seed_drawdown_book(store)
+    store.save_plans(DECISION_DAY, [_plan(symbol="000001", ai_action="open")])
+    _patch_session(
+        monkeypatch,
+        {
+            "600519": Bar(DAY, 46.0, 47.0, 44.0, 44.5, 1000.0, -3.0),
+            "000001": _bar(),
+            "000985": _bar(close=13.67),
+        },
+    )
+
+    result = runner.run_paper_session(
+        book="A", as_of=DAY, config=config, store=store, db=_FakeDb(), write_report=False
+    )
+
+    assert result["risk_guard"]["triggered"] is False
+    sides = {trade["symbol"]: trade["side"] for trade in store.trades_on(DAY)}
+    assert sides == {"600519": "sell", "000001": "buy"}

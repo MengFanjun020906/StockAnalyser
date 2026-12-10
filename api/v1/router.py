@@ -20,7 +20,9 @@ from api.v1.endpoints import (
     backtest_runs,
     candidate_pool,
     kronos,
+    market,
     news_signals,
+    paper_trading,
     portfolio,
     seed_pool_quality,
     signal_preview,
@@ -120,4 +122,16 @@ router.include_router(
     portfolio.router,
     prefix="/portfolio",
     tags=["Portfolio"]
+)
+
+router.include_router(
+    paper_trading.router,
+    prefix="/paper-trading",
+    tags=["PaperTrading"]
+)
+
+router.include_router(
+    market.router,
+    prefix="/market",
+    tags=["Market"]
 )
