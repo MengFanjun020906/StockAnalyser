@@ -852,6 +852,8 @@ class Config:
     agent_paper_trading_output_dir: str = ""  # Report output dir; empty uses <shadow db dir>/report
     agent_paper_trading_initial_cash: float = 100000.0  # One-time virtual funding per book; never topped up
     agent_paper_trading_max_position_pct: float = 20.0  # Fallback per-position budget when neither AI nor engine gives a ratio
+    agent_paper_trading_position_cap_pct: float = 0.0  # Hard per-position cap on top of the plan ratio; 0 disables the cap
+    agent_paper_trading_max_drawdown_pct: float = 0.0  # Portfolio drawdown guard; above it the book stops opening and ignores stop-loss; 0 disables
     agent_paper_trading_max_positions: int = 5  # Concurrent holdings cap per book
     agent_paper_trading_max_ingest_per_run: int = 20  # Max new artifacts parsed per ingest tick
     agent_paper_trading_ingest_lookback_days: int = 7  # Only scan artifacts from the last N days
@@ -2015,6 +2017,20 @@ class Config:
                 5,
                 field_name='AGENT_PAPER_TRADING_MAX_POSITIONS',
                 minimum=1,
+            ),
+            agent_paper_trading_position_cap_pct=parse_env_float(
+                os.getenv('AGENT_PAPER_TRADING_POSITION_CAP_PCT'),
+                0.0,
+                field_name='AGENT_PAPER_TRADING_POSITION_CAP_PCT',
+                minimum=0.0,
+                maximum=100.0,
+            ),
+            agent_paper_trading_max_drawdown_pct=parse_env_float(
+                os.getenv('AGENT_PAPER_TRADING_MAX_DRAWDOWN_PCT'),
+                0.0,
+                field_name='AGENT_PAPER_TRADING_MAX_DRAWDOWN_PCT',
+                minimum=0.0,
+                maximum=100.0,
             ),
             agent_paper_trading_max_ingest_per_run=parse_env_int(
                 os.getenv('AGENT_PAPER_TRADING_MAX_INGEST_PER_RUN'),

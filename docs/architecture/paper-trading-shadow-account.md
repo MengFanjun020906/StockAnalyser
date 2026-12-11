@@ -144,7 +144,54 @@ AGENT_PAPER_TRADING_ENABLED=true .venv/bin/python scripts/run_paper_trading.py -
 | `AGENT_PAPER_TRADING_ENTRY_FILL_MODE` | `touch` | `touch` / `close` |
 | `AGENT_PAPER_TRADING_RUN_AFTER` | `18:00` | 收盘记净值的最早时间 |
 
-## 9. 已知边界与风险
+## 9. Web 展示页（只读）
+
+登录后访问 `/paper-trading`（侧边栏「交易 → 模拟盘」），面向 7×24 运行的服务器展示实盘跟踪视图：
+
+- 顶部：账本切换（A/B）、指标条（总资产、今日收益、累计收益、超额收益、最大回撤、仓位）。
+- 中部：上证指数 / 深证成指 / 创业板指的全宽大图（图上方为内联行情条，点击切换指数，分时 / 日 K 切换），行情时间戳和「缓存数据」标记会显式展示。
+- 下部：净值曲线 vs 基准、持仓（现价 / 市值 / 浮盈 / 止损目标 / 持有交易日）、成交台账、决策台账与 T+5 / T+20。
+
+接口（需登录）：
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/v1/paper-trading/books` | A/B 账本摘要，用于切换与对比 |
+| `GET /api/v1/paper-trading/overview?book=A` | 账户总览、盘中估值、结算状态、当日成交 |
+| `GET /api/v1/paper-trading/positions?book=A` | 最新结算日持仓；盘中现价仅用于展示 |
+| `GET /api/v1/paper-trading/nav?book=A` | 收盘净值与基准净值曲线 |
+| `GET /api/v1/paper-trading/trades?book=A` | 最近成交 |
+| `GET /api/v1/paper-trading/decisions?book=A` | 决策台账与胜率统计 |
+| `POST /api/v1/paper-trading/settle` | 立即跑一次入账 + 收盘结算（等价于后台 18:00 任务，同日幂等） |
+| `GET /api/v1/paper-trading/risk-config` | 读取风控参数与所在 `.env` 路径 |
+| `PUT /api/v1/paper-trading/risk-config` | 写入风控参数到服务器 `.env` 并重载配置（0–100） |
+| `GET /api/v1/market/indices/dashboard` | 三大指数实时 + 分时 + 日 K（服务端短 TTL 缓存） |
+
+口径与边界：
+
+- 官方净值仍以每日收盘结算为准；盘中「总资产」是实时行情估值，不写入账本，也不产生盘中成交。
+- 实时行情不可用时回退最近结算价并标注「收盘」；指数分时 / 日线数据源失败时页面保留骨架并显示降级提示，不会回滚账本数据。
+- 页面每 30 秒刷新账户 / 持仓 / 指数，每 60 秒刷新净值 / 成交 / 决策；非交易时段数字不跳动。
+- 账本尚未初始化时，页面提示条上的「立即执行首次结算」按钮会调用 `POST /settle`，免去 SSH 手动执行 `scripts/run_paper_trading.py`；开关未打开时接口返回未启用提示，并发重复点击返回 409。
+- 服务器部署若希望每本 20 万，必须在账本首次结算前设置 `AGENT_PAPER_TRADING_INITIAL_CASH=200000`；`paper_account` 一旦写入，改环境变量不会追加资金。`paper_trading/` 目录需要挂载持久卷，否则容器重建会丢失账本。
+
+### 风控参数（页面可配）
+
+| 环境变量 | 默认 | 语义 |
+| --- | --- | --- |
+| `AGENT_PAPER_TRADING_POSITION_CAP_PCT` | 0 | 单票仓位硬上限：计划给的 `ai_position_pct` / `engine_position_pct` 会被截断到这个值；0 = 不限制 |
+| `AGENT_PAPER_TRADING_MAX_DRAWDOWN_PCT` | 0 | 组合回撤阈值：已结算净值距峰值回撤超过该值时触发；0 = 关闭 |
+
+触发后的行为（固定，不需要额外开关）：
+
+- 停止新开仓：本次结算不再买入任何计划，已有持仓照常估值。
+- 忽略止损：触及 `stop_loss` 的持仓继续持有，不卖出。
+- 止盈照常执行：`target_1` / `target_2` 与清仓信号不受影响。
+- 触发判定只看**本次结算之前**的已结算净值序列；同日重跑结果一致，守卫状态会写入返回体的 `risk_guard`。
+
+页面「风控」区域可直接改这两个值并保存，接口把参数写进服务器 `.env` 并重载配置；后台结算任务每次 tick 重新读取配置，因此无需重启服务。
+
+## 10. 已知边界与风险
 
 - 只覆盖本地 `stock_daily` 中的 A 股代码；港股、美股、北交所不参与。
 - 高价股受预算约束：一手金额超过单标的预算时无法建仓（例如 10 万账户、20% 兜底仓位下，600519 一手约 14 万），这不是异常，而是预算的结果。
@@ -154,7 +201,7 @@ AGENT_PAPER_TRADING_ENABLED=true .venv/bin/python scripts/run_paper_trading.py -
 - 基准 000985.CSI 若在某日缺失（例如缓存尚未覆盖该交易日），只影响当日 `benchmark_nav`，不影响账户净值。
 - 影子库与报告目录属于本地运行产物，默认不提交；旧版单账本 `data/paper_trading.db` 不再读取，可自行删除或保留。
 
-## 10. 回滚
+## 11. 回滚
 
 - 关闭 `AGENT_PAPER_TRADING_ENABLED` 或删除 `paper_trading_shadow` 后台注册即可停止运行。
 - 删除 `data/paper_trading/`（`a.db`、`b.db`、`report/`）可清空影子账户；真实 `portfolio_*` 不受影响。

@@ -186,6 +186,8 @@ def run_paper_session(
         # Same-day rerun replaces, never appends: clear this session first.
         store.delete_day(session_date)
 
+        risk_guard = _risk_guard(config, store, session_date)
+
         trades: List[Dict[str, Any]] = []
         cash, trades, exited_symbols = _apply_sells(
             store=store,
@@ -194,23 +196,36 @@ def run_paper_session(
             bars=session_bars,
             cash=cash,
             trades=trades,
+            hold_through_stop_loss=bool(risk_guard["hold_through_stop_loss"]),
         )
 
-        cash, trades = _apply_buys(
-            book=book,
-            store=store,
-            session_date=session_date,
-            positions=positions,
-            plans=active_plans,
-            bars=session_bars,
-            cash=cash,
-            equity_ref=equity_ref,
-            trades=trades,
-            max_positions=int(getattr(config, "agent_paper_trading_max_positions", 5)),
-            fallback_pct=float(getattr(config, "agent_paper_trading_max_position_pct", 20.0)),
-            fill_mode=_fill_mode(config),
-            blocked_symbols=exited_symbols,
-        )
+        if risk_guard["stop_opening"]:
+            logger.info(
+                "[PaperTrading] %s 回撤守卫触发（%s%% <= -%s%%），%s 停止开仓并忽略止损",
+                book,
+                risk_guard["drawdown_pct"],
+                risk_guard["threshold_pct"],
+                session_date,
+            )
+        else:
+            cash, trades = _apply_buys(
+                book=book,
+                store=store,
+                session_date=session_date,
+                positions=positions,
+                plans=active_plans,
+                bars=session_bars,
+                cash=cash,
+                equity_ref=equity_ref,
+                trades=trades,
+                max_positions=int(getattr(config, "agent_paper_trading_max_positions", 5)),
+                fallback_pct=float(getattr(config, "agent_paper_trading_max_position_pct", 20.0)),
+                position_cap_pct=float(
+                    getattr(config, "agent_paper_trading_position_cap_pct", 0.0) or 0.0
+                ),
+                fill_mode=_fill_mode(config),
+                blocked_symbols=exited_symbols,
+            )
 
         for position in positions.values():
             bar = session_bars.get(position["symbol"])
@@ -255,6 +270,7 @@ def run_paper_session(
         "trades": len(trades),
         "benchmark_close": benchmark_close,
         "benchmark_nav": benchmark_nav,
+        "risk_guard": risk_guard,
     }
     if write_report:
         result["report"] = build_paper_report(config=config, books=[book])
@@ -636,6 +652,50 @@ def _fill_mode(config: Any) -> str:
     return mode if mode in ("touch", "close") else "touch"
 
 
+def _risk_guard(config: Any, store: PaperTradingStore, session_date: date) -> Dict[str, Any]:
+    """Portfolio drawdown guard, evaluated on settled history before this session.
+
+    When the settled equity sits more than ``max_drawdown_pct`` below its peak the
+    book stops opening new positions and holds through stop-loss exits.
+    """
+
+    threshold = float(getattr(config, "agent_paper_trading_max_drawdown_pct", 0.0) or 0.0)
+    guard: Dict[str, Any] = {
+        "enabled": threshold > 0,
+        "threshold_pct": threshold,
+        "drawdown_pct": None,
+        "peak_equity": None,
+        "triggered": False,
+        "stop_opening": False,
+        "hold_through_stop_loss": False,
+    }
+    if threshold <= 0:
+        return guard
+
+    equities = [
+        float(row["equity"])
+        for row in store.nav_curve()
+        if str(row.get("as_of")) < session_date.isoformat() and row.get("equity") is not None
+    ]
+    if not equities:
+        return guard
+
+    peak = max(equities)
+    last = equities[-1]
+    drawdown = (last - peak) / peak * 100.0 if peak > 0 else 0.0
+    triggered = drawdown <= -threshold
+    guard.update(
+        {
+            "drawdown_pct": round(drawdown, 2),
+            "peak_equity": round(peak, 2),
+            "triggered": triggered,
+            "stop_opening": triggered,
+            "hold_through_stop_loss": triggered,
+        }
+    )
+    return guard
+
+
 def _carry_positions(store: PaperTradingStore, previous_date: Optional[date]) -> Dict[str, Dict[str, Any]]:
     if previous_date is None:
         return {}
@@ -656,6 +716,7 @@ def _apply_sells(
     bars: Dict[str, Bar],
     cash: float,
     trades: List[Dict[str, Any]],
+    hold_through_stop_loss: bool = False,
 ) -> tuple[float, List[Dict[str, Any]], set]:
     exited: set = set()
     for symbol in sorted(list(positions)):
@@ -666,6 +727,8 @@ def _apply_sells(
         if is_limit_locked(bar, symbol, "down"):
             continue
         for instruction in exit_instructions(position, bar):
+            if hold_through_stop_loss and instruction.reason == "stop_loss":
+                continue
             quantity = instruction.quantity
             if quantity <= 0:
                 continue
@@ -711,6 +774,7 @@ def _apply_buys(
     trades: List[Dict[str, Any]],
     max_positions: int,
     fallback_pct: float,
+    position_cap_pct: float,
     fill_mode: str,
     blocked_symbols: set,
 ) -> tuple[float, List[Dict[str, Any]]]:
@@ -744,6 +808,8 @@ def _apply_buys(
             continue
 
         budget_pct = _size_pct(book, plan, fallback_pct)
+        if position_cap_pct > 0:
+            budget_pct = min(budget_pct, position_cap_pct)
         budget = max(0.0, equity_ref * budget_pct / 100.0)
         quantity = affordable_quantity(
             cash=cash, budget=budget, price=price, trade_date=session_date

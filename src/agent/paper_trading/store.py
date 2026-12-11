@@ -363,6 +363,16 @@ class PaperTradingStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def recent_trades(self, limit: int = 100) -> List[Dict[str, Any]]:
+        """Latest sessions first, for the read-only dashboard."""
+        capped = max(1, min(int(limit or 100), 500))
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM paper_trades ORDER BY as_of DESC, trade_id DESC LIMIT ?",
+                (capped,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def trades_for_decision(self, decision_id: str) -> List[Dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(

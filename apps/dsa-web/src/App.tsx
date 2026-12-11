@@ -5,6 +5,7 @@ import SettingsPage from './pages/SettingsPage';
 import LoginPage from './pages/LoginPage';
 import NotFoundPage from './pages/NotFoundPage';
 import PortfolioPage from './pages/PortfolioPage';
+import PaperTradingPage from './pages/PaperTradingPage';
 import AgentTracePage from './pages/AgentTracePage';
 import SignalPreviewPage from './pages/SignalPreviewPage';
 import AgentEntryExecutionBacktestsPage from './pages/AgentEntryExecutionBacktestsPage';
@@ -74,6 +75,7 @@ const AppContent: React.FC = () => {
         <Route path="/news-signals" element={<NewsSignalsPage />} />
         <Route path="/kronos" element={<KronosPage />} />
         <Route path="/portfolio" element={<PortfolioPage />} />
+        <Route path="/paper-trading" element={<PaperTradingPage />} />
         <Route path="/backtest" element={<BacktestCenterPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<NotFoundPage />} />

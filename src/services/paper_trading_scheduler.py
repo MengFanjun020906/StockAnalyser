@@ -79,7 +79,8 @@ def build_paper_trading_background_tasks(config: Any) -> List[Dict[str, Any]]:
         return []
 
     def _paper_task() -> None:
-        run_paper_trading_once(config=config)
+        # Re-read config every tick so `.env` edits from the dashboard apply without a restart.
+        run_paper_trading_once()
 
     return [
         {
