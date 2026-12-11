@@ -120,9 +120,36 @@ docker-compose -f ./docker/docker-compose.yml exec stock-analyzer python main.py
 ### 5. 数据持久化
 
 数据自动保存在宿主机目录：
-- `./data/` - 数据库文件
+- `./data/` - 数据库文件（SQLite 模式）与本地文件型缓存
 - `./logs/` - 日志文件
 - `./reports/` - 分析报告
+
+### 6. PostgreSQL（生产推荐）
+
+SQLite 适合单机、单进程；多实例部署（analyzer + sentinel + server）或需要备份/审计时建议使用 PostgreSQL 16。
+
+1. 在 `.env` 设置连接串（容器内 host 用 `postgres`）：
+
+```bash
+DATABASE_URL=postgresql+psycopg://stockanalyser:changeme@postgres:5432/stockanalyser
+POSTGRES_DB=stockanalyser
+POSTGRES_USER=stockanalyser
+POSTGRES_PASSWORD=changeme
+# 使用 PG 时，以下文件型存储必须指向独立文件，避免回退到空 SQLite
+AGENT_CANDIDATE_POOL_DB_PATH=./data/agent_candidate_pool.db
+AGENT_FUNDAMENTAL_CANDIDATE_DB_PATH=./data/fundamental_candidates.db
+```
+
+2. 启动时带上 `postgres` profile：
+
+```bash
+docker-compose -f ./docker/docker-compose.yml --profile postgres up -d
+```
+
+3. 说明：
+- `DATABASE_URL` 为空时继续使用 `DATABASE_PATH`（SQLite），本地开发与 CI 行为不变。
+- 首次连接空库会自动建表；后续字段变更仍按 SQLite 迁移逻辑处理，PostgreSQL 的正式迁移（Alembic）为后续项。
+- 备份使用 `pg_dump`/`pg_restore`，数据卷为 `postgres_data`。
 
 ---
 
