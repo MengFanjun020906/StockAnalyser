@@ -35,7 +35,11 @@ DAILY_WINDOW_DAYS = 180
 FETCH_TIMEOUT_SECONDS = 12.0
 REALTIME_REQUEST_TIMEOUT_SECONDS = 5.0
 SINA_INDEX_URL = "https://hq.sinajs.cn/list={codes}"
+TENCENT_QUOTE_URL = "https://qt.gtimg.cn/q={codes}"
 TENCENT_MINUTE_URL = "https://web.ifzq.gtimg.cn/appstock/app/minute/query?code={code}"
+SINA_MINLINE_URL = (
+    "https://quotes.sina.cn/cn/api/openapi.php/CN_MinlineService.getMinlineData?symbol={code}"
+)
 TENCENT_KLINE_URL = (
     "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},day,,,{count},qfq"
 )
@@ -169,6 +173,19 @@ def _safe_float(value: Any) -> Optional[float]:
 
 
 def _fetch_realtime() -> List[Dict[str, Any]]:
+    """Three-index snapshot: Sina first, Tencent as a bounded fallback."""
+
+    try:
+        rows = _fetch_realtime_sina()
+    except Exception as exc:  # noqa: BLE001 - fall back to tencent
+        logger.info("[IndexDashboard] 新浪实时失败: %s，尝试腾讯实时", exc)
+        rows = []
+    if rows:
+        return rows
+    return _fetch_realtime_tencent()
+
+
+def _fetch_realtime_sina() -> List[Dict[str, Any]]:
     """Three-index snapshot from Sina; one bounded HTTP call for all indices."""
 
     import requests
@@ -221,8 +238,68 @@ def _fetch_realtime() -> List[Dict[str, Any]]:
     return rows
 
 
+def _fetch_realtime_tencent() -> List[Dict[str, Any]]:
+    """Tencent fallback: batch quote, one request for all three indices."""
+
+    import requests
+
+    codes = ",".join(meta["code"] for meta in DASHBOARD_INDEXES)
+    response = requests.get(
+        TENCENT_QUOTE_URL.format(codes=codes),
+        timeout=REALTIME_REQUEST_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+    response.encoding = "gbk"
+
+    by_code = {meta["code"]: meta for meta in DASHBOARD_INDEXES}
+    rows: List[Dict[str, Any]] = []
+    for line in (response.text or "").splitlines():
+        if "v_" not in line or "=" not in line:
+            continue
+        head, payload = line.split("=", 1)
+        code = head.replace("v_", "").strip()
+        meta = by_code.get(code)
+        fields = payload.strip().strip('";').split("~")
+        if meta is None or len(fields) < 35:
+            continue
+
+        current = _safe_float(fields[3])
+        prev_close = _safe_float(fields[4])
+        if current is None or prev_close is None or prev_close <= 0:
+            continue
+        high = _safe_float(fields[33]) or current
+        low = _safe_float(fields[34]) or current
+        volume = _safe_float(fields[36])
+        amount_wan = _safe_float(fields[37])
+        rows.append(
+            {
+                "code": code,
+                "name": meta["name"],
+                "current": current,
+                "change": round(current - prev_close, 2),
+                "change_pct": round((current - prev_close) / prev_close * 100.0, 2),
+                "open": _safe_float(fields[5]),
+                "high": high,
+                "low": low,
+                "prev_close": prev_close,
+                "volume": volume * 100 if volume is not None else None,
+                "amount": amount_wan * 10000 if amount_wan is not None else None,
+                "amplitude": round((high - low) / prev_close * 100.0, 2),
+                "quote_time": fields[30].strip() if len(fields) > 30 else None,
+                "source": "tencent",
+            }
+        )
+    return rows
+
+
 def _fetch_index_daily(code: str, end: date) -> List[Dict[str, Any]]:
-    """Daily bars: Tencent first (bounded and stable), akshare as a backup."""
+    """Daily bars with a three-stage fallback: Tencent → akshare → Tushare/cache.
+
+    Tencent is bounded and usually reachable from the server; akshare (eastmoney)
+    is the historical backup; the last resort is the local ``index_daily`` CSV
+    cache plus a direct Tushare ``index_daily`` call when ``TUSHARE_TOKEN`` is
+    configured, so a dashboard keeps rendering even when both HTTP vendors fail.
+    """
 
     try:
         bars = _fetch_daily_tencent(code)
@@ -231,8 +308,91 @@ def _fetch_index_daily(code: str, end: date) -> List[Dict[str, Any]]:
         bars = []
     if bars:
         return bars
+
     symbol = code[2:] if code[:2].isalpha() else code
-    return _fetch_daily_akshare(symbol, end)
+    try:
+        bars = _fetch_daily_akshare(symbol, end)
+    except Exception as exc:  # noqa: BLE001 - fall back to tushare/cache
+        logger.info("[IndexDashboard] akshare 日线失败 %s: %s，尝试 Tushare/本地缓存", symbol, exc)
+        bars = []
+    if bars:
+        return bars
+
+    try:
+        bars = _fetch_daily_tushare(symbol, end)
+    except Exception as exc:  # noqa: BLE001 - fall back to local cache
+        logger.info("[IndexDashboard] Tushare 日线失败 %s: %s，尝试本地基准缓存", symbol, exc)
+        bars = []
+    if bars:
+        return bars
+    return _fetch_daily_benchmark_cache(symbol, end)
+
+
+def _fetch_daily_tushare(symbol: str, end: date) -> List[Dict[str, Any]]:
+    """Index daily bars straight from Tushare ``index_daily`` (needs a token)."""
+
+    from src.backtest.factor_eval.data import normalize_benchmark_code
+    from data_provider.tushare_client import query_tushare_api
+
+    ts_code = normalize_benchmark_code(symbol)
+    if ts_code is None:
+        return []
+    start = end - timedelta(days=DAILY_WINDOW_DAYS)
+    df = query_tushare_api(
+        "index_daily",
+        {
+            "ts_code": ts_code,
+            "start_date": start.strftime("%Y%m%d"),
+            "end_date": end.strftime("%Y%m%d"),
+        },
+        fields="trade_date,open,high,low,close,vol,amount",
+        timeout=15,
+    )
+    if df is None or getattr(df, "empty", True):
+        return []
+
+    bars: List[Dict[str, Any]] = []
+    for _, row in df.iterrows():
+        raw_day = str(row.get("trade_date") or "").strip()
+        close = _safe_float(row.get("close"))
+        if len(raw_day) != 8 or close is None:
+            continue
+        bars.append(
+            {
+                "date": f"{raw_day[:4]}-{raw_day[4:6]}-{raw_day[6:]}",
+                "open": _safe_float(row.get("open")),
+                "close": close,
+                "high": _safe_float(row.get("high")),
+                "low": _safe_float(row.get("low")),
+                "volume": _safe_float(row.get("vol")),
+                "amount": _safe_float(row.get("amount")),
+            }
+        )
+    bars.sort(key=lambda item: item["date"])
+    return bars[-DAILY_WINDOW_DAYS:]
+
+
+def _fetch_daily_benchmark_cache(symbol: str, end: date) -> List[Dict[str, Any]]:
+    """Last resort: the local ``benchmark_*`` CSV cache written by factor eval."""
+
+    from src.backtest.factor_eval.data import load_benchmark_series
+
+    start = end - timedelta(days=DAILY_WINDOW_DAYS)
+    series = load_benchmark_series(symbol, start, end)
+    bars = [
+        {
+            "date": day.isoformat(),
+            "open": bar.get("open"),
+            "close": bar.get("close"),
+            "high": None,
+            "low": None,
+            "volume": None,
+            "amount": None,
+        }
+        for day, bar in sorted(series.bars.items())
+        if bar.get("close")
+    ]
+    return bars[-DAILY_WINDOW_DAYS:]
 
 
 def _fetch_daily_akshare(symbol: str, end: date) -> List[Dict[str, Any]]:
@@ -269,7 +429,7 @@ def _fetch_daily_akshare(symbol: str, end: date) -> List[Dict[str, Any]]:
 
 
 def _fetch_index_intraday(code: str, day: date) -> List[Dict[str, Any]]:
-    """One-minute bars: Tencent first, akshare as a backup."""
+    """One-minute bars: Tencent → akshare → Sina (today only)."""
 
     try:
         points = _fetch_intraday_tencent(code)
@@ -278,8 +438,55 @@ def _fetch_index_intraday(code: str, day: date) -> List[Dict[str, Any]]:
         points = []
     if points:
         return points
+
     symbol = code[2:] if code[:2].isalpha() else code
-    return _fetch_intraday_akshare(symbol, day)
+    try:
+        points = _fetch_intraday_akshare(symbol, day)
+    except Exception as exc:  # noqa: BLE001 - fall back to sina
+        logger.info("[IndexDashboard] akshare 分时失败 %s: %s，尝试新浪分时", symbol, exc)
+        points = []
+    if points:
+        return points
+
+    try:
+        return _fetch_intraday_sina(code, day)
+    except Exception as exc:  # noqa: BLE001 - display path
+        logger.info("[IndexDashboard] 新浪分时失败 %s: %s", code, exc)
+        return []
+
+
+def _fetch_intraday_sina(code: str, day: date) -> List[Dict[str, Any]]:
+    """Sina minute line; only usable for the current session (no date in payload)."""
+
+    if day != get_market_now("cn").date():
+        return []
+
+    import requests
+
+    response = requests.get(
+        SINA_MINLINE_URL.format(code=code),
+        headers={"Referer": "https://finance.sina.com.cn"},
+        timeout=REALTIME_REQUEST_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+    payload = response.json() or {}
+    rows = ((payload.get("result") or {}).get("data")) or []
+
+    points: List[Dict[str, Any]] = []
+    for row in rows:
+        stamp = str(row.get("m") or "").strip()
+        price = _safe_float(row.get("p"))
+        if len(stamp) < 5 or price is None:
+            continue
+        points.append(
+            {
+                "time": stamp[:5],
+                "price": price,
+                "avg": _safe_float(row.get("avg_p")),
+                "volume": _safe_float(row.get("v")),
+            }
+        )
+    return points
 
 
 def _fetch_intraday_akshare(symbol: str, day: date) -> List[Dict[str, Any]]:

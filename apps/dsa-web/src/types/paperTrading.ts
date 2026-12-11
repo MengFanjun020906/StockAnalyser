@@ -18,6 +18,8 @@ export interface PaperTradingAccount {
   totalReturnPct?: number | null;
   todayReturn: number;
   todayReturnPct?: number | null;
+  /** 上一结算日；今日收益 = 最新结算净值 − 该日净值 */
+  returnBaseAsOf?: string | null;
   benchmarkNav?: number | null;
   benchmarkReturnPct?: number | null;
   excessReturnPct?: number | null;
@@ -68,6 +70,7 @@ export interface PaperTradingRiskConfig {
   envFile?: string;
   updatedKeys?: string[];
   configVersion?: string;
+  runtimeScope?: string;
 }
 
 export interface PaperTradingOverviewResponse {
@@ -99,6 +102,8 @@ export interface PaperTradingPositionItem {
   currentPrice: number;
   priceSource: 'realtime' | 'close' | string;
   marketValue: number;
+  /** 最近一次收盘结算市值（与实时口径分开，便于对齐总览） */
+  settledMarketValue?: number | null;
   cost: number;
   unrealizedPnl: number;
   unrealizedPnlPct?: number | null;
@@ -120,8 +125,19 @@ export interface PaperTradingPositionsResponse {
   message?: string;
   market?: MarketPhase;
   items: PaperTradingPositionItem[];
+  cash?: number;
+  /** 现金 + 展示市值；仓位权重的分母 */
+  equity?: number;
   totalMarketValue?: number;
+  /** 最近一次收盘结算的持仓市值与总资产 */
+  settledMarketValue?: number;
+  settledEquity?: number;
+  /** 账本净值行记录的市值；与 settledMarketValue 不一致说明账本被外部写入 */
+  navMarketValue?: number | null;
+  settledMismatch?: boolean;
   totalUnrealizedPnl?: number;
+  weightBasis?: 'equity' | string;
+  note?: string;
 }
 
 export interface PaperTradingNavPoint {
@@ -138,6 +154,8 @@ export interface PaperTradingNavResponse {
   enabled: boolean;
   book: string;
   initialCash?: number | null;
+  totalPoints?: number;
+  returnedPoints?: number;
   points: PaperTradingNavPoint[];
 }
 
@@ -170,13 +188,15 @@ export interface PaperTradingDecisionsResponse {
   enabled: boolean;
   book: string;
   items: PaperTradingDecisionItem[];
+  totalItems?: number;
+  returnedItems?: number;
   stats: {
     total: number;
     open: number;
     closed: number;
     winCount: number;
     winRate?: number | null;
-  };
+  } | null;
 }
 
 export interface PaperTradingBookSummary {

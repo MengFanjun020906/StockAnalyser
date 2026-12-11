@@ -80,6 +80,13 @@ class PaperTradingDashboardApiTestCase(unittest.TestCase):
         Config.reset_instance()
         DatabaseManager.reset_instance()
         market_index_service.reset_index_cache()
+        from api.v1.endpoints import paper_trading as paper_trading_api
+
+        paper_trading_api._last_settle_at = None
+        self._settle_interval_patch = patch.object(
+            paper_trading_api, "_SETTLE_MIN_INTERVAL_SECONDS", 0.0
+        )
+        self._settle_interval_patch.start()
         self.client = TestClient(create_app(static_dir=self.data_dir / "empty-static"))
         self._name_patch = patch.object(
             PaperTradingDashboardService, "_stock_names", return_value={}
@@ -88,6 +95,10 @@ class PaperTradingDashboardApiTestCase(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._name_patch.stop()
+        self._settle_interval_patch.stop()
+        from api.v1.endpoints import paper_trading as paper_trading_api
+
+        paper_trading_api._last_settle_at = None
         DatabaseManager.reset_instance()
         Config.reset_instance()
         market_index_service.reset_index_cache()
@@ -192,7 +203,14 @@ class PaperTradingDashboardApiTestCase(unittest.TestCase):
         self.assertEqual(item["price_source"], "close")
         self.assertEqual(item["market_value"], 20000.0)
         self.assertEqual(item["unrealized_pnl"], 1000.0)
-        self.assertEqual(item["weight_pct"], 100.0)
+        # Weight is measured against total equity (cash + market value), not
+        # against the sum of positions, so a 190k/20k book shows ~9.5%.
+        self.assertEqual(item["weight_pct"], 9.52)
+        self.assertEqual(positions["weight_basis"], "equity")
+        self.assertEqual(positions["equity"], 210000.0)
+        self.assertEqual(positions["settled_equity"], 210000.0)
+        self.assertEqual(positions["cash"], 190000.0)
+        self.assertEqual(positions["settled_market_value"], 20000.0)
 
         nav = self.client.get("/api/v1/paper-trading/nav", params={"book": "A"}).json()
         self.assertEqual(nav["initial_cash"], 200000.0)
@@ -250,7 +268,70 @@ class PaperTradingDashboardApiTestCase(unittest.TestCase):
             response = self.client.post("/api/v1/paper-trading/settle")
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn("无法结算", response.json()["message"])
+        self.assertIn("未完成结算", response.json()["message"])
+
+    def test_settle_message_reports_mixed_book_status(self) -> None:
+        from src.agent.paper_trading import runner
+
+        fake = {
+            "status": "ok",
+            "as_of": "2026-12-09",
+            "books": {"A": {"status": "ok"}, "B": {"status": "no_bar"}},
+        }
+        with patch.object(runner, "run_paper_books", return_value=fake):
+            payload = self.client.post("/api/v1/paper-trading/settle").json()
+
+        # Only one book settled: the message must not claim full success.
+        self.assertIn("部分结算完成", payload["message"])
+        self.assertIn("B 账本缺少 2026-12-09 的日线数据", payload["message"])
+
+    def test_settle_message_reports_refused_rewrite(self) -> None:
+        from src.agent.paper_trading import runner
+
+        fake = {
+            "status": "ok",
+            "as_of": "1999-01-01",
+            "books": {
+                "A": {"status": "refused_historical_rewrite"},
+                "B": {"status": "no_bar"},
+            },
+        }
+        with patch.object(runner, "run_paper_books", return_value=fake):
+            payload = self.client.post("/api/v1/paper-trading/settle").json()
+
+        self.assertIn("未完成结算", payload["message"])
+        self.assertIn("拒绝回写", payload["message"])
+
+    def test_invalid_book_is_rejected(self) -> None:
+        # Silent fallback to A hides client bugs, so unknown books are a 400.
+        for endpoint in ("overview", "positions", "nav", "trades", "decisions"):
+            response = self.client.get(f"/api/v1/paper-trading/{endpoint}", params={"book": "C"})
+            self.assertEqual(response.status_code, 400, endpoint)
+            self.assertEqual(response.json()["error"], "invalid_book")
+
+    def test_nav_and_decisions_limit_bounds(self) -> None:
+        self._seed_book()
+        self.assertEqual(
+            self.client.get("/api/v1/paper-trading/nav", params={"book": "A", "limit": 0}).status_code,
+            422,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/v1/paper-trading/nav", params={"book": "A", "limit": 5000}
+            ).status_code,
+            422,
+        )
+        trimmed = self.client.get(
+            "/api/v1/paper-trading/nav", params={"book": "A", "limit": 1}
+        ).json()
+        self.assertEqual(trimmed["returned_points"], 1)
+        self.assertEqual(trimmed["total_points"], 2)
+
+        decisions = self.client.get(
+            "/api/v1/paper-trading/decisions", params={"book": "A", "limit": 1}
+        ).json()
+        self.assertEqual(len(decisions["items"]), 1)
+        self.assertEqual(decisions["stats"]["total"], 1)
 
     def test_risk_config_roundtrip(self) -> None:
         initial = self.client.get("/api/v1/paper-trading/risk-config")
@@ -291,6 +372,44 @@ class PaperTradingDashboardApiTestCase(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 422)
 
+    def test_risk_config_partial_update_keeps_other_knob(self) -> None:
+        self.client.put(
+            "/api/v1/paper-trading/risk-config",
+            json={"position_cap_pct": 15, "max_drawdown_pct": 8},
+        )
+        # Only the drawdown is sent; the position cap must survive.
+        updated = self.client.put(
+            "/api/v1/paper-trading/risk-config",
+            json={"max_drawdown_pct": 12},
+        )
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json()["position_cap_pct"], 15.0)
+        self.assertEqual(updated.json()["max_drawdown_pct"], 12.0)
+        env_text = self.env_path.read_text(encoding="utf-8")
+        self.assertIn("AGENT_PAPER_TRADING_POSITION_CAP_PCT=15", env_text)
+        self.assertIn("AGENT_PAPER_TRADING_MAX_DRAWDOWN_PCT=12", env_text)
+
+    def test_risk_config_empty_payload_rejected(self) -> None:
+        response = self.client.put("/api/v1/paper-trading/risk-config", json={})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"], "empty_update")
+
+    def test_settle_rate_limited(self) -> None:
+        from src.agent.paper_trading import runner
+        from api.v1.endpoints import paper_trading as paper_trading_api
+
+        fake = {"status": "ok", "as_of": "2026-12-09", "books": {"A": {"status": "ok"}}}
+        with patch.object(paper_trading_api, "_SETTLE_MIN_INTERVAL_SECONDS", 30.0), patch.object(
+            runner, "run_paper_books", return_value=fake
+        ):
+            paper_trading_api._last_settle_at = None
+            first = self.client.post("/api/v1/paper-trading/settle")
+            second = self.client.post("/api/v1/paper-trading/settle")
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 429)
+        self.assertEqual(second.json()["error"], "settle_rate_limited")
+
     def test_index_dashboard_payload(self) -> None:
         with patch.object(market_index_service, "_fetch_realtime", return_value=[]), patch.object(
             market_index_service,
@@ -324,6 +443,82 @@ class PaperTradingDashboardApiTestCase(unittest.TestCase):
         payload = response.json()
         self.assertEqual(len(payload["indices"]), 3)
         self.assertEqual(payload["indices"][0]["intraday"]["points"], [])
+
+
+    def test_index_daily_falls_back_to_tushare(self) -> None:
+        import pandas as pd
+
+        from datetime import date
+
+        frame = pd.DataFrame(
+            [
+                {
+                    "trade_date": "20261208",
+                    "open": 3600.0,
+                    "high": 3650.0,
+                    "low": 3590.0,
+                    "close": 3640.0,
+                    "vol": 1.0,
+                    "amount": 2.0,
+                },
+                {
+                    "trade_date": "20261209",
+                    "open": 3640.0,
+                    "high": 3660.0,
+                    "low": 3630.0,
+                    "close": 3652.7,
+                    "vol": 1.0,
+                    "amount": 2.0,
+                },
+            ]
+        )
+        with patch.object(
+            market_index_service, "_fetch_daily_tencent", side_effect=RuntimeError("waf")
+        ), patch.object(
+            market_index_service, "_fetch_daily_akshare", side_effect=RuntimeError("eastmoney down")
+        ), patch(
+            "data_provider.tushare_client.query_tushare_api", return_value=frame
+        ):
+            bars = market_index_service._fetch_index_daily("sh000001", date(2026, 12, 9))
+
+        self.assertEqual([bar["date"] for bar in bars], ["2026-12-08", "2026-12-09"])
+        self.assertEqual(bars[-1]["close"], 3652.7)
+
+    def test_index_daily_falls_back_to_local_cache(self) -> None:
+        from datetime import date
+
+        from src.backtest.factor_eval.data import BenchmarkSeries
+
+        series = BenchmarkSeries(
+            code="000001.SH",
+            bars={date(2026, 12, 9): {"open": 3640.0, "close": 3652.7}},
+            source="cache",
+        )
+        with patch.object(
+            market_index_service, "_fetch_daily_tencent", side_effect=RuntimeError("waf")
+        ), patch.object(
+            market_index_service, "_fetch_daily_akshare", side_effect=RuntimeError("eastmoney down")
+        ), patch.object(
+            market_index_service, "_fetch_daily_tushare", side_effect=RuntimeError("no token")
+        ), patch(
+            "src.backtest.factor_eval.data.load_benchmark_series", return_value=series
+        ):
+            bars = market_index_service._fetch_index_daily("sh000001", date(2026, 12, 9))
+
+        self.assertEqual(len(bars), 1)
+        self.assertEqual(bars[0]["close"], 3652.7)
+
+    def test_realtime_falls_back_to_tencent(self) -> None:
+        with patch.object(
+            market_index_service, "_fetch_realtime_sina", side_effect=RuntimeError("sina down")
+        ), patch.object(
+            market_index_service,
+            "_fetch_realtime_tencent",
+            return_value=[{"code": "sh000001", "current": 3652.7}],
+        ):
+            rows = market_index_service._fetch_realtime()
+
+        self.assertEqual(rows[0]["code"], "sh000001")
 
 
 class MarketPhaseTestCase(unittest.TestCase):

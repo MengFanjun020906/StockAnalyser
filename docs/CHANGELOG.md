@@ -12,7 +12,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [新功能] 新增模拟盘只读展示页 `/paper-trading`：A/B 账本切换、总资产/今日收益/累计收益/超额收益/最大回撤/仓位、净值 vs 基准、持仓、成交与决策台账，30s/60s 轮询并显式标注盘中估值与结算状态。
 - [新功能] 新增只读接口 `GET /api/v1/paper-trading/{books,overview,positions,nav,trades,decisions}` 与 `GET /api/v1/market/indices/dashboard`（上证指数/深证成指/创业板指实时 + 分时 + 日 K，服务端短 TTL 缓存，数据源失败降级）。
 - [新功能] 新增 `POST /api/v1/paper-trading/settle` 与页面「立即执行首次结算」按钮：账本未初始化时可在页面一键跑一次入账 + 收盘结算（同日幂等、并发返回 409），无需 SSH 手动执行脚本。
+- [修复] `main.py --schedule` 新增 `daily_bar_sync` 后台任务：每 30 分钟按交易日历检查最近 5 个已完成交易日，用 Tushare `daily(trade_date=...)` 把主库 `stock_daily` 缺口补齐（`INSERT OR IGNORE`，完整日不调 API）。此前全市场日线只靠手工跑 `scripts/daily_run.sh` step 1b，漏跑一天就会让当晚模拟盘结算全部 `no_bar`。
+- [修复] `sync_main_db_daily` 支持显式传入 `candidate_dates`：调度侧用交易日历枚举会话，不再依赖 Sequoia 库里的日期（Sequoia 自己漏跑的日子会导致主库同样缺口被跳过）。
+- [新功能] 定时任务写入 Agent Trace 产物：新增 `src/agent/trace_artifacts.py` 统一 trace 目录命名，每日自动选股以 `trace-daily-selection-YYYY-MM-DD` 会话产出 `request.json` / `summary.json` / `final.md` / `events.ndjson` / `stock_selection.json`，因此自动运行也会出现在 Web「链路追踪」列表，且 `stock_selection.json` 会被模拟盘自动 ingest。
+- [改进] API 层 trace 目录命名改为复用 `src/agent/trace_artifacts.py`（`trace_root` / `session_dir_name` / `safe_session_suffix`），避免调度侧与 UI 侧产物布局漂移。
+- [修复] 模拟盘空账本不再一直空白：无持仓、无有效计划时仍写入纯现金净值行（`equity = cash`、`positions_count = 0`），只在「有持仓或计划但缺收盘价」时返回 `no_bar`。
+- [修复] 每日自动选股报告无论推送是否成功都会落盘到 `reports/daily_selection_YYYYMMDD.md`，返回值新增 `report_path`；推送失败时日志升级为 WARNING 并给出文件路径，避免通知渠道异常导致报告彻底丢失。
+- [文档] launchd 常驻调度补充 `spawn failed / 78: EX_CONFIG` 排障：TCC 保护过的 `logs/launchd-schedule.*.log` 会让 launchd 无法 spawn，删除后由 launchd 重建即可。
 - [新功能] 模拟盘新增风控参数并在展示页可配：`AGENT_PAPER_TRADING_POSITION_CAP_PCT`（单票仓位硬上限）与 `AGENT_PAPER_TRADING_MAX_DRAWDOWN_PCT`（组合回撤阈值，触发后停止开仓并忽略止损继续持有，止盈照常）；新增 `GET/PUT /api/v1/paper-trading/risk-config` 写服务器 `.env` 并重载配置，后台结算任务每 tick 重新读配置。
+- [修复] 模拟盘 `/settle` 返回文案改为按账本真实状态生成：两本都缺少日线或都被拒绝回写时返回「未完成结算」，单本成功返回「部分结算完成」，不再把失败包装成「已完成结算」；并新增 30 秒频率限制（重复提交返回 429）。
+- [修复] 模拟盘持仓 `weight_pct` 分母由「持仓市值合计」改为「总资产（现金 + 持仓市值）」，与顶部「仓位」指标同口径；持仓接口同时返回 `settled_market_value` / `settled_equity`，盘中估值与结算市值两套口径不再混用。
+- [修复] `PUT /api/v1/paper-trading/risk-config` 字段改为可选，只更新提交项；页面只发送变化参数，避免只改回撤时把单票上限静默清零；空请求返回 400。
+- [修复] 模拟盘接口 `book` 参数只接受 `A` / `B`，非法值返回 400，不再静默回落到 A；`nav` / `decisions` 新增 `limit` 校验（1–2000），`decisions.stats` 仍按全量计算。
+- [修复] 指数图表数据源补齐多级降级：实时新增腾讯兜底，日 K 新增 Tushare `index_daily` 与本地 `benchmark_*.csv` 兜底，分时新增新浪 `CN_MinlineService` 兜底，单一数据源不可用时不再出现空图。
+- [修复] 模拟盘展示页「今日收益」改名为「区间收益」并展示比较基准日（`较 YYYY-MM-DD 结算`），避免跨节假日被误解为当日盈亏；持仓表增加结算市值副标注。
 
 - [修复] 修复 backend-gate 中 `get_chip_distribution` 与 debate 用例的隐式环境依赖：显式 mock Tushare 运行时健康度和真实价格计划生成，避免全量测试顺序不同导致 CI 偶发失败。
 

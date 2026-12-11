@@ -69,15 +69,18 @@ export const paperTradingApi = {
     return toCamelCase<PaperTradingRiskConfig>(response.data);
   },
 
-  /** Persists into the server `.env`; 0 disables each guard. */
+  /** Persists into the server `.env`; omitted fields keep their current value. */
   async updateRiskConfig(payload: {
-    positionCapPct: number;
-    maxDrawdownPct: number;
+    positionCapPct?: number;
+    maxDrawdownPct?: number;
   }): Promise<PaperTradingRiskConfig> {
-    const response = await apiClient.put<Record<string, unknown>>('/api/v1/paper-trading/risk-config', {
-      position_cap_pct: payload.positionCapPct,
-      max_drawdown_pct: payload.maxDrawdownPct,
-    });
+    const body: Record<string, number> = {};
+    if (payload.positionCapPct != null) body.position_cap_pct = payload.positionCapPct;
+    if (payload.maxDrawdownPct != null) body.max_drawdown_pct = payload.maxDrawdownPct;
+    const response = await apiClient.put<Record<string, unknown>>(
+      '/api/v1/paper-trading/risk-config',
+      body,
+    );
     return toCamelCase<PaperTradingRiskConfig>(response.data);
   },
 

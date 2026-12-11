@@ -243,7 +243,7 @@ journalctl -u stock-analyzer -f
 |--------|--------|------|
 | `SCHEDULE_ENABLED` | `false` | 是否启用定时任务 |
 | `AGENT_DAILY_SELECTION_ENABLED` | `false` | 定时任务改为每日自动选股并推送飞书；关闭时分析 `STOCK_LIST` |
-| `AGENT_DAILY_SELECTION_NOTIFY` | `true` | 是否推送每日选股报告 |
+| `AGENT_DAILY_SELECTION_NOTIFY` | `true` | 是否推送每日选股报告；无论是否推送成功，报告都会落到 `reports/daily_selection_YYYYMMDD.md` |
 | `AGENT_PAPER_TRADING_ENABLED` | `false` | 两本各 10 万初始资金的影子账本 |
 | `POSITION_WATCH_ENABLED` | `true` | 在独立定时进程中启用持仓信号监控；A/H 18:00、美股收盘后运行 |
 | `SCHEDULE_TIME` | `18:00` | 每日执行时间 |

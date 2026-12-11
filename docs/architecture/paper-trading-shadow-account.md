@@ -158,19 +158,26 @@ AGENT_PAPER_TRADING_ENABLED=true .venv/bin/python scripts/run_paper_trading.py -
 | --- | --- |
 | `GET /api/v1/paper-trading/books` | A/B 账本摘要，用于切换与对比 |
 | `GET /api/v1/paper-trading/overview?book=A` | 账户总览、盘中估值、结算状态、当日成交 |
-| `GET /api/v1/paper-trading/positions?book=A` | 最新结算日持仓；盘中现价仅用于展示 |
-| `GET /api/v1/paper-trading/nav?book=A` | 收盘净值与基准净值曲线 |
+| `GET /api/v1/paper-trading/positions?book=A` | 最新结算日持仓；盘中现价仅用于展示，同时返回 `settled_*` 结算口径 |
+| `GET /api/v1/paper-trading/nav?book=A&limit=500` | 收盘净值与基准净值曲线（`limit` 1–2000，取尾部） |
 | `GET /api/v1/paper-trading/trades?book=A` | 最近成交 |
-| `GET /api/v1/paper-trading/decisions?book=A` | 决策台账与胜率统计 |
-| `POST /api/v1/paper-trading/settle` | 立即跑一次入账 + 收盘结算（等价于后台 18:00 任务，同日幂等） |
+| `GET /api/v1/paper-trading/decisions?book=A&limit=500` | 决策台账与胜率统计（`limit` 1–2000；`stats` 始终按全量计算） |
+| `POST /api/v1/paper-trading/settle` | 立即跑一次入账 + 收盘结算（等价于后台 18:00 任务，同日幂等；30 秒内重复提交返回 429） |
 | `GET /api/v1/paper-trading/risk-config` | 读取风控参数与所在 `.env` 路径 |
-| `PUT /api/v1/paper-trading/risk-config` | 写入风控参数到服务器 `.env` 并重载配置（0–100） |
+| `PUT /api/v1/paper-trading/risk-config` | 写入风控参数到服务器 `.env` 并重载配置（0–100，字段可选，留空表示不修改） |
 | `GET /api/v1/market/indices/dashboard` | 三大指数实时 + 分时 + 日 K（服务端短 TTL 缓存） |
 
 口径与边界：
 
+- 空账本也会在每天结算时写一行「纯现金净值」（`equity = cash`、`positions_count = 0`），否则账本在建仓前会一直不出现在页面上；只有当账本还有持仓或有效期内的计划、却拿不到收盘价时才会返回 `no_bar` 并跳过当次结算。
+- 结算依赖主库 `stock_daily` 当日行情的完整性：`--schedule` 进程里的 `daily_bar_sync` 后台任务每 30 分钟补齐最近 5 个交易日的缺口，所以漏跑 `scripts/daily_run.sh` 不再会导致当晚全部 `no_bar`。
+- 选股产物有两个来源，都会被打包进账本：UI 手动触发的 `trace-*` 会话，以及每日自动选股写出的 `trace-daily-selection-YYYY-MM-DD` 会话（`stock_selection.json`），因此定时任务产生的计划无需再手工导入。
 - 官方净值仍以每日收盘结算为准；盘中「总资产」是实时行情估值，不写入账本，也不产生盘中成交。
 - 实时行情不可用时回退最近结算价并标注「收盘」；指数分时 / 日线数据源失败时页面保留骨架并显示降级提示，不会回滚账本数据。
+- **仓位口径**：`positions[].weight_pct = 展示市值 / (现金 + 展示市值)`，与顶部「仓位」指标同分母；返回值里的 `settled_market_value` / `settled_equity` 是最近一次收盘结算的数字，两套口径同时给出，避免盘中估值与结算市值混用。
+- **区间收益**：`account.today_return` 实际是「最新结算净值 − 上一结算净值」，跨节假日会覆盖多个自然日；接口同时返回 `return_base_as_of`，页面按「较 X 结算」展示。
+- `book` 只接受 `A` / `B`，其它值返回 400，不再静默回落到 A。
+- `/settle` 的 `message` 按每本账本的真实状态生成：全部成功才是「已完成结算」，部分成功是「部分结算完成」，全部失败（缺少日线 / 拒绝历史回写）是「未完成结算」，不会把失败包装成成功。
 - 页面每 30 秒刷新账户 / 持仓 / 指数，每 60 秒刷新净值 / 成交 / 决策；非交易时段数字不跳动。
 - 账本尚未初始化时，页面提示条上的「立即执行首次结算」按钮会调用 `POST /settle`，免去 SSH 手动执行 `scripts/run_paper_trading.py`；开关未打开时接口返回未启用提示，并发重复点击返回 409。
 - 服务器部署若希望每本 20 万，必须在账本首次结算前设置 `AGENT_PAPER_TRADING_INITIAL_CASH=200000`；`paper_account` 一旦写入，改环境变量不会追加资金。`paper_trading/` 目录需要挂载持久卷，否则容器重建会丢失账本。
@@ -190,6 +197,24 @@ AGENT_PAPER_TRADING_ENABLED=true .venv/bin/python scripts/run_paper_trading.py -
 - 触发判定只看**本次结算之前**的已结算净值序列；同日重跑结果一致，守卫状态会写入返回体的 `risk_guard`。
 
 页面「风控」区域可直接改这两个值并保存，接口把参数写进服务器 `.env` 并重载配置；后台结算任务每次 tick 重新读取配置，因此无需重启服务。
+
+保存行为与边界：
+
+- 接口字段可选，只写本次提交的键；页面只发送发生变化的参数，因此只改回撤不会把单票上限清零。
+- 写入目标是**当前进程**的 `.env` 与 `os.environ`：多 worker 部署下其它 worker 不会立即生效；容器 `.env` 只读时会返回 500；`.env` 未挂载持久卷时容器重建会丢失。
+- `AGENT_PAPER_TRADING_ENABLED` 在启动时决定是否注册 18:00 后台任务，运行期修改该开关必须重启服务；风控两项参数不受此限制。
+
+### 指数图表数据源（多级降级）
+
+页面上的三大指数按下列顺序取数，任意一级可用即渲染，全部失败时保留骨架并给出降级提示：
+
+| 数据 | 优先级 |
+| --- | --- |
+| 实时快照 | 新浪 `hq.sinajs.cn` → 腾讯 `qt.gtimg.cn` |
+| 日 K | 腾讯 `fqkline` → akshare（东财）`index_zh_a_hist` → Tushare `index_daily` → 本地 `data/factor_eval_cache/benchmark_*.csv` |
+| 分时 | 腾讯 `minute` → akshare（东财）`index_zh_a_hist_min_em` → 新浪 `CN_MinlineService`（仅当日会话） |
+
+2026-12 实测：腾讯日线的 `fqkline` 在本机会被 WAF 拦成 501/非 JSON，东财 `push2his` 直连被断、走代理也被断，因此第三、四级兜底不是冗余；Tushare `index_daily` 与本地 000985.CSI 基准缓存可用，新浪分时直连可用。
 
 ## 10. 已知边界与风险
 
