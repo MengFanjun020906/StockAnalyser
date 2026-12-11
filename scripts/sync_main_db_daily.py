@@ -10,11 +10,15 @@ recurring daily step:
 
   - one Tushare ``daily(trade_date=...)`` call per missing session (never a
     per-symbol loop);
-  - ``INSERT OR IGNORE`` so existing rows are never overwritten;
+  - ``INSERT OR IGNORE`` so existing rows are never overwritten
+    (PostgreSQL uses ``ON CONFLICT (code, date) DO NOTHING`` via SQLAlchemy);
   - complete sessions are skipped without calling the API;
   - ``adj_factor`` for the same sessions is filled into ``adj_factors.db``;
   - upstream-not-published sessions are reported and retried on the next run;
-  - PASSIVE WAL checkpoint after each session, TRUNCATE at the end.
+  - PASSIVE WAL checkpoint after each session, TRUNCATE at the end (SQLite only).
+
+The main DB is selected from ``DATABASE_URL`` when set (PostgreSQL), otherwise
+from ``DATABASE_PATH`` (SQLite). The adjustment-factor DB stays file-based.
 
 A single failing session never aborts the others and never blocks the caller.
 """
@@ -178,6 +182,165 @@ def _insert_adj(conn: sqlite3.Connection, rows: Sequence[Tuple[str, str, float]]
     return inserted
 
 
+def _mask_db_url(url: str) -> str:
+    """Hide credentials before a connection URL is written to logs."""
+    try:
+        from sqlalchemy.engine import make_url
+
+        return make_url(url).render_as_string(hide_password=True)
+    except Exception:
+        return "<unparsable database url>"
+
+
+def _as_date_value(day: str) -> Any:
+    from datetime import date
+
+    try:
+        return date.fromisoformat(str(day)[:10])
+    except ValueError:
+        return day
+
+
+def _as_datetime_value(stamp: str) -> Any:
+    from datetime import datetime
+
+    try:
+        return datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S.%f")
+    except ValueError:
+        return datetime.now()
+
+
+def _build_pg_daily_insert(table: Any, payload: Sequence[Dict[str, Any]]) -> Any:
+    """Build an idempotent PostgreSQL insert; exported for offline tests."""
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    return (
+        pg_insert(table)
+        .values(list(payload))
+        .on_conflict_do_nothing(index_elements=["code", "date"])
+    )
+
+
+class _SqliteMainDb:
+    """SQLite main-DB writer (default local/CI path)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self.url = str(self.path)
+        self.conn = _conn(self.path)
+
+    def count(self, day: str) -> int:
+        return _count(self.conn, "stock_daily", day)
+
+    def insert_daily(self, rows: Sequence[Dict[str, Any]], day: str, stamp: str) -> int:
+        return _insert_daily(self.conn, rows, day, stamp)
+
+    def rollback(self) -> None:
+        try:
+            self.conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+
+    def checkpoint(self, mode: str) -> None:
+        self.conn.execute(f"PRAGMA wal_checkpoint({mode})")
+
+    def wal_bytes(self) -> int:
+        return _wal_bytes(self.path)
+
+    def close(self) -> None:
+        self.conn.close()
+
+
+class _PostgresMainDb:
+    """PostgreSQL main-DB writer used when ``DATABASE_URL`` is configured."""
+
+    def __init__(self, url: str) -> None:
+        from sqlalchemy import create_engine
+
+        from src.storage import StockDaily
+
+        self._table = StockDaily.__table__
+        self._engine = create_engine(url, pool_pre_ping=True)
+        self.url = _mask_db_url(url)
+        # The API process normally creates the schema; this keeps cron-only
+        # deployments working when the sync runs before the first analysis.
+        self._table.create(self._engine, checkfirst=True)
+
+    def count(self, day: str) -> int:
+        from sqlalchemy import func, select
+
+        with self._engine.connect() as conn:
+            return int(
+                conn.execute(
+                    select(func.count())
+                    .select_from(self._table)
+                    .where(self._table.c.date == _as_date_value(day))
+                ).scalar_one()
+            )
+
+    def insert_daily(self, rows: Sequence[Dict[str, Any]], day: str, stamp: str) -> int:
+        if not rows:
+            return 0
+        stamp_value = _as_datetime_value(stamp)
+        payload = [
+            {
+                "code": r["code"],
+                "date": _as_date_value(r["date"]),
+                "open": r.get("open"),
+                "high": r.get("high"),
+                "low": r.get("low"),
+                "close": r.get("close"),
+                "volume": r.get("volume"),
+                "amount": r.get("amount"),
+                "pct_chg": r.get("pct_chg"),
+                "data_source": DATA_SOURCE,
+                "created_at": stamp_value,
+                "updated_at": stamp_value,
+            }
+            for r in rows
+        ]
+        stmt = _build_pg_daily_insert(self._table, payload)
+        with self._engine.begin() as conn:
+            return int(conn.execute(stmt).rowcount or 0)
+
+    def rollback(self) -> None:
+        # Every write runs in its own transaction; nothing stays open here.
+        return None
+
+    def checkpoint(self, mode: str) -> None:
+        return None
+
+    def wal_bytes(self) -> int:
+        return 0
+
+    def close(self) -> None:
+        self._engine.dispose()
+
+
+def _open_main_db(main_db: Optional[Path]) -> Any:
+    """Return the writer for the configured main DB backend."""
+    if main_db is not None:
+        return _SqliteMainDb(Path(main_db))
+    from src.config import get_config
+
+    config = get_config()
+    url = str(config.get_db_url())
+    if url.startswith("sqlite:"):
+        return _SqliteMainDb(default_main_db_path())
+    return _PostgresMainDb(url)
+
+
+def _resolve_adj_path(*, main_db: Optional[Path], adj_db: Optional[Path]) -> Path:
+    if adj_db is not None:
+        return Path(adj_db)
+    if main_db is not None:
+        return Path(main_db).parent / "adj_factors.db"
+    from src.config import get_config
+
+    base = Path(getattr(get_config(), "database_path", "") or "./data/stock_analysis.db")
+    return base.expanduser().resolve().parent / "adj_factors.db"
+
+
 def _normalize_adj_frame(df: Any, day: str) -> List[Tuple[str, str, float]]:
     if df is None or getattr(df, "empty", True):
         return []
@@ -209,8 +372,8 @@ def sync_main_db_daily(
 
         target_date = get_effective_trading_date("cn").isoformat()
 
-    main_path = Path(main_db) if main_db else default_main_db_path()
-    adj_path = Path(adj_db) if adj_db else (main_path.parent / "adj_factors.db")
+    main_backend = _open_main_db(main_db)
+    adj_path = _resolve_adj_path(main_db=main_db, adj_db=adj_db)
     seq_path = Path(sequoia_db) if sequoia_db else default_sequoia_db_path()
     if client is None:
         from data_provider.tushare_client import build_tushare_http_client
@@ -221,7 +384,7 @@ def sync_main_db_daily(
     summary: Dict[str, Any] = {
         "target_date": target_date,
         "lookback_sessions": lookback_sessions,
-        "main_db": str(main_path),
+        "main_db": main_backend.url,
         "adj_db": str(adj_path),
         "days": [],
         "errors": [],
@@ -238,14 +401,13 @@ def sync_main_db_daily(
         dates = [target_date]
     summary["candidate_dates"] = dates
 
-    main_conn = _conn(main_path)
     adj_conn = _conn(adj_path)
     adj_conn.execute(ADJ_TABLE_SQL)
     try:
         for day in dates:
             result: Dict[str, Any] = {"date": day}
             try:
-                main_count = _count(main_conn, "stock_daily", day)
+                main_count = main_backend.count(day)
                 adj_count = _count(adj_conn, "stock_adj_factors", day)
                 need_daily = main_count < full_day_threshold
                 need_adj = adj_count < full_day_threshold
@@ -264,7 +426,7 @@ def sync_main_db_daily(
                         if not daily_rows:
                             result["status"] = "upstream_not_published"
                         else:
-                            result["inserted"] = _insert_daily(main_conn, daily_rows, day, stamp)
+                            result["inserted"] = main_backend.insert_daily(daily_rows, day, stamp)
                             summary["inserted_rows"] += result["inserted"]
                             result["status"] = "synced"
 
@@ -281,13 +443,10 @@ def sync_main_db_daily(
                     if result.get("status") == "upstream_not_published":
                         logger(f"[WARN] 上游未发布 {day} 的日线，留待下次运行补齐")
 
-                result["rows_after"] = _count(main_conn, "stock_daily", day)
+                result["rows_after"] = main_backend.count(day)
                 result["adj_rows_after"] = _count(adj_conn, "stock_adj_factors", day)
             except Exception as exc:  # one bad session must not stop the rest
-                try:
-                    main_conn.execute("ROLLBACK")
-                except sqlite3.Error:
-                    pass
+                main_backend.rollback()
                 try:
                     adj_conn.execute("ROLLBACK")
                 except sqlite3.Error:
@@ -297,20 +456,20 @@ def sync_main_db_daily(
                 summary["errors"].append({"date": day, "error": result["error"]})
                 logger(f"[ERROR] {day} 同步失败: {result['error']}")
 
-            result["wal_bytes"] = max(_wal_bytes(main_path), _wal_bytes(adj_path))
+            result["wal_bytes"] = max(main_backend.wal_bytes(), _wal_bytes(adj_path))
             summary["peak_wal_bytes"] = max(summary["peak_wal_bytes"], result["wal_bytes"])
-            main_conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+            main_backend.checkpoint("PASSIVE")
             adj_conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
             summary["days"].append(result)
             logger(json.dumps(result, ensure_ascii=False))
 
-        main_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        main_backend.checkpoint("TRUNCATE")
         adj_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     finally:
-        main_conn.close()
+        main_backend.close()
         adj_conn.close()
 
-    summary["wal_bytes_final"] = max(_wal_bytes(main_path), _wal_bytes(adj_path))
+    summary["wal_bytes_final"] = max(main_backend.wal_bytes(), _wal_bytes(adj_path))
     summary["ok"] = not summary["errors"]
     return summary
 
