@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [修复] 指数图表数据源补齐多级降级：实时新增腾讯兜底，日 K 新增 Tushare `index_daily` 与本地 `benchmark_*.csv` 兜底，分时新增新浪 `CN_MinlineService` 兜底，单一数据源不可用时不再出现空图。
 - [修复] 模拟盘展示页「今日收益」改名为「区间收益」并展示比较基准日（`较 YYYY-MM-DD 结算`），避免跨节假日被误解为当日盈亏；持仓表增加结算市值副标注。
 
+- [新功能] 支持通过 `DATABASE_URL` 接入 PostgreSQL：新增 `psycopg[binary]` 驱动依赖，`docker/docker-compose.yml` 增加 `postgres` profile（PostgreSQL 16、健康检查、`postgres_data` 数据卷），并同步 `.env.example` 与 `docs/deployment/DEPLOY.md`；未配置时继续使用 SQLite，本地与 CI 行为不变。
+- [修复] `scripts/sync_main_db_daily.py` 主库日更适配 `DATABASE_URL`：SQLite 下继续 `INSERT OR IGNORE`，PostgreSQL 下使用 `ON CONFLICT (code, date) DO NOTHING`，避免 PG 部署时全市场日线写入错误的本地 SQLite 文件；`daily_run.sh` 在 PG 模式下不再输出误导性的 SQLite 统计。
 - [修复] 修复 backend-gate 中 `get_chip_distribution` 与 debate 用例的隐式环境依赖：显式 mock Tushare 运行时健康度和真实价格计划生成，避免全量测试顺序不同导致 CI 偶发失败。
 
 - [文档] README 回测快照同步为最新入场执行回测口径：统计起点 2026-11-01、五套策略单笔平均收益与满仓连乘诊断值、计划校验/去重规则和分钟线优先的数据来源。
