@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [新功能] 新增模拟盘只读展示页 `/paper-trading`：A/B 账本切换、总资产/今日收益/累计收益/超额收益/最大回撤/仓位、净值 vs 基准、持仓、成交与决策台账，30s/60s 轮询并显式标注盘中估值与结算状态。
 - [新功能] 新增只读接口 `GET /api/v1/paper-trading/{books,overview,positions,nav,trades,decisions}` 与 `GET /api/v1/market/indices/dashboard`（上证指数/深证成指/创业板指实时 + 分时 + 日 K，服务端短 TTL 缓存，数据源失败降级）。
 - [新功能] 新增 `POST /api/v1/paper-trading/settle` 与页面「立即执行首次结算」按钮：账本未初始化时可在页面一键跑一次入账 + 收盘结算（同日幂等、并发返回 409），无需 SSH 手动执行脚本。
+- [改进] Graphiti outbox 增加积压防护：worker 每次执行前把创建时间早于 `GRAPHITI_OUTBOX_MAX_BACKLOG_AGE_DAYS`（默认 7 天）的 pending/retry 事件直接标记 `dead`，不再为停机期间积压的旧新闻调用 LLM；超时类失败只重试 `GRAPHITI_OUTBOX_TIMEOUT_MAX_ATTEMPTS`（默认 2）次，避免同一条超大 prompt 反复计费。
 - [修复] `main.py --schedule` 新增 `daily_bar_sync` 后台任务：每 30 分钟按交易日历检查最近 5 个已完成交易日，用 Tushare `daily(trade_date=...)` 把主库 `stock_daily` 缺口补齐（`INSERT OR IGNORE`，完整日不调 API）。此前全市场日线只靠手工跑 `scripts/daily_run.sh` step 1b，漏跑一天就会让当晚模拟盘结算全部 `no_bar`。
 - [修复] `sync_main_db_daily` 支持显式传入 `candidate_dates`：调度侧用交易日历枚举会话，不再依赖 Sequoia 库里的日期（Sequoia 自己漏跑的日子会导致主库同样缺口被跳过）。
 - [新功能] 定时任务写入 Agent Trace 产物：新增 `src/agent/trace_artifacts.py` 统一 trace 目录命名，每日自动选股以 `trace-daily-selection-YYYY-MM-DD` 会话产出 `request.json` / `summary.json` / `final.md` / `events.ndjson` / `stock_selection.json`，因此自动运行也会出现在 Web「链路追踪」列表，且 `stock_selection.json` 会被模拟盘自动 ingest。

@@ -27,6 +27,8 @@ GRAPHITI_OUTBOX_BATCH_SIZE=10
 GRAPHITI_OUTBOX_MAX_ATTEMPTS=5
 GRAPHITI_OUTBOX_RETRY_BASE_SECONDS=30
 GRAPHITI_OUTBOX_JOB_TIMEOUT_SECONDS=120
+GRAPHITI_OUTBOX_MAX_BACKLOG_AGE_DAYS=7
+GRAPHITI_OUTBOX_TIMEOUT_MAX_ATTEMPTS=2
 NEWS_EVENT_SENTINEL_ENABLED=true
 NEWS_EVENT_SENTINEL_INTERVAL_MINUTES=30
 NEWS_EVENT_SENTINEL_ACTIVE_WINDOWS=08:00-23:59
@@ -111,6 +113,7 @@ POST /api/v1/news-signals/graph-outbox/run
 
 - Graphiti 不可用：卡片、事件和 outcome 仍写关系库；修复 Neo4j 后重新运行 `--graph-repair edges`。
 - episode 抽取过慢：保持 `NEWS_SIGNAL_GRAPH_REPAIR_MODE=edges`，由 outbox 异步增强；按需下调 `GRAPHITI_OUTBOX_BATCH_SIZE` 或 `GRAPHITI_OUTBOX_JOB_TIMEOUT_SECONDS`。
+- 调度停摆后恢复：worker 每次 tick 会先把创建时间早于 `GRAPHITI_OUTBOX_MAX_BACKLOG_AGE_DAYS`（默认 7 天）的 pending/retry 事件标记为 `dead`（`last_error` 以 `stale_backlog_cleanup:` 开头），**不会**把这些旧新闻重新送进 LLM；超时类失败只按 `GRAPHITI_OUTBOX_TIMEOUT_MAX_ATTEMPTS`（默认 2）重试，避免同一条过大 prompt 反复计费。日志看 `[GraphitiOutbox] expired=... claimed=...`。
 - outbox 出现 `retry`：检查 `/graph-outbox/metrics`，修复 LLM/Neo4j 后等待退避到期或手动调用 `/graph-outbox/run`；达到最大次数才进入 `dead`。
 - 需要重算事件：调用 backfill API 时设置 `only_missing=false`，或在维护脚本前明确清理目标事件投影。
 - 需要回滚关系库：停止写入后恢复维护前的 SQLite backup，再运行 edge repair 重建 Neo4j 投影。
