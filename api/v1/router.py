@@ -30,6 +30,7 @@ from api.v1.endpoints import (
     stocks,
     system_config,
     usage,
+    user_settings,
 )
 
 # 创建 v1 版本主路由
@@ -45,6 +46,12 @@ router.include_router(
     admin.router,
     prefix="/admin",
     tags=["Admin"]
+)
+
+router.include_router(
+    user_settings.router,
+    prefix="/user",
+    tags=["User"],
 )
 
 router.include_router(

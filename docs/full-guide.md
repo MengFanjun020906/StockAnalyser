@@ -367,7 +367,10 @@ StockAnalyser/
 | `STOCK_LIST` | 自选股代码（逗号分隔） | - |
 | `ADMIN_AUTH_ENABLED` | Web 登录：设为 `true` 启用多用户登录；首次访问在网页初始化管理员账号（密码至少 10 位），受邀用户可凭一次性邀请码自助注册；忘记密码执行 `python -m src.auth reset_password` | `false` |
 | `APP_SECRET_KEY` | 用户 API Key 的 Fernet 加密密钥；不配置时自动生成 `data/.app_secret_key`（0600）。轮换会导致已保存的用户 Key 无法解密 | - |
-| `ALLOW_REGISTRATION` | 是否开放邀请码注册（邀请码仍由管理员签发；默认关闭，建议等用户级隔离上线后再开启） | `false` |
+| `ALLOW_REGISTRATION` | 是否开放邀请码注册（邀请码仍由管理员签发；用户级 Key 与报告隔离已上线，可按需开启） | `false` |
+| `USER_ANALYSIS_CONCURRENCY` | 单个登录用户同时运行的分析任务上限，超限直接返回 429 | `2` |
+| `USER_DAILY_ANALYSIS_LIMIT` | 单个登录用户每日分析次数上限，`0` 表示不限制 | `50` |
+| `ADMIN_ALLOW_GLOBAL_KEY_FALLBACK` | 管理员未配置自己的模型 Key 时是否回退到服务端全局 Key；设为 `false` 后管理员也必须自助配置 | `true` |
 | `TRUST_X_FORWARDED_FOR` | 单层可信反向代理部署时设为 `true`，取 `X-Forwarded-For` 最右值作为真实客户端 IP（用于登录限流等）；直连公网时保持 `false` 防伪造。多级代理/CDN 场景下限流 key 可能退化为边缘代理 IP，需额外评估 | `false` |
 | `MAX_WORKERS` | 并发线程数 | `3` |
 | `MARKET_REVIEW_ENABLED` | 启用大盘复盘 | `true` |

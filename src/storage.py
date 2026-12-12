@@ -1787,6 +1787,7 @@ class LLMUsage(Base):
     call_type = Column(String(32), nullable=False, index=True)
     model = Column(String(128), nullable=False)
     stock_code = Column(String(16), nullable=True)
+    user_id = Column(Integer, nullable=True, index=True)  # 触发本次调用的登录用户（未登录为 NULL）
     prompt_tokens = Column(Integer, nullable=False, default=0)
     completion_tokens = Column(Integer, nullable=False, default=0)
     total_tokens = Column(Integer, nullable=False, default=0)
@@ -2085,6 +2086,7 @@ class DatabaseManager:
         return bool(database) and database.lower() != ":memory:"
 
     def _run_schema_migrations(self) -> None:
+        self._migrate_llm_usage_user_id()
         if not self._is_sqlite_engine:
             return
         self._migrate_raw_news_episode_quality()
@@ -2097,6 +2099,27 @@ class DatabaseManager:
         self._migrate_seed_pool_snapshot_unique_key()
         self._migrate_trade_plan_schema()
         self._migrate_backtest_run_schema()
+
+    def _migrate_llm_usage_user_id(self) -> None:
+        """Add llm_usage.user_id for databases created before multi-user mode."""
+        try:
+            with self._engine.begin() as conn:
+                if self._is_sqlite_engine:
+                    self._add_sqlite_column_if_missing(
+                        conn,
+                        'llm_usage',
+                        'user_id',
+                        "ALTER TABLE llm_usage ADD COLUMN user_id INTEGER",
+                    )
+                else:
+                    conn.exec_driver_sql(
+                        "ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS user_id INTEGER"
+                    )
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_llm_usage_user_id ON llm_usage (user_id)"
+                )
+        except Exception as exc:
+            logger.warning("llm_usage.user_id 迁移跳过: %s", exc)
 
     def _migrate_backtest_run_schema(self) -> None:
         """Add portfolio-backtest columns for databases created before P3."""
@@ -4082,12 +4105,14 @@ class DatabaseManager:
         completion_tokens: int,
         total_tokens: int,
         stock_code: Optional[str] = None,
+        user_id: Optional[int] = None,
     ) -> None:
         """Append one LLM call record to llm_usage."""
         row = LLMUsage(
             call_type=call_type,
             model=model or "unknown",
             stock_code=stock_code,
+            user_id=user_id,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
@@ -4172,8 +4197,11 @@ class DatabaseManager:
         self,
         from_dt: datetime,
         to_dt: datetime,
+        user_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Return aggregated token usage between from_dt and to_dt.
+
+        ``user_id`` 非空时只统计该用户触发的调用（普通用户视角）。
 
         Returns a dict with keys:
           total_calls, total_tokens,
@@ -4185,6 +4213,8 @@ class DatabaseManager:
                 LLMUsage.called_at >= from_dt,
                 LLMUsage.called_at <= to_dt,
             )
+            if user_id is not None:
+                base_filter = and_(base_filter, LLMUsage.user_id == int(user_id))
 
             # Overall totals
             totals = session.execute(
@@ -4246,6 +4276,15 @@ def persist_llm_usage(
 ) -> None:
     """Fire-and-forget: write one LLM call record to llm_usage. Never raises."""
     try:
+        user_id = None
+        try:
+            from src.agent.llm_telemetry import get_llm_telemetry_context
+
+            raw_user_id = get_llm_telemetry_context().get("user_id")
+            if raw_user_id not in (None, ""):
+                user_id = int(raw_user_id)
+        except Exception:
+            user_id = None
         db = DatabaseManager.get_instance()
         db.record_llm_usage(
             call_type=call_type,
@@ -4254,6 +4293,7 @@ def persist_llm_usage(
             completion_tokens=usage.get("completion_tokens", 0) or 0,
             total_tokens=usage.get("total_tokens", 0) or 0,
             stock_code=stock_code,
+            user_id=user_id,
         )
     except Exception as exc:
         logging.getLogger(__name__).warning("[LLM usage] failed to persist usage record: %s", exc)

@@ -27,11 +27,13 @@ from src.auth import (
     validate_password_policy,
     verify_password_hash,
 )
+from src.security.secrets_store import decrypt_secret, encrypt_secret, is_secret_store_available
 from src.storage import (
     AppInvite,
     AppUser,
     DatabaseManager,
     SecurityAuditLog,
+    UserModelSetting,
 )
 
 logger = logging.getLogger(__name__)
@@ -658,3 +660,178 @@ def purge_old_audit_logs(days: int = AUDIT_RETENTION_DAYS) -> int:
     except Exception as exc:
         logger.warning("清理安全审计日志失败: %s", exc)
         return 0
+
+
+def count_audit_actions_today(user_id: Optional[int], action: str) -> int:
+    """统计某用户当天（本地时区）指定审计动作的次数，用于每日配额。"""
+    if user_id is None:
+        return 0
+    start_of_day = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    try:
+        with _db() as db:
+            return int(
+                db.query(SecurityAuditLog)
+                .filter(
+                    SecurityAuditLog.user_id == int(user_id),
+                    SecurityAuditLog.action == action,
+                    SecurityAuditLog.created_at >= start_of_day,
+                )
+                .count()
+            )
+    except Exception as exc:
+        logger.warning("统计当日审计动作失败: %s", exc)
+        return 0
+
+
+# ============================================================
+# 用户级模型配置（API Key 加密存储，接口只返回掩码）
+# ============================================================
+
+MODEL_SETTINGS_MASK = "******"
+MODEL_NAME_MAX_LENGTH = 128
+API_BASE_MAX_LENGTH = 255
+API_KEY_MIN_LENGTH = 8
+API_KEY_MAX_LENGTH = 512
+
+
+def _key_hint(plaintext: str) -> str:
+    """只保留末 4 位用于展示，其余全部掩码。"""
+    value = (plaintext or "").strip()
+    if len(value) < API_KEY_MIN_LENGTH:
+        return MODEL_SETTINGS_MASK
+    return f"{MODEL_SETTINGS_MASK}{value[-4:]}"
+
+
+def _serialize_model_settings(row: Optional[UserModelSetting]) -> Dict[str, Any]:
+    if row is None:
+        return {
+            "configured": False,
+            "provider": "",
+            "model": "",
+            "apiBase": "",
+            "apiKeyMasked": "",
+            "updatedAt": None,
+        }
+    configured = bool(row.api_key_cipher)
+    return {
+        "configured": configured,
+        "provider": row.provider or "",
+        "model": row.model or "",
+        "apiBase": row.api_base_url or "",
+        "apiKeyMasked": (row.key_hint or MODEL_SETTINGS_MASK) if configured else "",
+        "updatedAt": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def get_model_settings(user_id: Optional[int]) -> Dict[str, Any]:
+    """读取用户模型配置（掩码，不含明文 Key）。"""
+    if not user_id:
+        return _serialize_model_settings(None)
+    with _db() as db:
+        row = db.query(UserModelSetting).filter(UserModelSetting.user_id == int(user_id)).first()
+        return _serialize_model_settings(row)
+
+
+def get_model_settings_secret(user_id: Optional[int]) -> Optional[Dict[str, str]]:
+    """仅供服务端运行时使用：解密出明文 Key，接口层不得调用。"""
+    if not user_id:
+        return None
+    with _db() as db:
+        row = db.query(UserModelSetting).filter(UserModelSetting.user_id == int(user_id)).first()
+        if row is None or not row.api_key_cipher:
+            return None
+        api_key = decrypt_secret(row.api_key_cipher)
+        if not api_key:
+            return None
+        return {
+            "provider": row.provider or "",
+            "model": row.model or "",
+            "api_base": row.api_base_url or "",
+            "api_key": api_key,
+        }
+
+
+def _validate_api_base(api_base: Optional[str]) -> str:
+    value = (api_base or "").strip()
+    if not value:
+        return ""
+    if not value.lower().startswith(("http://", "https://")):
+        raise UserServiceError("API Base 需以 http:// 或 https:// 开头", code="invalid_api_base")
+    if any(ch.isspace() for ch in value) or len(value) > API_BASE_MAX_LENGTH:
+        raise UserServiceError("API Base 格式不合法", code="invalid_api_base")
+    return value
+
+
+def _validate_model_identity(provider: str, model: str) -> None:
+    from src.agent.llm_runtime import build_litellm_model
+
+    if not (provider or "").strip():
+        raise UserServiceError("请选择模型提供方", code="invalid_provider")
+    if not (model or "").strip():
+        raise UserServiceError("请填写模型名称", code="invalid_model")
+    if len((model or "").strip()) > MODEL_NAME_MAX_LENGTH:
+        raise UserServiceError("模型名称过长", code="invalid_model")
+    try:
+        build_litellm_model(provider, model)
+    except ValueError as exc:
+        raise UserServiceError(str(exc), code="invalid_model") from exc
+
+
+def update_model_settings(
+    user_id: int,
+    *,
+    provider: str,
+    model: str,
+    api_base: Optional[str] = None,
+    api_key: Optional[str] = None,
+    clear_api_key: bool = False,
+) -> Dict[str, Any]:
+    """保存用户模型配置；``api_key`` 为空表示保留原 Key。"""
+    if not user_id:
+        raise UserServiceError("未登录", code="unauthorized")
+    _validate_model_identity(provider, model)
+    base_url = _validate_api_base(api_base)
+
+    plaintext = (api_key or "").strip()
+    if plaintext and not (API_KEY_MIN_LENGTH <= len(plaintext) <= API_KEY_MAX_LENGTH):
+        raise UserServiceError("API Key 长度不合法", code="invalid_api_key")
+
+    with _db() as db:
+        row = db.query(UserModelSetting).filter(UserModelSetting.user_id == int(user_id)).first()
+        if row is None:
+            row = UserModelSetting(user_id=int(user_id))
+            db.add(row)
+        row.provider = (provider or "").strip().lower()
+        row.model = (model or "").strip()
+        row.api_base_url = base_url or None
+
+        if clear_api_key:
+            row.api_key_cipher = None
+            row.key_hint = None
+        elif plaintext:
+            if not is_secret_store_available():
+                raise UserServiceError(
+                    "服务端未配置 APP_SECRET_KEY，暂时无法保存 API Key",
+                    code="secret_store_unavailable",
+                )
+            cipher = encrypt_secret(plaintext)
+            if not cipher:
+                raise UserServiceError("API Key 加密失败，请稍后重试", code="secret_store_unavailable")
+            row.api_key_cipher = cipher
+            row.key_hint = _key_hint(plaintext)
+        db.flush()
+        return _serialize_model_settings(row)
+
+
+def clear_model_settings(user_id: int) -> bool:
+    """删除用户模型配置（含 Key）。"""
+    if not user_id:
+        return False
+    with _db() as db:
+        deleted = (
+            db.query(UserModelSetting)
+            .filter(UserModelSetting.user_id == int(user_id))
+            .delete(synchronize_session=False)
+        )
+        return bool(deleted)
+

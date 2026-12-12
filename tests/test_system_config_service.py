@@ -59,6 +59,16 @@ class SystemConfigServiceTestCase(unittest.TestCase):
         self.assertFalse(items["GEMINI_API_KEY"]["is_masked"])
         self.assertTrue(items["GEMINI_API_KEY"]["raw_value_exists"])
 
+    def test_get_config_masks_sensitive_values_for_non_admins(self) -> None:
+        payload = self.service.get_config(include_schema=True, mask_sensitive=True)
+        items = {item["key"]: item for item in payload["items"]}
+
+        self.assertEqual(items["GEMINI_API_KEY"]["value"], payload["mask_token"])
+        self.assertTrue(items["GEMINI_API_KEY"]["is_masked"])
+        self.assertTrue(items["GEMINI_API_KEY"]["raw_value_exists"])
+        self.assertEqual(items["STOCK_LIST"]["value"], "600519,000001")
+        self.assertFalse(items["STOCK_LIST"]["is_masked"])
+
     def test_get_setup_status_reports_required_gaps_for_empty_config(self) -> None:
         self._rewrite_env("")
 

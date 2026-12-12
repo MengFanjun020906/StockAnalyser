@@ -19,6 +19,7 @@ import litellm
 from litellm import Router
 
 from src.agent.llm_telemetry import record_llm_telemetry
+from src.agent.llm_runtime import get_llm_runtime
 from src.config import (
     extra_litellm_params,
     get_api_keys_for_model,
@@ -192,13 +193,30 @@ class LLMToolAdapter:
     load balancing.
     """
 
-    def __init__(self, config=None):
+    def __init__(self, config=None, runtime=None):
         config = config or get_config()
         self._config = config
         self._router = None          # litellm Router (multi-key primary model)
         self._litellm_available = False
+        # 用户级 Key：由 api 层通过 llm_runtime_scope 注入，未注入时沿用全局配置
+        self._runtime = runtime if runtime is not None else get_llm_runtime()
         self._register_custom_model_pricing()
-        self._init_litellm()
+        if self._uses_user_key:
+            self._litellm_available = True
+        else:
+            self._init_litellm()
+
+    @property
+    def _uses_user_key(self) -> bool:
+        """本次调用是否使用当前用户自己的模型与 API Key。"""
+        runtime = self._runtime
+        return bool(runtime is not None and runtime.uses_user_key)
+
+    def _models_to_try(self) -> List[str]:
+        if self._uses_user_key:
+            return [self._runtime.model]
+        return get_effective_agent_models_to_try(self._config)
+
 
     @staticmethod
     def _register_custom_model_pricing() -> None:
@@ -287,11 +305,15 @@ class LLMToolAdapter:
     @property
     def is_available(self) -> bool:
         """True if litellm is configured and at least one API key is present."""
+        if self._uses_user_key:
+            return True
         return self._router is not None or self._litellm_available
 
     @property
     def primary_provider(self) -> str:
         """Provider name extracted from litellm_model prefix."""
+        if self._uses_user_key:
+            return self._runtime.provider or self._get_model_provider(self._runtime.model)
         model = get_effective_agent_primary_model(self._config)
         if "/" in model:
             return model.split("/")[0]
@@ -368,12 +390,15 @@ class LLMToolAdapter:
         """Shared completion path for both tool and text-only calls."""
         config = self._config
         messages = self._ensure_json_output_prompt(messages, response_format)
-        models_to_try = get_effective_agent_models_to_try(config)
+        models_to_try = self._models_to_try()
         if not models_to_try:
-            error_msg = (
-                "No LLM configured. Please set LITELLM_MODEL, LLM_CHANNELS, "
-                "or provider API keys before using Agent."
-            )
+            if self._runtime is not None:
+                error_msg = "未配置可用的 LLM。请在「我的模型配置」中填写模型与 API Key 后重试。"
+            else:
+                error_msg = (
+                    "No LLM configured. Please set LITELLM_MODEL, LLM_CHANNELS, "
+                    "or provider API keys before using Agent."
+                )
             logger.error(error_msg)
             return LLMResponse(content=error_msg, provider="error")
         started_at = time.time()
@@ -453,7 +478,10 @@ class LLMToolAdapter:
                 continue
 
         suffix = " (rate-limit encountered during fallback)" if hit_rate_limit else ""
-        hint = _llm_error_hint(models_to_try[-1], last_error, config) if last_error else ""
+        if self._uses_user_key:
+            hint = " 请检查「我的模型配置」中的模型名称与 API Key 是否正确。"
+        else:
+            hint = _llm_error_hint(models_to_try[-1], last_error, config) if last_error else ""
         error_msg = f"All LLM models failed{suffix}. Last error: {last_error}{hint}"
         logger.error(error_msg)
         return LLMResponse(content=error_msg, provider="error")
@@ -569,6 +597,15 @@ class LLMToolAdapter:
 
         if tools:
             call_kwargs["tools"] = tools
+
+        # 用户级 Key：直连调用，禁止复用全局 Router / 全局 Key 与全局 api_base
+        if self._uses_user_key:
+            call_kwargs["api_key"] = self._runtime.api_key
+            if self._runtime.api_base:
+                call_kwargs["api_base"] = self._runtime.api_base
+            call_kwargs["num_retries"] = 0
+            response = litellm.completion(**call_kwargs)
+            return self._parse_litellm_response(response, model)
 
         # Use Router for primary model (multi-key), direct litellm for others
         use_channel_router = self._has_channel_config()

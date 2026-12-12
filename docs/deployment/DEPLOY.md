@@ -92,8 +92,13 @@ ADMIN_AUTH_ENABLED=true
 # 用户 API Key 的 Fernet 加密密钥，必须固定保存；轮换会导致已保存的用户 Key 无法解密
 # 生成: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 APP_SECRET_KEY=替换为生成的密钥
-# 允许受邀用户自助注册（默认 false；请在用户级 API Key / 报告隔离上线后再开启）
+# 允许受邀用户自助注册（默认 false；用户级 API Key 与报告隔离已上线，可按需开启）
 ALLOW_REGISTRATION=false
+# 单用户并发与每日分析配额（超限返回 429）
+USER_ANALYSIS_CONCURRENCY=2
+USER_DAILY_ANALYSIS_LIMIT=50
+# 管理员未配置自己的模型 Key 时是否回退全局 Key；false 表示管理员也必须自助配置
+ADMIN_ALLOW_GLOBAL_KEY_FALLBACK=true
 CORS_ALLOW_ALL=false
 CORS_ORIGINS=https://你的域名
 # 单层可信反代下识别真实客户端 IP（登录限流需要）
@@ -113,8 +118,10 @@ AGENT_PAPER_TRADING_ENABLED=true
 多用户模式（登录页支持用户名 + 邀请码注册）：
 
 - 管理员首次访问设置 `admin` 密码；旧版 `.admin_password_hash` 会自动迁移为 `app_users` 中的 admin，原密码继续有效。
+- 每个用户在「设置 → AI 模型」页的「我的模型配置」里填写自己的模型与 API Key；普通用户未配置时分析请求返回 403，不会消耗服务端全局 Key。
+- 行情、新闻、候选池等公共数据仍共享；分析记录（Trace/报告）按用户隔离，管理员可查看全部。
 - 邀请码为一次性、默认 24 小时过期，仅保存 SHA-256 摘要，明文只在签发响应里出现一次。
-- 页面暂未提供管理入口时，可用 curl 签发邀请码：
+- 页面「设置 → 系统」中的「用户与邀请码」卡片可管理账号并签发邀请码（管理员可见），也可用 curl：
 
 ```bash
 curl -c cookies.txt -X POST https://stock.example.com/api/v1/auth/login \
@@ -127,6 +134,7 @@ curl -b cookies.txt -X POST https://stock.example.com/api/v1/admin/invites \
 ```
 
 - 用户、邀请码与审计接口：`GET /api/v1/admin/users`、`POST /api/v1/admin/users/{id}/active`、`GET/POST /api/v1/admin/invites`、`DELETE /api/v1/admin/invites/{id}`。
+- 用户自助模型配置：`GET/PUT/DELETE /api/v1/user/model-settings`，Key 只写不读，响应仅返回末 4 位掩码。
 - 退出登录、禁用账号、修改密码都会递增该用户的 `session_epoch`，已签发会话立即失效。
 
 Caddy 最小配置（域名解析到服务器后自动签发/续期证书）：

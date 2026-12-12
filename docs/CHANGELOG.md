@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [新功能] 多用户 P1 用户级模型配置：新增 `/api/v1/user/model-settings`（GET/PUT/DELETE）与「设置 → AI 模型 → 我的模型配置」卡片，用户可用自己的模型与 API Key 运行分析；Key 使用 Fernet 加密入库，接口只返回末 4 位掩码。
+- [改进] Agent 分析链路按用户注入 LLM 运行时（contextvar）：普通用户未配置 Key 时返回 403，不再回退消耗服务端全局 Key；管理员回退由 `ADMIN_ALLOW_GLOBAL_KEY_FALLBACK` 控制。
+- [改进] 分析记录按用户隔离：Trace/报告落盘写入 `owner.json`，列表、详情与 `resume_from_session_id` 均校验归属，管理员可查看全部。
+- [改进] 新增用户级分析并发与每日配额（`USER_ANALYSIS_CONCURRENCY` 默认 2、`USER_DAILY_ANALYSIS_LIMIT` 默认 50），超限返回 429，并写入 `analysis.trace.run` 审计。
+- [改进] `llm_usage` 增加 `user_id` 列（SQLite / PostgreSQL 自动迁移），普通用户查询用量汇总只统计本人触发调用。
+- [改进] 系统配置接口改为管理员写权限：非管理员读取全局配置时敏感字段由服务端掩码，保存、校验、渠道测试与桌面端导入导出仅管理员可用。
+- [新功能] 管理员「用户与邀请码」设置卡片：账号启停、邀请码签发（明文仅显示一次）与吊销。
+- [文档] `DEPLOY.md` / `DEPLOY_EN.md` / `docs/full-guide.md` 补充用户 Key 隔离、并发与每日配额、分析记录归属说明。
 - [新功能] 多用户账号体系 P0：新增 `app_users` / `app_invites` / `user_model_settings` / `security_audit_log` 表，登录页支持用户名 + 一次性邀请码自助注册（`ALLOW_REGISTRATION` 默认关闭，等用户级隔离上线后再开启）；管理员新增 `/api/v1/admin/users`、`/api/v1/admin/invites` 接口，旧版 `.admin_password_hash` 自动迁移为 `admin` 账号且原密码继续有效。
 - [改进] 会话 Cookie 改为 `user_id.epoch.nonce.ts.signature`：退出登录、禁用账号、修改密码通过递增 `session_epoch` 立即失效该用户的全部会话，不再全局轮换 session secret 误伤其他用户。
 - [改进] 认证安全基线：PBKDF2 迭代提升到 210k 且哈希串携带迭代次数（登录时自动升级旧哈希），密码最短 10 位，登录按 IP + 用户名双维度限流，连续失败 5 次锁定 15 分钟，越权管理接口统一返回 404，安全审计写入 `security_audit_log` 并保留 90 天。

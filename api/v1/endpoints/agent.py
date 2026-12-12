@@ -14,17 +14,20 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, TypedDict
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import AliasChoices, BaseModel, Field
 
+from api.deps import require_actor
 from src.config import get_config
+from src.agent.llm_runtime import UserLLMKeyRequired, llm_runtime_scope, resolve_user_llm_runtime
 from src.agent.candidate_experts_v2.seed_facts import compact_seed_fact_packets_for_model
 from src.agent.llm_telemetry import llm_telemetry_scope
 from src.agent.scoring import CompositeSnapshotBuilder, evaluate_composite_verdict, score_symbol_composite
 from src.schemas.agent_context import AgentUserContext, ReportContext, ReportIntent
 from src.schemas.agent_signal import TradeAction, TradePlan
 from src.schemas.composite_verdict import CompositeScoreSnapshot
+from src.services import user_analysis_guard, user_service
 from src.services.agent_model_service import list_agent_model_deployments
 
 try:
@@ -211,6 +214,49 @@ def _stored_trace_target_conflict(path: Path) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _trace_owner_from_actor(actor: Dict[str, Any]) -> Dict[str, Any]:
+    """Trace 落盘归属信息，用于按用户隔离历史与报告。"""
+    return {
+        "user_id": int(actor.get("id") or 0),
+        "username": str(actor.get("username") or "local"),
+    }
+
+
+def _trace_owner(path: Path) -> Dict[str, Any]:
+    owner = _read_trace_json_file(path / "owner.json", {})
+    return owner if isinstance(owner, dict) else {}
+
+
+def _trace_visible_to(path: Path, actor: Dict[str, Any]) -> bool:
+    """管理员可见全部；普通用户仅可见自己的 Trace（旧的无归属记录仅管理员可见）。"""
+    if str(actor.get("role") or "") == "admin":
+        return True
+    owner = _trace_owner(path)
+    return int(owner.get("user_id") or 0) == int(actor.get("id") or -1)
+
+
+def _resolve_trace_runtime(actor: Dict[str, Any], config: Any):
+    """解析本次分析使用的 LLM 身份；普通用户未配置 Key 时返回 403。"""
+    try:
+        return resolve_user_llm_runtime(actor, config)
+    except UserLLMKeyRequired as exc:
+        raise HTTPException(
+            status_code=403,
+            detail={"error": "user_llm_key_required", "message": str(exc)},
+        )
+
+
+def _acquire_analysis_slot(actor: Dict[str, Any], config: Any) -> Optional[int]:
+    """占用分析配额；超限返回 429。"""
+    try:
+        return user_analysis_guard.acquire(actor, config)
+    except user_analysis_guard.AnalysisQuotaExceeded as exc:
+        raise HTTPException(
+            status_code=429,
+            detail={"error": exc.code, "message": exc.message},
+        )
+
+
 def _infer_stock_code_from_message(message: str) -> str:
     """Best-effort stock code extraction for developer trace convenience."""
     import re
@@ -241,6 +287,7 @@ def _build_trace_context(
     *,
     request: AgentTraceRunRequest,
     config: Any,
+    actor: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     context = dict(request.context or {})
     for symbol in (request.stock_code, context.get("stock_code")):
@@ -251,6 +298,11 @@ def _build_trace_context(
     if resume_session_id:
         resume_artifact_dir = _find_trace_artifact_dir(resume_session_id)
         if resume_artifact_dir is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"error": "resume_trace_not_found", "message": f"未找到可继续运行的 Trace {resume_session_id}"},
+            )
+        if actor is not None and not _trace_visible_to(resume_artifact_dir, actor):
             raise HTTPException(
                 status_code=404,
                 detail={"error": "resume_trace_not_found", "message": f"未找到可继续运行的 Trace {resume_session_id}"},
@@ -1512,13 +1564,14 @@ def _trace_history_list_item(path: Path) -> Dict[str, Any]:
 
 
 @router.get("/trace/sessions")
-async def list_agent_trace_sessions(limit: int = 20):
+async def list_agent_trace_sessions(limit: int = 20, http_request: Request = None):
     """List recent Agent Trace sessions from local artifacts.
 
     The browser keeps a localStorage index for convenience, but that index is
     scoped to one origin and is lost when the origin or browser storage
     changes. Listing artifacts makes completed runs recoverable.
     """
+    actor = require_actor(http_request)
     safe_limit = max(1, min(int(limit or 20), 50))
     root = _trace_artifact_root()
     if not root.exists():
@@ -1529,6 +1582,8 @@ async def list_agent_trace_sessions(limit: int = 20):
         if not path.is_dir() or _trace_session_id_from_artifact_dir(path) is None:
             continue
         if not (path / "summary.json").exists() and not (path / "request.json").exists():
+            continue
+        if not _trace_visible_to(path, actor):
             continue
         candidates.append(path)
     candidates.sort(key=lambda path: path.stat().st_mtime, reverse=True)
@@ -1561,14 +1616,21 @@ def _trace_run_summary(path: Path) -> Dict[str, Any]:
 
 
 @router.get("/trace/threads")
-async def list_agent_trace_threads(limit: int = 20, runs_per_thread: int = 30):
+async def list_agent_trace_threads(
+    limit: int = 20,
+    runs_per_thread: int = 30,
+    http_request: Request = None,
+):
     """List Agent Trace sessions grouped as chat-like threads."""
+    actor = require_actor(http_request)
     safe_limit = max(1, min(int(limit or 20), 50))
     safe_runs = max(1, min(int(runs_per_thread or 30), 100))
     grouped: Dict[str, List[Path]] = {}
     for path in _trace_artifact_dirs():
         session_id = _trace_session_id_from_artifact_dir(path)
         if not session_id:
+            continue
+        if not _trace_visible_to(path, actor):
             continue
         grouped.setdefault(session_id, []).append(path)
 
@@ -1598,14 +1660,15 @@ async def list_agent_trace_threads(limit: int = 20, runs_per_thread: int = 30):
 
 
 @router.get("/trace/runs/{run_id}")
-async def get_agent_trace_run(run_id: str):
+async def get_agent_trace_run(run_id: str, http_request: Request = None):
     """Load one completed Agent Trace run by its artifact directory name."""
+    actor = require_actor(http_request)
     normalized = str(run_id or "").strip()
     if not re.match(r"^\d{8}-\d{6}-trace-[A-Za-z0-9_-]+$", normalized):
         raise HTTPException(status_code=400, detail={"error": "invalid_run_id"})
     root = _trace_artifact_root().resolve()
     path = (root / normalized).resolve()
-    if path.parent != root or not path.is_dir():
+    if path.parent != root or not path.is_dir() or not _trace_visible_to(path, actor):
         raise HTTPException(
             status_code=404,
             detail={"error": "not_found", "message": f"未找到 Trace run {normalized}"},
@@ -1617,15 +1680,16 @@ async def get_agent_trace_run(run_id: str):
 
 
 @router.get("/trace/sessions/{session_id}")
-async def get_agent_trace_session(session_id: str):
+async def get_agent_trace_session(session_id: str, http_request: Request = None):
     """Load a completed Agent Trace from local artifacts by session id."""
+    actor = require_actor(http_request)
     normalized = session_id.strip()
     if not normalized:
         raise HTTPException(status_code=400, detail={"error": "invalid_session_id"})
     if not normalized.startswith("trace-"):
         normalized = f"trace-{normalized}"
     artifact_dir = _find_trace_artifact_dir(normalized)
-    if artifact_dir is None:
+    if artifact_dir is None or not _trace_visible_to(artifact_dir, actor):
         raise HTTPException(
             status_code=404,
             detail={"error": "not_found", "message": f"未找到 Trace session {normalized} 的落盘记录"},
@@ -3428,6 +3492,8 @@ class TraceArtifactWriter:
             },
         )
         _write_trace_json(self.path / "planner.json", planner)
+        owner = context.get("trace_owner")
+        _write_trace_json(self.path / "owner.json", owner if isinstance(owner, dict) else {})
         (self.path / "todo.md").write_text(_planner_to_todo_md(planner, context_summary), encoding="utf-8")
         (self.path / "events.ndjson").write_text("", encoding="utf-8")
 
@@ -3985,11 +4051,18 @@ def _prepare_signal_lifecycle_context(*, message: str, context: Dict[str, Any]) 
 
 
 @router.post("/trace/run", response_model=AgentTraceRunResponse)
-async def run_agent_trace(request: AgentTraceRunRequest, background_tasks: BackgroundTasks = None):
+async def run_agent_trace(
+    request: AgentTraceRunRequest,
+    http_request: Request = None,
+    background_tasks: BackgroundTasks = None,
+):
     """Run an Agent request and return developer-oriented plan/execute trace data."""
     config = get_config()
     if not config.is_agent_available():
         raise HTTPException(status_code=400, detail="Agent mode is not enabled")
+
+    actor = require_actor(http_request)
+    user_runtime = _resolve_trace_runtime(actor, config)
 
     requested_session_id = (request.session_id or uuid.uuid4().hex).strip()
     session_id = requested_session_id if requested_session_id.startswith("trace-") else f"trace-{requested_session_id}"
@@ -4000,7 +4073,8 @@ async def run_agent_trace(request: AgentTraceRunRequest, background_tasks: Backg
         request.message[:120],
     )
     skills = request.effective_skills
-    context = _build_trace_context(request=request, config=config)
+    context = _build_trace_context(request=request, config=config, actor=actor)
+    context["trace_owner"] = _trace_owner_from_actor(actor)
     context["trace_composite_verdict"] = await asyncio.to_thread(_prefetch_trace_composite_verdict, context)
     context["session_id"] = session_id
     context["trace_id"] = session_id
@@ -4025,9 +4099,23 @@ async def run_agent_trace(request: AgentTraceRunRequest, background_tasks: Backg
         event_payload.pop("__artifact_payload", None)
         events.append(event_payload)
 
+    analysis_slot = _acquire_analysis_slot(actor, config)
+    user_service.record_audit(
+        user_analysis_guard.ANALYSIS_AUDIT_ACTION,
+        user_id=actor.get("id"),
+        username=actor.get("username"),
+        request=http_request,
+        detail=f"session_id={session_id} mode={request.analysis_mode}",
+    )
+
     def run_sync():
         executor = _build_executor(config, skills or None)
-        with llm_telemetry_scope(trace_id=session_id, artifact_dir=str(artifact_writer.path)):
+        with llm_runtime_scope(user_runtime), llm_telemetry_scope(
+            trace_id=session_id,
+            artifact_dir=str(artifact_writer.path),
+            user_id=actor.get("id"),
+            username=actor.get("username"),
+        ):
             result = executor.chat(
                 message=request.message,
                 session_id=session_id,
@@ -4045,6 +4133,7 @@ async def run_agent_trace(request: AgentTraceRunRequest, background_tasks: Backg
         _safe_artifact_finalize(artifact_writer, error=str(exc), context=context, request=request)
         raise HTTPException(status_code=500, detail=str(exc))
     finally:
+        user_analysis_guard.release(analysis_slot)
         try:
             from src.agent.conversation import conversation_manager
             from src.storage import get_db
@@ -4101,11 +4190,18 @@ async def run_agent_trace(request: AgentTraceRunRequest, background_tasks: Backg
 
 
 @router.post("/trace/stream")
-async def stream_agent_trace(request: AgentTraceRunRequest, background_tasks: BackgroundTasks = None):
+async def stream_agent_trace(
+    request: AgentTraceRunRequest,
+    http_request: Request = None,
+    background_tasks: BackgroundTasks = None,
+):
     """Run an Agent trace request and stream plan/execute events as SSE."""
     config = get_config()
     if not config.is_agent_available():
         raise HTTPException(status_code=400, detail="Agent mode is not enabled")
+
+    actor = require_actor(http_request)
+    user_runtime = _resolve_trace_runtime(actor, config)
 
     requested_session_id = (request.session_id or uuid.uuid4().hex).strip()
     session_id = requested_session_id if requested_session_id.startswith("trace-") else f"trace-{requested_session_id}"
@@ -4118,7 +4214,8 @@ async def stream_agent_trace(request: AgentTraceRunRequest, background_tasks: Ba
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
     skills = request.effective_skills
-    context = _build_trace_context(request=request, config=config)
+    context = _build_trace_context(request=request, config=config, actor=actor)
+    context["trace_owner"] = _trace_owner_from_actor(actor)
     context["trace_composite_verdict"] = await asyncio.to_thread(_prefetch_trace_composite_verdict, context)
     context["session_id"] = session_id
     context["trace_id"] = session_id
@@ -4146,7 +4243,25 @@ async def stream_agent_trace(request: AgentTraceRunRequest, background_tasks: Ba
             event_payload["display_name"] = TOOL_DISPLAY_NAMES.get(tool, tool)
         put_event(event_payload)
 
+    analysis_slot = _acquire_analysis_slot(actor, config)
+    user_service.record_audit(
+        user_analysis_guard.ANALYSIS_AUDIT_ACTION,
+        user_id=actor.get("id"),
+        username=actor.get("username"),
+        request=http_request,
+        detail=f"session_id={session_id} mode={request.analysis_mode} stream=true",
+    )
+    guard_state = {"released": False}
+
+    def release_analysis_slot() -> None:
+        """幂等释放配额槽位，避免客户端提前断开导致计数泄漏。"""
+        if guard_state["released"]:
+            return
+        guard_state["released"] = True
+        user_analysis_guard.release(analysis_slot)
+
     def cleanup_trace_session() -> None:
+        release_analysis_slot()
         try:
             from src.agent.conversation import conversation_manager
             from src.storage import get_db
@@ -4174,7 +4289,12 @@ async def stream_agent_trace(request: AgentTraceRunRequest, background_tasks: Ba
                 "runtime_config": _build_agent_runtime_config(config),
             })
             executor = _build_executor(config, skills or None)
-            with llm_telemetry_scope(trace_id=session_id, artifact_dir=str(artifact_writer.path)):
+            with llm_runtime_scope(user_runtime), llm_telemetry_scope(
+                trace_id=session_id,
+                artifact_dir=str(artifact_writer.path),
+                user_id=actor.get("id"),
+                username=actor.get("username"),
+            ):
                 result = executor.chat(
                     message=request.message,
                     session_id=session_id,
@@ -4298,7 +4418,7 @@ class ResearchResponse(BaseModel):
 
 
 @router.post("/research", response_model=ResearchResponse)
-async def agent_research(request: ResearchRequest):
+async def agent_research(request: ResearchRequest, http_request: Request = None):
     """Run a deep-research query via the ResearchAgent.
 
     Similar to the ``/research`` bot command but exposed as a REST endpoint.
@@ -4307,11 +4427,21 @@ async def agent_research(request: ResearchRequest):
     if not config.is_agent_available():
         raise HTTPException(status_code=400, detail="Agent mode is not enabled")
 
+    actor = require_actor(http_request)
+    user_runtime = _resolve_trace_runtime(actor, config)
+
     question = request.question
     context: Optional[Dict[str, Any]] = None
     if request.stock_code:
         question = f"[Stock: {request.stock_code}] {question}"
         context = {"stock_code": request.stock_code}
+    user_service.record_audit(
+        "analysis.research.run",
+        user_id=actor.get("id"),
+        username=actor.get("username"),
+        request=http_request,
+        detail=f"stock_code={request.stock_code or ''}",
+    )
 
     try:
         from src.agent.research import ResearchAgent
@@ -4319,7 +4449,7 @@ async def agent_research(request: ResearchRequest):
         from src.agent.llm_adapter import LLMToolAdapter
 
         registry = get_tool_registry()
-        llm_adapter = LLMToolAdapter(config)
+        llm_adapter = LLMToolAdapter(config, runtime=user_runtime)
         budget = getattr(config, "agent_deep_research_budget", 30000)
 
         agent = ResearchAgent(
@@ -4330,12 +4460,13 @@ async def agent_research(request: ResearchRequest):
 
         research_timeout = getattr(config, "agent_deep_research_timeout", 180)
 
-        result = await _run_research_in_background(
-            agent,
-            question,
-            context,
-            timeout=research_timeout,
-        )
+        with llm_runtime_scope(user_runtime):
+            result = await _run_research_in_background(
+                agent,
+                question,
+                context,
+                timeout=research_timeout,
+            )
         if getattr(result, "timed_out", False):
             logger.warning("Agent research API timed out after %ss", research_timeout)
             return ResearchResponse(

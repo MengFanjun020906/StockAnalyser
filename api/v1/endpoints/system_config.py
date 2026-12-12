@@ -6,9 +6,9 @@ from __future__ import annotations
 import logging
 import os
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from api.deps import get_system_config_service
+from api.deps import get_system_config_service, require_admin_user, require_actor
 from api.v1.schemas.common import ErrorResponse
 from api.v1.schemas.system_config import (
     DiscoverLLMChannelModelsRequest,
@@ -65,10 +65,13 @@ def _ensure_desktop_mode() -> None:
 def get_system_config(
     include_schema: bool = Query(True, description="Whether to include schema metadata"),
     service: SystemConfigService = Depends(get_system_config_service),
+    http_request: Request = None,
 ) -> SystemConfigResponse:
-    """Load and return current system configuration."""
+    """Load and return current system configuration (secrets masked for non-admins)."""
+    actor = require_actor(http_request)
+    is_admin = str(actor.get("role") or "") == "admin"
     try:
-        payload = service.get_config(include_schema=include_schema)
+        payload = service.get_config(include_schema=include_schema, mask_sensitive=not is_admin)
         return SystemConfigResponse.model_validate(payload)
     except Exception as exc:
         logger.error("Failed to load system configuration: %s", exc, exc_info=True)
@@ -125,8 +128,10 @@ def get_setup_status(
 def update_system_config(
     request: UpdateSystemConfigRequest,
     service: SystemConfigService = Depends(get_system_config_service),
+    http_request: Request = None,
 ) -> UpdateSystemConfigResponse:
     """Validate and persist system configuration updates."""
+    require_admin_user(http_request)
     try:
         payload = service.update(
             config_version=request.config_version,
@@ -178,8 +183,10 @@ def update_system_config(
 )
 def export_desktop_system_config(
     service: SystemConfigService = Depends(get_system_config_service),
+    http_request: Request = None,
 ) -> ExportSystemConfigResponse:
     """Export the active `.env` file for desktop backup."""
+    require_admin_user(http_request)
     _ensure_desktop_mode()
     try:
         payload = service.export_desktop_env()
@@ -224,8 +231,10 @@ def export_desktop_system_config(
 def import_desktop_system_config(
     request: ImportSystemConfigRequest,
     service: SystemConfigService = Depends(get_system_config_service),
+    http_request: Request = None,
 ) -> UpdateSystemConfigResponse:
     """Import a desktop `.env` backup into the active config."""
+    require_admin_user(http_request)
     _ensure_desktop_mode()
     try:
         payload = service.import_desktop_env(
@@ -284,8 +293,10 @@ def import_desktop_system_config(
 def validate_system_config(
     request: ValidateSystemConfigRequest,
     service: SystemConfigService = Depends(get_system_config_service),
+    http_request: Request = None,
 ) -> ValidateSystemConfigResponse:
     """Run pre-save validation only."""
+    require_admin_user(http_request)
     try:
         payload = service.validate(items=[item.model_dump() for item in request.items])
         return ValidateSystemConfigResponse.model_validate(payload)
@@ -313,8 +324,10 @@ def validate_system_config(
 def test_llm_channel(
     request: TestLLMChannelRequest,
     service: SystemConfigService = Depends(get_system_config_service),
+    http_request: Request = None,
 ) -> TestLLMChannelResponse:
     """Validate and test one channel definition without writing `.env`."""
+    require_admin_user(http_request)
     try:
         payload = service.test_llm_channel(
             name=request.name,
@@ -358,8 +371,10 @@ def test_llm_channel(
 def discover_llm_channel_models(
     request: DiscoverLLMChannelModelsRequest,
     service: SystemConfigService = Depends(get_system_config_service),
+    http_request: Request = None,
 ) -> DiscoverLLMChannelModelsResponse:
     """Discover models for one channel definition without writing `.env`."""
+    require_admin_user(http_request)
     try:
         payload = service.discover_llm_channel_models(
             name=request.name,

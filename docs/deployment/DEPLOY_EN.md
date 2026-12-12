@@ -85,8 +85,13 @@ ADMIN_AUTH_ENABLED=true
 # Fernet key used to encrypt per-user API keys. Keep it stable; rotating it breaks stored keys.
 # Generate: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 APP_SECRET_KEY=replace-with-generated-key
-# Allow invite-code self registration (default false; enable after per-user key isolation ships)
+# Allow invite-code self registration (default false; per-user key isolation is live)
 ALLOW_REGISTRATION=false
+# Per-user analysis concurrency and daily quota (429 when exceeded)
+USER_ANALYSIS_CONCURRENCY=2
+USER_DAILY_ANALYSIS_LIMIT=50
+# Whether admins without their own model key may fall back to the global key
+ADMIN_ALLOW_GLOBAL_KEY_FALLBACK=true
 CORS_ALLOW_ALL=false
 CORS_ORIGINS=https://your-domain
 TRUST_X_FORWARDED_FOR=true
@@ -96,8 +101,10 @@ SCHEDULE_RUN_IMMEDIATELY=false
 Multi-user mode:
 
 - The legacy `.admin_password_hash` file is migrated into the `app_users` table on first start; the old password keeps working.
+- Each user fills in their own model and API key under Settings → AI Model → "My model settings". Normal users without a key get HTTP 403 instead of consuming the server key.
+- Market data, news and candidate pools stay shared; analysis traces/reports are scoped per user, admins see everything.
 - Invite codes are single-use, expire after 24 hours by default, and are stored as SHA-256 digests only.
-- Until the admin UI ships, issue invites with curl:
+- Admins can manage accounts and issue invites from the "Users & invites" card under Settings → System, or with curl:
 
 ```bash
 curl -c cookies.txt -X POST https://stock.example.com/api/v1/auth/login \

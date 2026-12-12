@@ -1027,6 +1027,11 @@ class Config:
     debug: bool = False
     http_proxy: Optional[str] = None  # HTTP 代理 (例如: http://127.0.0.1:10809)
     https_proxy: Optional[str] = None # HTTPS 代理
+
+    # === 多用户访问控制 ===
+    user_analysis_concurrency: int = 2  # 单用户同时运行的分析任务上限
+    user_daily_analysis_limit: int = 50  # 单用户每日分析次数上限，0 表示不限制
+    admin_allow_global_key_fallback: bool = True  # 管理员未配置自己的 Key 时是否回退到全局 Key
     
     # === 定时任务配置 ===
     schedule_enabled: bool = False            # 是否启用定时任务
@@ -2318,6 +2323,22 @@ class Config:
             log_dir=os.getenv('LOG_DIR', './logs'),
             log_level=os.getenv('LOG_LEVEL', 'INFO'),
             max_workers=parse_env_int(os.getenv('MAX_WORKERS'), 3, field_name='MAX_WORKERS', minimum=1),
+            user_analysis_concurrency=parse_env_int(
+                os.getenv('USER_ANALYSIS_CONCURRENCY'),
+                2,
+                field_name='USER_ANALYSIS_CONCURRENCY',
+                minimum=1,
+            ),
+            user_daily_analysis_limit=parse_env_int(
+                os.getenv('USER_DAILY_ANALYSIS_LIMIT'),
+                50,
+                field_name='USER_DAILY_ANALYSIS_LIMIT',
+                minimum=0,
+            ),
+            admin_allow_global_key_fallback=parse_env_bool(
+                os.getenv('ADMIN_ALLOW_GLOBAL_KEY_FALLBACK'),
+                True,
+            ),
             debug=os.getenv('DEBUG', 'false').lower() == 'true',
             config_validate_mode=os.getenv('CONFIG_VALIDATE_MODE', 'warn').lower(),
             http_proxy=os.getenv('HTTP_PROXY'),
