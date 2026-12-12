@@ -70,3 +70,4 @@ jinja2>=3.1.0               # Jinja2 template engine for report rendering
 fastapi>=0.109.0            # 现代 Python Web 框架
 uvicorn[standard]>=0.27.0   # ASGI 服务器
 python-multipart>=0.0.6     # FastAPI File/Form upload support
+cryptography>=42.0.0        # 用户 API Key 的 Fernet 加密存储（多用户模式）

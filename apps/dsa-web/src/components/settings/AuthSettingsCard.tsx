@@ -156,7 +156,7 @@ export const AuthSettingsCard: React.FC = () => {
                     onChange={(event) => setPassword(event.target.value)}
                     autoComplete="new-password"
                     disabled={isSubmitting}
-                    placeholder="输入新密码 (至少 6 位)"
+                    placeholder="输入新密码 (至少 10 位)"
                   />
                 </div>
                 <div className="space-y-3">

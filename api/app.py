@@ -127,6 +127,13 @@ from src.services.system_config_service import SystemConfigService
 async def app_lifespan(app: FastAPI):
     """Initialize and release shared services for the app lifecycle."""
     app.state.system_config_service = SystemConfigService()
+    try:
+        from src.services.user_service import ensure_auth_bootstrap, purge_old_audit_logs
+
+        ensure_auth_bootstrap()
+        purge_old_audit_logs()
+    except Exception:
+        logger.warning("初始化多用户账号失败（登录相关接口会继续尝试）", exc_info=True)
     from src.backtest.data_service import BacktestDataService
     from src.backtest.service import BacktestRunService
 

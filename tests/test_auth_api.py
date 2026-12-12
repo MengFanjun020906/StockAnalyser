@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Integration tests for auth API endpoints (login, logout, change-password, API protection)."""
+"""Integration tests for auth API endpoints (login, register, logout, change-password, API protection)."""
 
 import asyncio
 import os
@@ -24,6 +24,8 @@ import src.auth as auth
 from api.middlewares.auth import AuthMiddleware
 from api.v1.endpoints import auth as auth_endpoint
 from src.config import Config
+from src.services import user_service
+from src.storage import DatabaseManager
 
 
 def _reset_auth_globals() -> None:
@@ -31,7 +33,8 @@ def _reset_auth_globals() -> None:
     auth._session_secret = None
     auth._password_hash_salt = None
     auth._password_hash_stored = None
-    auth._rate_limit = {}
+    auth.reset_rate_limit_state()
+    user_service.reset_bootstrap_state()
 
 
 class AuthApiTestCase(unittest.TestCase):
@@ -43,12 +46,13 @@ class AuthApiTestCase(unittest.TestCase):
         self.data_dir = Path(self.temp_dir.name)
         self.env_path = self.data_dir / ".env"
         self.env_path.write_text(
-            "STOCK_LIST=600519\nGEMINI_API_KEY=test\nADMIN_AUTH_ENABLED=true\n",
+            "STOCK_LIST=600519\nGEMINI_API_KEY=test\nADMIN_AUTH_ENABLED=true\nALLOW_REGISTRATION=true\n",
             encoding="utf-8",
         )
         os.environ["ENV_FILE"] = str(self.env_path)
         os.environ["DATABASE_PATH"] = str(self.data_dir / "test.db")
         Config.reset_instance()
+        DatabaseManager.reset_instance()
 
         self.auth_patcher = patch.object(auth, "_is_auth_enabled_from_env", return_value=True)
         self.data_dir_patcher = patch.object(auth, "_get_data_dir", return_value=self.data_dir)
@@ -58,6 +62,7 @@ class AuthApiTestCase(unittest.TestCase):
     def tearDown(self) -> None:
         self.auth_patcher.stop()
         self.data_dir_patcher.stop()
+        DatabaseManager.reset_instance()
         Config.reset_instance()
         os.environ.pop("ENV_FILE", None)
         os.environ.pop("DATABASE_PATH", None)
@@ -74,21 +79,31 @@ class AuthApiTestCase(unittest.TestCase):
             url=SimpleNamespace(scheme="http"),
             cookies=cookies or {},
             client=SimpleNamespace(host="127.0.0.1"),
+            state=SimpleNamespace(user=None),
         )
+
+    def _login(self, password: str, username: str = "") -> "object":
+        return asyncio.run(
+            auth_endpoint.auth_login(
+                self._build_request(),
+                auth_endpoint.LoginRequest(username=username, password=password, passwordConfirm=password),
+            )
+        )
+
+    def _bootstrap_admin(self, password: str = "newpass12345") -> int:
+        response = self._login(password)
+        self.assertEqual(response.status_code, 200)
+        return int(user_service.list_users()[0]["id"])
 
     def test_auth_status_when_password_not_set(self) -> None:
         data = asyncio.run(auth_endpoint.auth_status(self._build_request()))
         self.assertTrue(data["authEnabled"])
         self.assertFalse(data["passwordSet"])
         self.assertFalse(data["loggedIn"])
+        self.assertIsNone(data["user"])
 
     def test_login_first_time_set_initial_password(self) -> None:
-        response = asyncio.run(
-            auth_endpoint.auth_login(
-                self._build_request(),
-                auth_endpoint.LoginRequest(password="newpass123", passwordConfirm="newpass123"),
-            )
-        )
+        response = self._login("newpass12345")
         self.assertEqual(response.status_code, 200)
         self.assertIn("dsa_session=", response.headers["set-cookie"])
         self.assertIn(b'"ok":true', response.body)
@@ -97,46 +112,109 @@ class AuthApiTestCase(unittest.TestCase):
         response = asyncio.run(
             auth_endpoint.auth_login(
                 self._build_request(),
-                auth_endpoint.LoginRequest(password="pass1", passwordConfirm="pass2"),
+                auth_endpoint.LoginRequest(password="newpass12345", passwordConfirm="newpass54321"),
             )
         )
         self.assertEqual(response.status_code, 400)
         self.assertIn(b'"error":"password_mismatch"', response.body)
 
+    def test_login_rejects_short_password(self) -> None:
+        response = self._login("short")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(b'"error":"invalid_password"', response.body)
+
     def test_login_after_set_normal_login(self) -> None:
-        first_response = asyncio.run(
-            auth_endpoint.auth_login(
-                self._build_request(),
-                auth_endpoint.LoginRequest(password="mypass456", passwordConfirm="mypass456"),
-            )
-        )
+        first_response = self._login("mypass12345")
         self.assertEqual(first_response.status_code, 200)
 
+        response = self._login("mypass12345")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'"ok":true', response.body)
+        self.assertIn(b'"username":"admin"', response.body)
+
+    def test_login_custom_username_bootstrap(self) -> None:
+        response = self._login("mypass12345", username="owner")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'"username":"owner"', response.body)
+
+    def test_login_wrong_password_returns_401(self) -> None:
+        self._bootstrap_admin("correctpass1")
+
+        response = self._login("wrongpass1")
+        self.assertEqual(response.status_code, 401)
+        self.assertIn(b'"error":"invalid_credentials"', response.body)
+
+    def test_login_locks_account_after_repeated_failures(self) -> None:
+        self._bootstrap_admin("correctpass1")
+
+        for _ in range(user_service.MAX_FAILED_LOGINS - 1):
+            response = self._login("wrongpass1")
+            self.assertEqual(response.status_code, 401)
+            # 清掉 IP/用户名维度限流，确保命中账号锁定逻辑
+            auth.clear_rate_limit("ip:127.0.0.1")
+            auth.clear_rate_limit("user:admin")
+
+        fifth = self._login("wrongpass1")
+        self.assertEqual(fifth.status_code, 429)
+        self.assertIn(b'"error":"account_locked"', fifth.body)
+
+        auth.clear_rate_limit("ip:127.0.0.1")
+        auth.clear_rate_limit("user:admin")
+        locked = self._login("correctpass1")
+        self.assertEqual(locked.status_code, 429)
+        self.assertIn(b'"error":"account_locked"', locked.body)
+
+    def test_register_endpoint_with_invite_code(self) -> None:
+        self._bootstrap_admin("adminpass123")
+        _, code = user_service.create_invite(note="friend")
+
         response = asyncio.run(
-            auth_endpoint.auth_login(
+            auth_endpoint.auth_register(
                 self._build_request(),
-                auth_endpoint.LoginRequest(password="mypass456"),
+                auth_endpoint.RegisterRequest(
+                    username="Alice",
+                    password="alicepass123",
+                    passwordConfirm="alicepass123",
+                    inviteCode=code.lower(),
+                ),
             )
         )
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b'"ok":true', response.body)
+        self.assertIn(b'"username":"alice"', response.body)
+        self.assertIn("dsa_session=", response.headers["set-cookie"])
+        self.assertTrue(user_service.authenticate("alice", "alicepass123"))
 
-    def test_login_wrong_password_returns_401(self) -> None:
-        first_response = asyncio.run(
-            auth_endpoint.auth_login(
-                self._build_request(),
-                auth_endpoint.LoginRequest(password="correct", passwordConfirm="correct"),
-            )
-        )
-        self.assertEqual(first_response.status_code, 200)
-
+    def test_register_endpoint_rejects_invalid_invite(self) -> None:
+        self._bootstrap_admin("adminpass123")
         response = asyncio.run(
-            auth_endpoint.auth_login(
+            auth_endpoint.auth_register(
                 self._build_request(),
-                auth_endpoint.LoginRequest(password="wrong"),
+                auth_endpoint.RegisterRequest(
+                    username="bob",
+                    password="bobpass12345",
+                    passwordConfirm="bobpass12345",
+                    inviteCode="AAAA-BBBB-CCCC-DDDD",
+                ),
             )
         )
-        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(b'"error":"invalid_invite"', response.body)
+
+    def test_register_endpoint_disabled_when_registration_off(self) -> None:
+        with patch.object(auth_endpoint, "is_registration_allowed", return_value=False):
+            response = asyncio.run(
+                auth_endpoint.auth_register(
+                    self._build_request(),
+                    auth_endpoint.RegisterRequest(
+                        username="bob",
+                        password="bobpass12345",
+                        passwordConfirm="bobpass12345",
+                        inviteCode="AAAA-BBBB-CCCC-DDDD",
+                    ),
+                )
+            )
+        self.assertEqual(response.status_code, 403)
+        self.assertIn(b'"error":"registration_disabled"', response.body)
 
     def test_logout_clears_cookie(self) -> None:
         response = asyncio.run(auth_endpoint.auth_logout(self._build_request()))
@@ -144,21 +222,21 @@ class AuthApiTestCase(unittest.TestCase):
         self.assertIn("dsa_session=", response.headers["set-cookie"])
 
     def test_logout_invalidates_existing_session(self) -> None:
-        login_response = asyncio.run(
-            auth_endpoint.auth_login(
-                self._build_request(),
-                auth_endpoint.LoginRequest(password="passwd6", passwordConfirm="passwd6"),
-            )
-        )
+        login_response = self._login("passwd67890")
         self.assertEqual(login_response.status_code, 200)
         cookie_header = login_response.headers["set-cookie"]
         session_cookie = cookie_header.split("dsa_session=", 1)[1].split(";", 1)[0]
         self.assertTrue(auth.verify_session(session_cookie))
 
-        logout_response = asyncio.run(auth_endpoint.auth_logout(self._build_request()))
+        request = self._build_request(cookies={"dsa_session": session_cookie})
+        request.state.user = auth_endpoint.resolve_session_user(request)
+        self.assertIsNotNone(request.state.user)
+        logout_response = asyncio.run(auth_endpoint.auth_logout(request))
 
         self.assertEqual(logout_response.status_code, 204)
-        self.assertFalse(auth.verify_session(session_cookie))
+        # 签名本身仍有效，但 session epoch 已递增，服务端拒绝该会话
+        self.assertTrue(auth.verify_session(session_cookie))
+        self.assertIsNone(auth_endpoint.resolve_session_user(request))
 
     def test_logout_returns_500_when_session_invalidation_fails(self) -> None:
         with patch.object(auth_endpoint, "rotate_session_secret", return_value=False):
@@ -168,41 +246,48 @@ class AuthApiTestCase(unittest.TestCase):
         self.assertIn(b'"error":"internal_error"', response.body)
 
     def test_change_password_requires_session(self) -> None:
-        first_response = asyncio.run(
-            auth_endpoint.auth_login(
-                self._build_request(),
-                auth_endpoint.LoginRequest(password="oldpass6", passwordConfirm="oldpass6"),
-            )
-        )
-        self.assertEqual(first_response.status_code, 200)
+        admin_id = self._bootstrap_admin("oldpass1234")
 
+        request = self._build_request()
+        request.state.user = {
+            "id": admin_id,
+            "username": "admin",
+            "role": "admin",
+            "is_active": True,
+            "session_epoch": 0,
+        }
         response = asyncio.run(
             auth_endpoint.auth_change_password(
+                request,
                 auth_endpoint.ChangePasswordRequest(
-                    currentPassword="oldpass6",
-                    newPassword="newpass6",
-                    newPasswordConfirm="newpass6",
-                )
+                    currentPassword="oldpass1234",
+                    newPassword="newpass4567",
+                    newPasswordConfirm="newpass4567",
+                ),
             )
         )
         self.assertIn(response.status_code, (200, 204))
+        self.assertTrue(user_service.verify_admin_password("newpass4567"))
 
     def test_change_password_wrong_current_rejected(self) -> None:
-        first_response = asyncio.run(
-            auth_endpoint.auth_login(
-                self._build_request(),
-                auth_endpoint.LoginRequest(password="actual6", passwordConfirm="actual6"),
-            )
-        )
-        self.assertEqual(first_response.status_code, 200)
+        admin_id = self._bootstrap_admin("actualpass1")
 
+        request = self._build_request()
+        request.state.user = {
+            "id": admin_id,
+            "username": "admin",
+            "role": "admin",
+            "is_active": True,
+            "session_epoch": 0,
+        }
         response = asyncio.run(
             auth_endpoint.auth_change_password(
+                request,
                 auth_endpoint.ChangePasswordRequest(
-                    currentPassword="wrong",
-                    newPassword="new123",
-                    newPasswordConfirm="new123",
-                )
+                    currentPassword="wrongpass12",
+                    newPassword="newpass4567",
+                    newPasswordConfirm="newpass4567",
+                ),
             )
         )
         self.assertEqual(response.status_code, 400)
@@ -226,6 +311,29 @@ class AuthApiTestCase(unittest.TestCase):
             response = asyncio.run(middleware.dispatch(request, AsyncMock(return_value=Response(status_code=200))))
 
         self.assertEqual(response.status_code, 401)
+
+    def test_register_path_is_exempt_from_middleware(self) -> None:
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/auth/register",
+            "headers": [],
+            "query_string": b"",
+            "scheme": "http",
+            "client": ("127.0.0.1", 1234),
+            "server": ("testserver", 80),
+            "root_path": "",
+        }
+        request = Request(scope)
+        middleware = AuthMiddleware(app=MagicMock())
+        call_next = AsyncMock(return_value=Response(status_code=200))
+
+        with patch("api.middlewares.auth.is_auth_enabled", return_value=True):
+            with patch("api.middlewares.auth.resolve_session_user", return_value=None):
+                response = asyncio.run(middleware.dispatch(request, call_next))
+
+        self.assertEqual(response.status_code, 200)
+        call_next.assert_awaited_once()
 
     def test_logout_requires_session_when_auth_enabled(self) -> None:
         scope = {
@@ -265,13 +373,15 @@ class AuthApiTestCase(unittest.TestCase):
         middleware = AuthMiddleware(app=MagicMock())
         next_response = Response(status_code=200)
         call_next = AsyncMock(return_value=next_response)
+        fake_user = {"id": 1, "username": "admin", "role": "admin", "is_active": True, "session_epoch": 0}
 
         with patch("api.middlewares.auth.is_auth_enabled", return_value=True):
-            with patch("api.middlewares.auth.verify_session", return_value=True):
+            with patch("api.middlewares.auth.resolve_session_user", return_value=fake_user):
                 response = asyncio.run(middleware.dispatch(request, call_next))
 
         self.assertEqual(response.status_code, 200)
         call_next.assert_awaited_once()
+        self.assertEqual(request.state.user["username"], "admin")
 
     def test_auth_settings_requires_session_when_auth_enabled(self) -> None:
         scope = {
@@ -392,11 +502,11 @@ class AuthApiTestCase(unittest.TestCase):
 
     def test_auth_settings_disable_clears_cookie_and_hides_password_state(self) -> None:
         with patch.object(auth, "_is_auth_enabled_from_env", side_effect=self._read_auth_enabled_from_env):
-            auth.set_initial_password("passwd6")
+            auth.set_initial_password("passwd6pass")
             response = asyncio.run(
                 auth_endpoint.auth_update_settings(
                     self._build_request(),
-                    auth_endpoint.AuthSettingsRequest(authEnabled=False, currentPassword="passwd6"),
+                    auth_endpoint.AuthSettingsRequest(authEnabled=False, currentPassword="passwd6pass"),
                 )
             )
 
@@ -414,7 +524,7 @@ class AuthApiTestCase(unittest.TestCase):
 
     def test_auth_settings_disable_requires_current_password_when_auth_enabled(self) -> None:
         with patch.object(auth, "_is_auth_enabled_from_env", side_effect=self._read_auth_enabled_from_env):
-            auth.set_initial_password("passwd6")
+            auth.set_initial_password("passwd6pass")
             response = asyncio.run(
                 auth_endpoint.auth_update_settings(
                     self._build_request(),
@@ -428,12 +538,12 @@ class AuthApiTestCase(unittest.TestCase):
 
     def test_auth_settings_toggle_fails_when_secret_rotation_fails(self) -> None:
         with patch.object(auth, "_is_auth_enabled_from_env", side_effect=self._read_auth_enabled_from_env):
-            auth.set_initial_password("passwd6")
+            auth.set_initial_password("passwd6pass")
             with patch.object(auth_endpoint, "rotate_session_secret", return_value=False):
                 response = asyncio.run(
                     auth_endpoint.auth_update_settings(
                         self._build_request(),
-                        auth_endpoint.AuthSettingsRequest(authEnabled=False, currentPassword="passwd6"),
+                        auth_endpoint.AuthSettingsRequest(authEnabled=False, currentPassword="passwd6pass"),
                     )
                 )
 
@@ -443,11 +553,11 @@ class AuthApiTestCase(unittest.TestCase):
 
     def test_auth_settings_enable_with_existing_password_reuses_stored_password(self) -> None:
         with patch.object(auth, "_is_auth_enabled_from_env", side_effect=self._read_auth_enabled_from_env):
-            auth.set_initial_password("passwd6")
+            auth.set_initial_password("passwd6pass")
             disable_response = asyncio.run(
                 auth_endpoint.auth_update_settings(
                     self._build_request(),
-                    auth_endpoint.AuthSettingsRequest(authEnabled=False, currentPassword="passwd6"),
+                    auth_endpoint.AuthSettingsRequest(authEnabled=False, currentPassword="passwd6pass"),
                 )
             )
         self.assertEqual(disable_response.status_code, 200)
@@ -456,7 +566,7 @@ class AuthApiTestCase(unittest.TestCase):
             enable_response = asyncio.run(
                 auth_endpoint.auth_update_settings(
                     self._build_request(),
-                    auth_endpoint.AuthSettingsRequest(authEnabled=True, currentPassword="passwd6"),
+                    auth_endpoint.AuthSettingsRequest(authEnabled=True, currentPassword="passwd6pass"),
                 )
             )
 
@@ -468,11 +578,11 @@ class AuthApiTestCase(unittest.TestCase):
 
     def test_auth_settings_enable_with_existing_password_requires_current_password(self) -> None:
         with patch.object(auth, "_is_auth_enabled_from_env", side_effect=self._read_auth_enabled_from_env):
-            auth.set_initial_password("passwd6")
+            auth.set_initial_password("passwd6pass")
             disable_response = asyncio.run(
                 auth_endpoint.auth_update_settings(
                     self._build_request(),
-                    auth_endpoint.AuthSettingsRequest(authEnabled=False, currentPassword="passwd6"),
+                    auth_endpoint.AuthSettingsRequest(authEnabled=False, currentPassword="passwd6pass"),
                 )
             )
         self.assertEqual(disable_response.status_code, 200)
@@ -491,11 +601,11 @@ class AuthApiTestCase(unittest.TestCase):
 
     def test_auth_settings_enable_with_existing_password_rejects_wrong_current_password(self) -> None:
         with patch.object(auth, "_is_auth_enabled_from_env", side_effect=self._read_auth_enabled_from_env):
-            auth.set_initial_password("passwd6")
+            auth.set_initial_password("passwd6pass")
             disable_response = asyncio.run(
                 auth_endpoint.auth_update_settings(
                     self._build_request(),
-                    auth_endpoint.AuthSettingsRequest(authEnabled=False, currentPassword="passwd6"),
+                    auth_endpoint.AuthSettingsRequest(authEnabled=False, currentPassword="passwd6pass"),
                 )
             )
         self.assertEqual(disable_response.status_code, 200)
@@ -504,7 +614,7 @@ class AuthApiTestCase(unittest.TestCase):
             response = asyncio.run(
                 auth_endpoint.auth_update_settings(
                     self._build_request(),
-                    auth_endpoint.AuthSettingsRequest(authEnabled=True, currentPassword="wrongpass"),
+                    auth_endpoint.AuthSettingsRequest(authEnabled=True, currentPassword="wrongpass12"),
                 )
             )
 
@@ -537,11 +647,11 @@ class AuthApiTestCase(unittest.TestCase):
 
     def test_auth_settings_rejects_overwriting_existing_password(self) -> None:
         with patch.object(auth, "_is_auth_enabled_from_env", side_effect=self._read_auth_enabled_from_env):
-            auth.set_initial_password("passwd6")
+            auth.set_initial_password("passwd6pass")
             disable_response = asyncio.run(
                 auth_endpoint.auth_update_settings(
                     self._build_request(),
-                    auth_endpoint.AuthSettingsRequest(authEnabled=False, currentPassword="passwd6"),
+                    auth_endpoint.AuthSettingsRequest(authEnabled=False, currentPassword="passwd6pass"),
                 )
             )
             self.assertEqual(disable_response.status_code, 200)
@@ -552,8 +662,8 @@ class AuthApiTestCase(unittest.TestCase):
                     self._build_request(),
                     auth_endpoint.AuthSettingsRequest(
                         authEnabled=True,
-                        password="newpass123",
-                        passwordConfirm="newpass123",
+                        password="newpass12345",
+                        passwordConfirm="newpass12345",
                     ),
                 )
             )
@@ -572,8 +682,8 @@ class AuthApiTestCase(unittest.TestCase):
         )
         with patch.object(auth, "_is_auth_enabled_from_env", side_effect=self._read_auth_enabled_from_env):
             # 1. Setup an existing password, auth is currently disabled
-            auth.set_initial_password("passwd6")
-            
+            auth.set_initial_password("passwd6pass")
+
             # 2. Simulate the race condition:
             # The middleware let the request through because auth was supposedly False.
             # But just before the handler runs, another thread enables auth.

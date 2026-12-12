@@ -30,8 +30,8 @@ export const ChangePasswordCard: React.FC = () => {
       setError('请输入新密码');
       return;
     }
-    if (newPassword.length < 6) {
-      setError('新密码至少 6 位');
+    if (newPassword.length < 10) {
+      setError('新密码至少 10 位');
       return;
     }
     if (newPassword !== newPasswordConfirm) {
@@ -59,7 +59,7 @@ export const ChangePasswordCard: React.FC = () => {
   return (
     <SettingsSectionCard
       title="修改密码"
-      description="更新当前管理员登录密码。修改成功后，后续登录请使用新密码。"
+      description="更新当前登录账号的密码。修改成功后当前会话会失效，需要重新登录。"
     >
       <form onSubmit={handleSubmit} className="space-y-3">
         <div className="grid gap-4 md:grid-cols-2">
@@ -85,7 +85,7 @@ export const ChangePasswordCard: React.FC = () => {
               allowTogglePassword
               iconType="password"
               label="新密码"
-              hint="至少 6 位。"
+              hint="至少 10 位。"
               placeholder="输入新密码"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
@@ -116,7 +116,7 @@ export const ChangePasswordCard: React.FC = () => {
             : <SettingsAlert title="修改失败" message={error} variant="error" className="!mt-3" />
           : null}
         {success ? (
-          <SettingsAlert title="修改成功" message="管理员密码已更新。" variant="success" />
+          <SettingsAlert title="修改成功" message="密码已更新，请使用新密码重新登录。" variant="success" />
         ) : null}
 
         <Button type="submit" variant="primary" isLoading={isSubmitting}>

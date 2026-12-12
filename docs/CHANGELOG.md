@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [新功能] 多用户账号体系 P0：新增 `app_users` / `app_invites` / `user_model_settings` / `security_audit_log` 表，登录页支持用户名 + 一次性邀请码自助注册（`ALLOW_REGISTRATION` 默认关闭，等用户级隔离上线后再开启）；管理员新增 `/api/v1/admin/users`、`/api/v1/admin/invites` 接口，旧版 `.admin_password_hash` 自动迁移为 `admin` 账号且原密码继续有效。
+- [改进] 会话 Cookie 改为 `user_id.epoch.nonce.ts.signature`：退出登录、禁用账号、修改密码通过递增 `session_epoch` 立即失效该用户的全部会话，不再全局轮换 session secret 误伤其他用户。
+- [改进] 认证安全基线：PBKDF2 迭代提升到 210k 且哈希串携带迭代次数（登录时自动升级旧哈希），密码最短 10 位，登录按 IP + 用户名双维度限流，连续失败 5 次锁定 15 分钟，越权管理接口统一返回 404，安全审计写入 `security_audit_log` 并保留 90 天。
+- [新功能] 新增 `src/security/secrets_store.py`：用户 API Key 使用 Fernet 加密入库，密钥优先取 `APP_SECRET_KEY`，否则生成 `data/.app_secret_key`（0600）；接口与日志只输出掩码。
+- [文档] `docs/deployment/DEPLOY.md` / `DEPLOY_EN.md` 补充多用户初始化、`APP_SECRET_KEY`、`ALLOW_REGISTRATION` 与邀请码签发示例。
 - [改进] 消息面优先展示标题、影响和来源，切换消息不重载列表；信号预览收起评分拆解，候选池移除重复统计并保留异常提示及移动端入选理由。
 - [改进] Web「链路追踪」更名为「研究工作台」，保留原链接；优化窄屏历史、研究示例、风控前后判断、证据跳转、候选池降级提示和模拟盘布局，图表页面按需加载。
 - [修复] 区分历史读取与实时分析，防止过期响应覆盖所选报告；新会话清除上次问题和股票代码，模拟盘决策统计缺失时仍可阅读明细。

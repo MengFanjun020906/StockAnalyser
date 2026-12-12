@@ -87,8 +87,13 @@ compose 默认把 API、Neo4j、Ollama、PostgreSQL 的宿主机端口全部绑�
 `.env` 至少确认：
 
 ```bash
-# 启用 Web 登录（首次访问时在页面设置管理员密码）
+# 启用 Web 登录（首次访问时在页面初始化管理员账号，密码至少 10 位）
 ADMIN_AUTH_ENABLED=true
+# 用户 API Key 的 Fernet 加密密钥，必须固定保存；轮换会导致已保存的用户 Key 无法解密
+# 生成: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+APP_SECRET_KEY=替换为生成的密钥
+# 允许受邀用户自助注册（默认 false；请在用户级 API Key / 报告隔离上线后再开启）
+ALLOW_REGISTRATION=false
 CORS_ALLOW_ALL=false
 CORS_ORIGINS=https://你的域名
 # 单层可信反代下识别真实客户端 IP（登录限流需要）
@@ -104,6 +109,25 @@ AGENT_DAILY_SELECTION_NOTIFY=true
 # 影子账本：两本各 10 万初始资金，消费选股/单股分析产物，不碰真实持仓
 AGENT_PAPER_TRADING_ENABLED=true
 ```
+
+多用户模式（登录页支持用户名 + 邀请码注册）：
+
+- 管理员首次访问设置 `admin` 密码；旧版 `.admin_password_hash` 会自动迁移为 `app_users` 中的 admin，原密码继续有效。
+- 邀请码为一次性、默认 24 小时过期，仅保存 SHA-256 摘要，明文只在签发响应里出现一次。
+- 页面暂未提供管理入口时，可用 curl 签发邀请码：
+
+```bash
+curl -c cookies.txt -X POST https://stock.example.com/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"你的密码"}'
+
+curl -b cookies.txt -X POST https://stock.example.com/api/v1/admin/invites \
+  -H 'Content-Type: application/json' \
+  -d '{"note":"friend","ttlHours":24}'
+```
+
+- 用户、邀请码与审计接口：`GET /api/v1/admin/users`、`POST /api/v1/admin/users/{id}/active`、`GET/POST /api/v1/admin/invites`、`DELETE /api/v1/admin/invites/{id}`。
+- 退出登录、禁用账号、修改密码都会递增该用户的 `session_epoch`，已签发会话立即失效。
 
 Caddy 最小配置（域名解析到服务器后自动签发/续期证书）：
 

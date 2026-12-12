@@ -80,12 +80,37 @@ Browser → Caddy/Nginx (443, automatic HTTPS) → 127.0.0.1:8000
 Minimum `.env` settings:
 
 ```bash
+# Enable web login. First visit initializes the admin account (password >= 10 chars).
 ADMIN_AUTH_ENABLED=true
+# Fernet key used to encrypt per-user API keys. Keep it stable; rotating it breaks stored keys.
+# Generate: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+APP_SECRET_KEY=replace-with-generated-key
+# Allow invite-code self registration (default false; enable after per-user key isolation ships)
+ALLOW_REGISTRATION=false
 CORS_ALLOW_ALL=false
 CORS_ORIGINS=https://your-domain
 TRUST_X_FORWARDED_FOR=true
 SCHEDULE_RUN_IMMEDIATELY=false
 ```
+
+Multi-user mode:
+
+- The legacy `.admin_password_hash` file is migrated into the `app_users` table on first start; the old password keeps working.
+- Invite codes are single-use, expire after 24 hours by default, and are stored as SHA-256 digests only.
+- Until the admin UI ships, issue invites with curl:
+
+```bash
+curl -c cookies.txt -X POST https://stock.example.com/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"your-password"}'
+
+curl -b cookies.txt -X POST https://stock.example.com/api/v1/admin/invites \
+  -H 'Content-Type: application/json' \
+  -d '{"note":"friend","ttlHours":24}'
+```
+
+- Admin APIs: `GET /api/v1/admin/users`, `POST /api/v1/admin/users/{id}/active`, `GET/POST /api/v1/admin/invites`, `DELETE /api/v1/admin/invites/{id}`.
+- Logout, account disable and password change bump the user's `session_epoch`, invalidating issued sessions immediately.
 
 Caddy example:
 
