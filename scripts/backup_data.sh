@@ -59,6 +59,18 @@ if [ -n "$RESTORE_ARCHIVE" ]; then
     docker compose --env-file .env -f ./docker/docker-compose.yml stop analyzer sentinel server >/dev/null 2>&1 || true
     log "解压 $RESTORE_ARCHIVE -> $REPO_ROOT"
     tar -xzf "$RESTORE_ARCHIVE" --strip-components=1 -C "$REPO_ROOT"
+
+    if [ -f "$REPO_ROOT/postgres.sql.gz" ] && grep -q '^DATABASE_URL=postgresql' "$REPO_ROOT/.env"; then
+        PG_USER="$(grep '^POSTGRES_USER=' "$REPO_ROOT/.env" | tail -1 | cut -d= -f2-)"
+        PG_DB="$(grep '^POSTGRES_DB=' "$REPO_ROOT/.env" | tail -1 | cut -d= -f2-)"
+        log "恢复 PostgreSQL: ${PG_DB:-stockanalyser}"
+        gunzip -c "$REPO_ROOT/postgres.sql.gz" | \
+            docker compose --env-file .env -f ./docker/docker-compose.yml exec -T postgres \
+            psql -U "${PG_USER:-stockanalyser}" -d "${PG_DB:-stockanalyser}" >/dev/null \
+            || die "PostgreSQL 恢复失败"
+        rm -f "$REPO_ROOT/postgres.sql.gz"
+    fi
+
     log "恢复完成，启动服务……"
     docker compose --env-file .env -f ./docker/docker-compose.yml start analyzer sentinel server >/dev/null 2>&1 || true
     log "如使用 Neo4j，请确认图数据卷是否需要同步恢复（见 DEPLOY.md）"
@@ -99,6 +111,22 @@ if [ -f "$REPO_ROOT/.env" ]; then
     cp "$REPO_ROOT/.env" "$SNAPSHOT_DIR/.env"
     chmod 600 "$SNAPSHOT_DIR/.env"
     log "  .env"
+fi
+
+# 2b) PostgreSQL 主库（当 .env 配置了 DATABASE_URL=postgresql... 且容器在运行时）
+if [ -f "$REPO_ROOT/.env" ] && grep -q '^DATABASE_URL=postgresql' "$REPO_ROOT/.env"; then
+    PG_USER="$(grep '^POSTGRES_USER=' "$REPO_ROOT/.env" | tail -1 | cut -d= -f2-)"
+    PG_DB="$(grep '^POSTGRES_DB=' "$REPO_ROOT/.env" | tail -1 | cut -d= -f2-)"
+    PG_USER="${PG_USER:-stockanalyser}"
+    PG_DB="${PG_DB:-stockanalyser}"
+    if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx 'stock-postgres'; then
+        docker compose --env-file .env -f ./docker/docker-compose.yml exec -T postgres \
+            pg_dump --clean --if-exists -U "$PG_USER" "$PG_DB" | gzip > "$SNAPSHOT_DIR/postgres.sql.gz" \
+            || die "PostgreSQL 备份失败"
+        log "  postgres: $PG_DB"
+    else
+        log "  警告: DATABASE_URL 使用 PostgreSQL，但 stock-postgres 未运行，已跳过 PG 备份"
+    fi
 fi
 
 # 3) 可选报告（直接并入快照，恢复时随包还原）

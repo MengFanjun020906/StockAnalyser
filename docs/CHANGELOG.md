@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [chore] `.gitignore` 增加 `*.pem`、`*.key`、`*.p12`、`*.pfx`，防止 SSH/证书私钥误提交。
 - [新功能] 新增 `scripts/backup_data.sh`：用 `sqlite3 .backup` 在线备份 `data/*.db`、模拟盘账本与 `.env`，支持 `--with-reports`、保留期清理和 `--restore --force` 恢复，避免直接拷贝 WAL 文件导致不一致。
 - [文档] 部署文档默认改为「反向代理 + `ADMIN_AUTH_ENABLED=true`」访问方式，补充第三方子模块/数据迁移清单、4G 资源限制、备份恢复与不再直接开放 8000 的说明。
+- [新功能] 新增 `scripts/migrate_sqlite_to_postgres.py`：按 ORM metadata 在 PostgreSQL 建表、把 VARCHAR 列放宽为 TEXT（SQLite 不校验长度）、用 `COPY` 流式导入并重置序列，支持 `--dry-run`、`--max-rows`、`--copy-all`，可重复执行用于 SQLite 主库迁移到 PostgreSQL 主库。
+- [改进] Dockerfile 新增 `DEBIAN_MIRROR`、`PIP_INDEX_URL` 构建参数：国内服务器可用腾讯云 apt 镜像与清华 PyPI 源构建，默认仍走官方源，不影响 CI。
 
 - [新功能] 新增模拟盘只读展示页 `/paper-trading`：A/B 账本切换、总资产/今日收益/累计收益/超额收益/最大回撤/仓位、净值 vs 基准、持仓、成交与决策台账，30s/60s 轮询并显式标注盘中估值与结算状态。
 - [新功能] 新增只读接口 `GET /api/v1/paper-trading/{books,overview,positions,nav,trades,decisions}` 与 `GET /api/v1/market/indices/dashboard`（上证指数/深证成指/创业板指实时 + 分时 + 日 K，服务端短 TTL 缓存，数据源失败降级）。

@@ -12,6 +12,10 @@ env/
 .env.local
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
+*.pfx
 
 # 忽略 IDE / 版本控制
 .idea/

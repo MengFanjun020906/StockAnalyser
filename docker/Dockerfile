@@ -23,8 +23,21 @@ WORKDIR /app
 ENV TZ=Asia/Shanghai
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
+# 允许构建时切换 Debian / PyPI 镜像（国内服务器构建时传入镜像地址；默认保持官方源）
+ARG DEBIAN_MIRROR=deb.debian.org
+ARG PIP_INDEX_URL=https://pypi.org/simple
+
 # 安装系统依赖（wkhtmltopdf 含 wkhtmltoimage，用于 Markdown 转图片 Issue #289）
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN set -eux; \
+    if [ "$DEBIAN_MIRROR" != "deb.debian.org" ]; then \
+        if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+            sed -i "s|deb.debian.org|$DEBIAN_MIRROR|g" /etc/apt/sources.list.d/debian.sources; \
+        fi; \
+        if [ -f /etc/apt/sources.list ]; then \
+            sed -i "s|deb.debian.org|$DEBIAN_MIRROR|g" /etc/apt/sources.list; \
+        fi; \
+    fi; \
+    apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     curl \
     wkhtmltopdf \
@@ -39,7 +52,7 @@ COPY requirements.txt .
 COPY vendor/graphiti/ ./vendor/graphiti/
 
 # 安装 Python 依赖
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --index-url ${PIP_INDEX_URL} -r requirements.txt
 
 # 复制应用代码
 COPY *.py ./
