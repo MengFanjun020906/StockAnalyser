@@ -167,9 +167,6 @@ def run_paper_session(
         has_session_bar = db_session.execute(
             select(StockDaily.code).where(StockDaily.date == session_date).limit(1)
         ).first()
-        if has_session_bar is None:
-            return {"status": STATUS_NO_BAR, "book": book, "as_of": session_date.isoformat()}
-
         previous_nav = store.latest_nav_before(session_date)
         previous_date = date.fromisoformat(previous_nav["as_of"]) if previous_nav else None
         positions = _carry_positions(store, previous_date)
@@ -179,8 +176,14 @@ def run_paper_session(
         store.expire_plans(session_date)
         active_plans = store.active_plans(session_date)
         wanted = set(positions) | {plan["symbol"] for plan in active_plans}
-        session_bars = _load_bars(db_session, session_date, sorted(wanted))
-        if not session_bars:
+
+        # A book with nothing to price still gets a cash-only NAV row: otherwise
+        # an empty book never appears on the dashboard until its first trade.
+        if wanted and has_session_bar is None:
+            return {"status": STATUS_NO_BAR, "book": book, "as_of": session_date.isoformat()}
+
+        session_bars = _load_bars(db_session, session_date, sorted(wanted)) if wanted else {}
+        if not session_bars and wanted:
             return {"status": STATUS_NO_BAR, "book": book, "as_of": session_date.isoformat()}
 
         # Same-day rerun replaces, never appends: clear this session first.

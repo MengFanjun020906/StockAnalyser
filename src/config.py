@@ -779,6 +779,8 @@ class Config:
     graphiti_outbox_max_attempts: int = 5
     graphiti_outbox_retry_base_seconds: int = 30
     graphiti_outbox_job_timeout_seconds: int = 120
+    graphiti_outbox_max_backlog_age_days: float = 7.0
+    graphiti_outbox_timeout_max_attempts: int = 2
     graphiti_selection_search_timeout_seconds: float = 12.0
 
     # === Kronos K线形态配置 ===
@@ -1780,6 +1782,20 @@ class Config:
                 field_name='GRAPHITI_OUTBOX_JOB_TIMEOUT_SECONDS',
                 minimum=10,
                 maximum=600,
+            ),
+            graphiti_outbox_max_backlog_age_days=parse_env_float(
+                os.getenv('GRAPHITI_OUTBOX_MAX_BACKLOG_AGE_DAYS'),
+                7.0,
+                field_name='GRAPHITI_OUTBOX_MAX_BACKLOG_AGE_DAYS',
+                minimum=0.5,
+                maximum=90.0,
+            ),
+            graphiti_outbox_timeout_max_attempts=parse_env_int(
+                os.getenv('GRAPHITI_OUTBOX_TIMEOUT_MAX_ATTEMPTS'),
+                2,
+                field_name='GRAPHITI_OUTBOX_TIMEOUT_MAX_ATTEMPTS',
+                minimum=1,
+                maximum=20,
             ),
             graphiti_selection_search_timeout_seconds=parse_env_float(
                 os.getenv('GRAPHITI_SELECTION_SEARCH_TIMEOUT_SECONDS'),

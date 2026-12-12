@@ -374,6 +374,7 @@ class PaperTradingDashboardService:
             "total_return_pct": total_return_pct,
             "today_return": round(equity - day_base, 2),
             "today_return_pct": _pct(equity - day_base, day_base),
+            "return_base_as_of": previous.get("as_of") if previous else None,
             "benchmark_nav": round(benchmark_nav, 2) if benchmark_nav else None,
             "benchmark_return_pct": benchmark_return_pct,
             "excess_return_pct": excess_pct,
@@ -444,7 +445,10 @@ class PaperTradingDashboardService:
                 "items": [],
             }
 
-        as_of = navs[-1].get("as_of")
+        latest_nav = navs[-1]
+        as_of = latest_nav.get("as_of")
+        settled_cash = _num(latest_nav.get("cash")) or 0.0
+        settled_equity = _num(latest_nav.get("equity")) or 0.0
         rows = store.positions_on(as_of) if as_of else []
         symbols = [str(row["symbol"]) for row in rows]
         quotes = self._live_quotes(symbols)
@@ -464,6 +468,7 @@ class PaperTradingDashboardService:
             last_price = _num(row.get("last_price")) or avg_price
             current_price = live_price if live_price is not None else last_price
             market_value = round(quantity * current_price, 2)
+            settled_market_value = round(quantity * last_price, 2)
             cost = quantity * avg_price
             pnl = market_value - cost
             entry_as_of = entry_dates.get(str(row.get("decision_id") or ""))
@@ -478,6 +483,7 @@ class PaperTradingDashboardService:
                     "current_price": round(current_price, 3),
                     "price_source": "realtime" if live_price is not None else "close",
                     "market_value": market_value,
+                    "settled_market_value": settled_market_value,
                     "cost": round(cost, 2),
                     "unrealized_pnl": round(pnl, 2),
                     "unrealized_pnl_pct": _pct(pnl, cost),
@@ -493,8 +499,19 @@ class PaperTradingDashboardService:
             )
 
         total_value = sum(item["market_value"] for item in items)
+        total_settled_value = sum(item["settled_market_value"] for item in items)
+        # Display equity uses the same prices as the table, so the position
+        # weights and the overview "仓位" metric share one denominator.
+        equity = round(settled_cash + total_value, 2)
         for item in items:
-            item["weight_pct"] = _pct(item["market_value"], total_value)
+            item["weight_pct"] = _pct(item["market_value"], equity)
+        # A recomputed snapshot should match the settled NAV row; a mismatch
+        # means the ledger was written by something other than the runner.
+        nav_market_value = _num(latest_nav.get("market_value"))
+        settled_mismatch = bool(
+            nav_market_value is not None
+            and abs(round(total_settled_value, 2) - round(nav_market_value, 2)) > 0.01
+        )
 
         return {
             "enabled": True,
@@ -502,22 +519,33 @@ class PaperTradingDashboardService:
             "as_of": as_of,
             "market": self._phase,
             "items": items,
+            "cash": round(settled_cash, 2),
+            "equity": equity,
             "total_market_value": round(total_value, 2),
+            "settled_market_value": round(total_settled_value, 2),
+            "settled_equity": round(settled_equity, 2),
+            "nav_market_value": round(nav_market_value, 2) if nav_market_value is not None else None,
+            "settled_mismatch": settled_mismatch,
             "total_unrealized_pnl": round(sum(item["unrealized_pnl"] for item in items), 2),
+            "weight_basis": "equity",
+            "note": "仓位 = 展示市值 / 总资产（现金 + 展示市值）；settled_* 为最近一次收盘结算口径",
         }
 
     # ------------------------------------------------------------------
     # nav / trades / decisions
     # ------------------------------------------------------------------
-    def nav(self, book: Optional[str] = None) -> Dict[str, Any]:
+    def nav(self, book: Optional[str] = None, limit: int = 500) -> Dict[str, Any]:
         book = _normalize_book(book)
         store = self._open_store(book) if self.enabled else None
         if store is None:
             return {"enabled": self.enabled, "book": book, "initial_cash": None, "points": []}
 
         initial_cash = store.initial_cash() or self._initial_cash()
+        curve = store.nav_curve()
+        total = len(curve)
+        capped = max(1, min(int(limit or 500), 2000))
         points = []
-        for row in store.nav_curve():
+        for row in curve[-capped:]:
             equity = _num(row.get("equity")) or 0.0
             benchmark_nav = _num(row.get("benchmark_nav"))
             points.append(
@@ -538,6 +566,8 @@ class PaperTradingDashboardService:
             "enabled": True,
             "book": book,
             "initial_cash": round(initial_cash, 2),
+            "total_points": total,
+            "returned_points": len(points),
             "points": points,
         }
 
@@ -552,11 +582,11 @@ class PaperTradingDashboardService:
             "items": [_trade_row(item) for item in store.recent_trades(limit)],
         }
 
-    def decisions(self, book: Optional[str] = None) -> Dict[str, Any]:
+    def decisions(self, book: Optional[str] = None, limit: int = 500) -> Dict[str, Any]:
         book = _normalize_book(book)
         store = self._open_store(book) if self.enabled else None
         if store is None:
-            return {"enabled": self.enabled, "book": book, "items": []}
+            return {"enabled": self.enabled, "book": book, "items": [], "stats": None}
 
         items = []
         for row in sorted(store.list_decisions(), key=lambda item: item.get("entry_as_of") or "", reverse=True):
@@ -585,12 +615,16 @@ class PaperTradingDashboardService:
             )
         closed = [item for item in items if item["status"] == "closed"]
         wins = [item for item in closed if (item["realized_return"] or 0) > 0]
+        total = len(items)
+        capped = max(1, min(int(limit or 500), 2000))
         return {
             "enabled": True,
             "book": book,
-            "items": items,
+            "items": items[:capped],
+            "total_items": total,
+            "returned_items": min(total, capped),
             "stats": {
-                "total": len(items),
+                "total": total,
                 "open": sum(1 for item in items if item["status"] == "open"),
                 "closed": len(closed),
                 "win_count": len(wins),
@@ -661,17 +695,29 @@ RISK_CONFIG_KEYS = {
 }
 
 
-def update_risk_config(*, position_cap_pct: float, max_drawdown_pct: float) -> Dict[str, Any]:
-    """Persist the two risk knobs into the server `.env` and reload runtime config."""
+def update_risk_config(
+    *,
+    position_cap_pct: Optional[float] = None,
+    max_drawdown_pct: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Persist the provided risk knobs into the server `.env` and reload config.
+
+    A ``None`` field means "leave as-is": partial updates never zero out the
+    knob the caller did not send.
+    """
 
     from src.config import Config
     from src.core.config_manager import ConfigManager
 
     manager = ConfigManager()
-    updates = [
-        (RISK_CONFIG_KEYS["position_cap_pct"], _format_pct(position_cap_pct)),
-        (RISK_CONFIG_KEYS["max_drawdown_pct"], _format_pct(max_drawdown_pct)),
-    ]
+    updates = []
+    if position_cap_pct is not None:
+        updates.append((RISK_CONFIG_KEYS["position_cap_pct"], _format_pct(position_cap_pct)))
+    if max_drawdown_pct is not None:
+        updates.append((RISK_CONFIG_KEYS["max_drawdown_pct"], _format_pct(max_drawdown_pct)))
+    if not updates:
+        raise ValueError("no risk knob provided")
+
     updated_keys, _skipped, version = manager.apply_updates(
         updates=updates,
         sensitive_keys=set(),
@@ -693,6 +739,7 @@ def update_risk_config(*, position_cap_pct: float, max_drawdown_pct: float) -> D
         "updated_keys": updated_keys,
         "config_version": version,
         "env_file": str(manager.env_path),
+        "runtime_scope": "当前进程 .env 与 os.environ；多 worker / 容器重建需重启或挂载持久卷",
     }
 
 

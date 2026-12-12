@@ -177,7 +177,9 @@ const PositionsTable: React.FC<{ positions: PaperTradingPositionsResponse | null
             <th className="px-3 py-2.5 text-right">现价</th>
             <th className="px-3 py-2.5 text-right">市值</th>
             <th className="px-3 py-2.5 text-right">浮盈</th>
-            <th className="px-3 py-2.5 text-right">仓位</th>
+            <th className="px-3 py-2.5 text-right" title="占总资产（现金 + 持仓市值）的比例">
+              仓位
+            </th>
             <th className="px-3 py-2.5 text-right">止损 / 目标</th>
             <th className="px-3 py-2.5 text-right">持有</th>
           </tr>
@@ -202,7 +204,15 @@ const PositionsTable: React.FC<{ positions: PaperTradingPositionsResponse | null
                 </td>
                 <td className="px-3 py-2.5 text-right tabular-nums">{fmtPrice(item.avgPrice)}</td>
                 <td className="px-3 py-2.5 text-right tabular-nums">{fmtPrice(item.currentPrice)}</td>
-                <td className="px-3 py-2.5 text-right tabular-nums">{fmtMoney(item.marketValue)}</td>
+                <td className="px-3 py-2.5 text-right tabular-nums">
+                  {fmtMoney(item.marketValue)}
+                  {item.settledMarketValue != null &&
+                  Math.abs(item.settledMarketValue - item.marketValue) > 0.01 ? (
+                    <div className="text-[11px] text-muted-text">
+                      结算 {fmtMoney(item.settledMarketValue)}
+                    </div>
+                  ) : null}
+                </td>
                 <td
                   className={[
                     'px-3 py-2.5 text-right tabular-nums',
@@ -354,6 +364,10 @@ const PaperTradingPage: React.FC = () => {
   const [settleNotice, setSettleNotice] = useState<{ variant: 'success' | 'warning'; text: string } | null>(null);
   const [riskCap, setRiskCap] = useState('0');
   const [riskDrawdown, setRiskDrawdown] = useState('0');
+  const [riskBaseline, setRiskBaseline] = useState<{ cap: number; drawdown: number }>({
+    cap: 0,
+    drawdown: 0,
+  });
   const [savingRisk, setSavingRisk] = useState(false);
   const [riskNotice, setRiskNotice] = useState<{ variant: 'success' | 'warning'; text: string } | null>(null);
 
@@ -403,7 +417,9 @@ const PaperTradingPage: React.FC = () => {
     setSettling(true);
     try {
       const result = await paperTradingApi.settle();
-      setSettleNotice({ variant: result.status === 'ok' ? 'success' : 'warning', text: result.message });
+      // Only a full success is green; partial / refused settlements stay warning.
+      const succeeded = result.status === 'ok' && result.message.startsWith('已完成结算');
+      setSettleNotice({ variant: succeeded ? 'success' : 'warning', text: result.message });
       await Promise.all([loadAccount(), loadSlow()]);
     } catch (err) {
       setSettleNotice({ variant: 'warning', text: toApiErrorMessage(err, '触发结算失败，请稍后重试。') });
@@ -415,8 +431,11 @@ const PaperTradingPage: React.FC = () => {
   const loadRiskConfig = useCallback(async () => {
     try {
       const config = await paperTradingApi.getRiskConfig();
-      setRiskCap(String(config.positionCapPct ?? 0));
-      setRiskDrawdown(String(config.maxDrawdownPct ?? 0));
+      const cap = Number(config.positionCapPct ?? 0);
+      const drawdown = Number(config.maxDrawdownPct ?? 0);
+      setRiskCap(String(cap));
+      setRiskDrawdown(String(drawdown));
+      setRiskBaseline({ cap, drawdown });
     } catch (err) {
       console.warn('Risk config load failed:', err);
     }
@@ -430,9 +449,23 @@ const PaperTradingPage: React.FC = () => {
       setRiskNotice({ variant: 'warning', text: '请输入 0–100 之间的数值。' });
       return;
     }
+    // Only send what actually changed: the API treats omitted fields as
+    // "keep current", so a partial edit can never zero the other knob.
+    const payload: { positionCapPct?: number; maxDrawdownPct?: number } = {};
+    if (cap !== riskBaseline.cap) payload.positionCapPct = cap;
+    if (drawdown !== riskBaseline.drawdown) payload.maxDrawdownPct = drawdown;
+    if (payload.positionCapPct == null && payload.maxDrawdownPct == null) {
+      setRiskNotice({ variant: 'warning', text: '参数未变化，无需保存。' });
+      return;
+    }
     setSavingRisk(true);
     try {
-      await paperTradingApi.updateRiskConfig({ positionCapPct: cap, maxDrawdownPct: drawdown });
+      const saved = await paperTradingApi.updateRiskConfig(payload);
+      const nextCap = Number(saved.positionCapPct ?? cap);
+      const nextDrawdown = Number(saved.maxDrawdownPct ?? drawdown);
+      setRiskCap(String(nextCap));
+      setRiskDrawdown(String(nextDrawdown));
+      setRiskBaseline({ cap: nextCap, drawdown: nextDrawdown });
       setRiskNotice({ variant: 'success', text: '风控参数已写入服务器 .env，下次结算生效。' });
       await loadAccount();
     } catch (err) {
@@ -440,7 +473,7 @@ const PaperTradingPage: React.FC = () => {
     } finally {
       setSavingRisk(false);
     }
-  }, [riskCap, riskDrawdown, loadAccount]);
+  }, [riskCap, riskDrawdown, riskBaseline, loadAccount]);
 
   useEffect(() => {
     void loadAccount();
@@ -560,9 +593,13 @@ const PaperTradingPage: React.FC = () => {
           hint={intraday?.available ? '盘中估值不写入账本' : `结算日 ${overview?.asOf || '--'}`}
         />
         <Metric
-          label="今日收益"
+          label="区间收益"
           value={displayTodayReturn == null ? '--' : `¥ ${fmtMoney(displayTodayReturn)}`}
-          hint={fmtPct(displayTodayPct)}
+          hint={
+            overview?.account?.returnBaseAsOf
+              ? `较 ${overview.account.returnBaseAsOf} 结算 · ${fmtPct(displayTodayPct)}`
+              : `较本金 · ${fmtPct(displayTodayPct)}`
+          }
           tone={displayTodayPct}
         />
         <Metric
@@ -581,7 +618,7 @@ const PaperTradingPage: React.FC = () => {
         <Metric
           label="仓位"
           value={account && account.equity ? fmtPct((account.marketValue / account.equity) * 100) : '--'}
-          hint={account ? `现金 ¥ ${fmtMoney(account.cash)}` : '--'}
+          hint={account ? `现金 ¥ ${fmtMoney(account.cash)} · 结算口径` : '--'}
         />
       </div>
 
@@ -685,7 +722,13 @@ const PaperTradingPage: React.FC = () => {
         <NavChart nav={nav} />
       </SectionCard>
 
-      <SectionCard title="持仓" subtitle="Positions" description="现价在盘中取实时行情，收盘后取结算价。">
+      <SectionCard title="持仓" subtitle="Positions" description="现价在盘中取实时行情，收盘后取结算价；仓位按总资产计算。">
+        {positions?.settledMismatch ? (
+          <p className="mb-2 text-[11px] text-warning">
+            持仓重算市值（{fmtMoney(positions.settledMarketValue)}）与净值行记录的市值（
+            {fmtMoney(positions.navMarketValue)}）不一致，账本可能被外部写入。
+          </p>
+        ) : null}
         <PositionsTable positions={positions} />
       </SectionCard>
 

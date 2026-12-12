@@ -914,17 +914,21 @@ def _build_planner_trace(context: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def _trace_artifact_root() -> Path:
-    return Path(get_config().database_path).expanduser().resolve().parent / "agent_traces"
+    from src.agent.trace_artifacts import trace_root
+
+    return trace_root(get_config())
 
 
 def _safe_trace_session_dir_name(session_id: str) -> str:
-    safe_session = "".join(ch if ch.isalnum() or ch in ("-", "_") else "-" for ch in session_id).strip("-")
-    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    return f"{timestamp}-{safe_session or uuid.uuid4().hex}"
+    from src.agent.trace_artifacts import session_dir_name
+
+    return session_dir_name(session_id)
 
 
 def _safe_trace_session_suffix(session_id: str) -> str:
-    return "".join(ch if ch.isalnum() or ch in ("-", "_") else "-" for ch in session_id).strip("-")
+    from src.agent.trace_artifacts import safe_session_suffix
+
+    return safe_session_suffix(session_id)
 
 
 def _read_trace_json_file(path: Path, default: Any = None) -> Any:

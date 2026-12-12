@@ -404,6 +404,59 @@ def test_day_without_artifacts_only_records_nav(tmp_path, monkeypatch):
     assert store.trades_on(DAY) == []
 
 
+def test_empty_book_records_cash_nav_without_session_bars(tmp_path, monkeypatch):
+    """An empty book must still appear on the dashboard before its first trade."""
+
+    config = _config(tmp_path)
+    store = _store(tmp_path, "A")
+
+    class _NoBarSession(_FakeSession):
+        def first(self):
+            return None
+
+    class _NoBarDb:
+        def get_session(self):
+            return _NoBarSession()
+
+    _patch_session(monkeypatch, {})
+
+    result = runner.run_paper_session(
+        book="A", as_of=DAY, config=config, store=store, db=_NoBarDb(), write_report=False
+    )
+
+    assert result["status"] == "ok"
+    assert result["positions_count"] == 0
+    curve = store.nav_curve()
+    assert len(curve) == 1
+    assert curve[0]["equity"] == 100000.0
+    assert curve[0]["positions_count"] == 0
+
+
+def test_pending_plan_still_requires_a_bar(tmp_path, monkeypatch):
+    """Guard: a book with a live plan must not settle without a close price."""
+
+    config = _config(tmp_path)
+    store = _store(tmp_path, "B")
+    store.save_plans(DECISION_DAY, [_plan()])
+
+    class _NoBarSession(_FakeSession):
+        def first(self):
+            return None
+
+    class _NoBarDb:
+        def get_session(self):
+            return _NoBarSession()
+
+    _patch_session(monkeypatch, {})
+
+    result = runner.run_paper_session(
+        book="B", as_of=DAY, config=config, store=store, db=_NoBarDb(), write_report=False
+    )
+
+    assert result["status"] == runner.STATUS_NO_BAR
+    assert store.nav_curve() == []
+
+
 def test_same_day_rerun_overwrites_instead_of_appending(tmp_path, monkeypatch):
     config = _config(tmp_path)
     store = _store(tmp_path, "B")

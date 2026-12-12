@@ -56,6 +56,38 @@ class GraphitiOutboxRepository:
 
         return self.db._run_write_transaction("graphiti_outbox.enqueue", _write)
 
+    def expire_stale_backlog(self, *, max_age_days: float = 7.0) -> int:
+        """Dead-letter events older than ``max_age_days`` without calling the LLM.
+
+        A stopped scheduler accumulates news episodes; replaying them weeks
+        later costs tokens and writes stale facts into the graph.  Expiring them
+        here makes the guard independent of how long the worker was down.
+        """
+
+        days = max(0.1, float(max_age_days or 7.0))
+        now = datetime.now()
+        cutoff = now - timedelta(days=days)
+
+        def _write(session):
+            rows = session.execute(
+                select(GraphitiOutbox).where(
+                    GraphitiOutbox.status.in_(["pending", "retry"]),
+                    GraphitiOutbox.created_at < cutoff,
+                )
+            ).scalars().all()
+            for row in rows:
+                row.status = "dead"
+                row.completed_at = now
+                row.locked_at = None
+                row.updated_at = now
+                row.last_error = (
+                    f"stale_backlog_cleanup: created before {cutoff.isoformat(timespec='seconds')} "
+                    f"(max_age_days={days})"
+                )[:4000]
+            return len(rows)
+
+        return int(self.db._run_write_transaction("graphiti_outbox.expire_stale_backlog", _write))
+
     def claim_batch(self, *, limit: int = 10, stale_after_seconds: int = 900) -> List[Dict[str, Any]]:
         capped_limit = max(1, min(int(limit or 10), 100))
         now = datetime.now()
@@ -120,8 +152,20 @@ class GraphitiOutboxRepository:
         error: str,
         max_attempts: int = 5,
         retry_base_seconds: int = 30,
+        timeout_max_attempts: int = 2,
     ) -> str:
         now = datetime.now()
+        lowered = str(error or "").lower()
+        is_timeout = any(
+            marker in lowered for marker in ("timeout", "timed out", "deadline exceeded")
+        )
+        # Timeouts are expensive: the prompt was already billed, and retrying the
+        # same oversized episode usually times out again.  Fail fast on them.
+        effective_max = (
+            min(max(1, int(max_attempts or 1)), max(1, int(timeout_max_attempts or 1)))
+            if is_timeout
+            else max(1, int(max_attempts or 1))
+        )
 
         def _write(session):
             row = session.get(GraphitiOutbox, int(job_id))
@@ -131,7 +175,7 @@ class GraphitiOutboxRepository:
             row.last_error = str(error or "")[:4000]
             row.locked_at = None
             row.updated_at = now
-            if row.attempt_count >= max(1, int(max_attempts or 1)):
+            if row.attempt_count >= effective_max:
                 row.status = "dead"
                 row.completed_at = now
             else:

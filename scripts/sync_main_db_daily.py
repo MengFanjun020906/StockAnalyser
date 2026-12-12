@@ -362,6 +362,7 @@ def sync_main_db_daily(
     sequoia_db: Optional[Path] = None,
     client: Any = None,
     full_day_threshold: int = FULL_DAY_THRESHOLD,
+    candidate_dates: Optional[Sequence[str]] = None,
     logger: Callable[[str], None] = print,
 ) -> Dict[str, Any]:
     """Backfill missing whole-market sessions into the main DB. Never raises per day."""
@@ -394,7 +395,15 @@ def sync_main_db_daily(
     }
 
     try:
-        dates = resolve_candidate_dates(seq_path, lookback_sessions=lookback_sessions, target_date=target_date)
+        if candidate_dates:
+            # Callers that already know the trading calendar (the scheduler) pass
+            # the sessions explicitly: Sequoia's own dates can have holes, and a
+            # hole there must not hide the same hole in the main DB.
+            dates = sorted({str(day) for day in candidate_dates if day})
+            if target_date not in dates:
+                dates.append(target_date)
+        else:
+            dates = resolve_candidate_dates(seq_path, lookback_sessions=lookback_sessions, target_date=target_date)
     except Exception as exc:
         # The main-DB sync must not depend on the Sequoia DB being readable.
         logger(f"[WARN] 无法读取 Sequoia 交易日历（{exc}），本次只检查目标日 {target_date}")

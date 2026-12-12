@@ -86,6 +86,29 @@ pgrep -fl "main.py --schedule"
 
 若 label 已加载但进程未起来，用 `launchctl kickstart -k gui/$(id -u)/com.stockanalyser.schedule` 强制重启一次。
 
+### 排障：`spawn failed` / `last exit code = 78: EX_CONFIG`
+
+这是 launchd **没能把进程拉起来**（连 stdout 都没写一行），不是程序自身报错。本机 2026-11-30 ~ 12-11 的每日任务就是这么静默停摆的，表现为：
+
+```bash
+launchctl print gui/$(id -u)/com.stockanalyser.schedule | grep -E "state|last exit"
+# state = spawn scheduled
+# last exit code = 78: EX_CONFIG
+# job state = spawn failed
+```
+
+原因是 `logs/launchd-schedule.out.log` / `.err.log` 被加上了 TCC 的 `com.apple.macl` / `com.apple.provenance` 扩展属性（由带 TCC 授权的编辑器/终端创建或改写），launchd 打不开这两个文件就不再 spawn。
+
+修复：**删掉这两个日志文件，让 launchd 自己重建**，再 kickstart：
+
+```bash
+rm -f logs/launchd-schedule.out.log logs/launchd-schedule.err.log
+launchctl kickstart -k gui/$(id -u)/com.stockanalyser.schedule
+launchctl print gui/$(id -u)/com.stockanalyser.schedule | grep -E "state|pid"
+```
+
+不要用 `touch` 预创建这两个文件（`touch` 出来的文件会带 `com.apple.provenance`，同样会挡住 launchd）。需要保留历史日志就先 `mv` 成别的文件名再删除原文件，见第 6 节。
+
 ## 3. 停止（保留配置）
 
 ```bash
@@ -135,6 +158,31 @@ tail -n 3 data/factor_eval_cache/sector_flow_shadow_runs/$(date +%F).jsonl
 ```
 
 窗口内再出现 `[SectorFlowShadow]` 的采集结果行；同日重复触发是 `cache_hit=true`，不会重复请求东财。
+
+每日 18:00 的自动选股会同时产出两类落盘物：
+
+| 产物 | 路径 | 用途 |
+| --- | --- | --- |
+| 选股报告 | `reports/daily_selection_YYYYMMDD.md` | 通知渠道失败也能从磁盘找回 |
+| Trace 产物 | `data/agent_traces/<时间戳>-trace-daily-selection-YYYY-MM-DD/` | Web「链路追踪」可直接打开，`stock_selection.json` 会被模拟盘 ingest 消费 |
+
+### 全市场日线同步（`daily_bar_sync`）
+
+`--schedule` 进程还会注册一个每 30 分钟执行的后台任务，把主库 `stock_daily` 的缺口补齐，避免 18:00 结算因为「当日无日线」而返回 `no_bar`：
+
+- 候选交易日取自 `src/core/trading_calendar` 的最近 5 个已完成交易日，不依赖 Sequoia 库里的日期（Sequoia 漏跑的日子同样会补）；
+- 每个缺失日只调用一次 Tushare `daily(trade_date=...)`，`INSERT OR IGNORE` 不覆盖已有行；完整日只做两次 count 查询，不调 API；
+- 上游未发布时标记 `upstream_not_published`，30 分钟后自动重试；
+- 日志关键字：`[DailyBarSync] target=... 新增日线=... 待补交易日=...`；完整日的中间行降级为 DEBUG，不会刷屏。
+
+此前这一步只存在于手工的 `scripts/daily_run.sh` step 1b，漏跑一天就会让当晚结算全部 `no_bar`。
+
+日志里对应 `[DailySelection] 完成 ... report=... trace=...`，可直接用 grep 确认：
+
+```bash
+grep "\[DailySelection\] 完成" logs/launchd-schedule.out.log | tail -3
+ls -t data/agent_traces | head -5
+```
 
 启动后到注册行出现约有 20–30 秒延迟（首次导入 `src.services.*` 与 Agent 依赖较慢），属正常现象；`ls -l logs/` 中能同时看到 `stock_analysis_YYYYMMDD.log` 在增长。
 
