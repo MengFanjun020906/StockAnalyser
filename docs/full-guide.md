@@ -401,15 +401,16 @@ cp .env.example .env
 vim .env  # 填入 API Key 和配置
 
 # 3. 启动容器
-docker-compose -f ./docker/docker-compose.yml up -d server     # Web 服务模式（推荐，提供 API 与 WebUI）
-docker-compose -f ./docker/docker-compose.yml up -d analyzer   # 定时任务模式
-docker-compose -f ./docker/docker-compose.yml up -d            # 同时启动两种模式
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d server     # Web 服务模式（推荐，提供 API 与 WebUI）
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d analyzer   # 定时任务模式
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d            # 同时启动两种模式
 
 # 4. 访问 WebUI
-# http://localhost:8000
+# 默认只绑定 127.0.0.1:8000：本机用 SSH 隧道访问，服务器走 Caddy/Nginx 反代
+# ssh -L 8000:127.0.0.1:8000 user@服务器IP
 
 # 5. 查看日志
-docker-compose -f ./docker/docker-compose.yml logs -f server
+docker compose --env-file .env -f ./docker/docker-compose.yml logs -f server
 ```
 
 ### 直接拉官方镜像运行
@@ -917,6 +918,18 @@ PUSHOVER_API_TOKEN=your_api_token
 ---
 
 ## 高级功能
+
+### Web 研究工作台
+
+首页「研究工作台」沿用 `/agent-trace` 和原会话链接。点击研究示例只填入问题；点击「运行」才会发起分析。点击历史问题可直接阅读记录，「继续」会再次运行。窄屏默认收起历史，桌面端单独记忆折叠偏好。「清缓存」只清除本机历史副本，不删除服务端记录。
+
+「结论」优先展示风控允许的动作；有调整时对照原判断，执行方案另列。通过「阅读完整报告」查看正文，点击证据行进入对应分析步骤。会话编号、工具调用与 Token 统计位于「可观测」。候选池出现兜底或数据不完整提示时，请先核对来源和诊断信息，评分仅用于池内排序。
+
+「消息信号」按上海日期筛选，选择标题查看摘要、产业影响和来源。事件路径、图谱和当日质量统计按需展开；重建卡片和同步图谱在「数据维护」中。切换消息只重新读取详情和关联图谱。
+
+「信号预览」展示最近一根日线的收盘价及日期，不是实时报价。图下可展开评分拆解和行情来源；扫描失败会在顶部提示。「候选池」优先展示列表和异常提示，点击股票查看证据，运行说明移至「数据诊断」。
+
+模拟盘不产生真实委托。回撤状态显示在「风控设置」摘要中，展开后可修改参数；保存后下次结算生效。图表页首次访问时按需加载，若部署更新后提示资源加载失败，请刷新页面。
 
 ### 港股支持
 

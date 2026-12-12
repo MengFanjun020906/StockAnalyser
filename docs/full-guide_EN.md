@@ -359,15 +359,16 @@ cp .env.example .env
 vim .env  # Fill in API Keys and configuration
 
 # 3. Start container
-docker-compose -f ./docker/docker-compose.yml up -d server     # Web service mode (recommended, provides API & WebUI)
-docker-compose -f ./docker/docker-compose.yml up -d analyzer   # Scheduled task mode
-docker-compose -f ./docker/docker-compose.yml up -d            # Start both modes
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d server     # Web service mode (recommended, provides API & WebUI)
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d analyzer   # Scheduled task mode
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d            # Start both modes
 
 # 4. Access WebUI
-# http://localhost:8000
+# Port 8000 is bound to 127.0.0.1 only; use an SSH tunnel locally, or Caddy/Nginx on a server
+# ssh -L 8000:127.0.0.1:8000 user@server-ip
 
 # 5. View logs
-docker-compose -f ./docker/docker-compose.yml logs -f server
+docker compose --env-file .env -f ./docker/docker-compose.yml logs -f server
 ```
 
 ### Run Official Images Directly
@@ -405,9 +406,9 @@ For pinned deployments or easier rollback, replace `latest` with a concrete vers
 
 | Command | Description | Port |
 |------|------|------|
-| `docker-compose -f ./docker/docker-compose.yml up -d server` | Web service mode, provides API & WebUI | 8000 |
-| `docker-compose -f ./docker/docker-compose.yml up -d analyzer` | Scheduled task mode, daily auto execution | - |
-| `docker-compose -f ./docker/docker-compose.yml up -d` | Start both modes simultaneously | 8000 |
+| `docker compose --env-file .env -f ./docker/docker-compose.yml up -d server` | Web service mode, provides API & WebUI (127.0.0.1 only) | 8000 |
+| `docker compose --env-file .env -f ./docker/docker-compose.yml up -d analyzer` | Scheduled task mode, daily auto execution | - |
+| `docker compose --env-file .env -f ./docker/docker-compose.yml up -d` | Start both modes simultaneously | 8000 |
 
 ### Docker Compose Configuration
 
@@ -477,11 +478,11 @@ docker-compose -f ./docker/docker-compose.yml ps
 docker-compose -f ./docker/docker-compose.yml logs -f server
 
 # Stop services
-docker-compose -f ./docker/docker-compose.yml down
+docker compose --env-file .env -f ./docker/docker-compose.yml down
 
 # Rebuild image (after code update)
-docker-compose -f ./docker/docker-compose.yml build --no-cache
-docker-compose -f ./docker/docker-compose.yml up -d server
+docker compose --env-file .env -f ./docker/docker-compose.yml build --no-cache
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d server
 ```
 
 ### Manual Image Build
@@ -774,6 +775,18 @@ System defaults to AkShare (free), also supports other data sources:
 ---
 
 ## Advanced Features
+
+### Web research workspace
+
+The research workspace keeps `/agent-trace` and existing session links. Selecting an example fills the editor without running an analysis. Select a past question to read it, or choose Continue to run it again. Small screens start with history collapsed, independently of the desktop preference. Clearing the local cache does not delete server records.
+
+The verdict shows the action allowed by risk controls when available, separately from the original judgment and execution plan. Open the full report or select an evidence row to inspect the corresponding step. Session IDs, tool calls and token counts are in the observability tab. Check sources and diagnostics when a candidate pool is incomplete or uses fallback data. Scores only rank candidates within that pool.
+
+News Signals uses the Shanghai calendar date. Select a headline to read the summary, industry impact and sources. Expand event paths, related signals and daily diagnostics as needed. Rebuilding cards and syncing the graph are under Data Maintenance. Switching headlines reloads only the detail and graph.
+
+Signal Preview displays the latest daily bar’s close and date, not a live quote. Expand the breakdown below the chart for score components and sources. Failed scans appear at the top. The candidate pool prioritizes the list and warnings; select a stock for evidence or open diagnostics for run details.
+
+Paper trading does not place real orders. Expand the risk settings summary to edit limits; changes take effect at the next settlement. Chart pages load on demand. Refresh the page if assets fail to load after a deployment.
 
 ### Hong Kong Stock Support
 

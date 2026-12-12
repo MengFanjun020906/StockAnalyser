@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [改进] 消息面优先展示标题、影响和来源，切换消息不重载列表；信号预览收起评分拆解，候选池移除重复统计并保留异常提示及移动端入选理由。
+- [改进] Web「链路追踪」更名为「研究工作台」，保留原链接；优化窄屏历史、研究示例、风控前后判断、证据跳转、候选池降级提示和模拟盘布局，图表页面按需加载。
+- [修复] 区分历史读取与实时分析，防止过期响应覆盖所选报告；新会话清除上次问题和股票代码，模拟盘决策统计缺失时仍可阅读明细。
+- [修复] Docker 健康检查改为真实探测 `${API_PORT}/api/health`，API 异常时容器不再被误标为 healthy；`analyzer` / `sentinel` 未监听 HTTP，compose 中显式禁用健康检查。
+- [改进] Docker Compose 安全默认值：API、Neo4j、Ollama、PostgreSQL 的宿主机端口统一绑定 `127.0.0.1`，公网访问走 Caddy/Nginx 反代；新增 `API_BIND_HOST`、`ANALYZER_MEMORY_LIMIT`、`SERVER_MEMORY_LIMIT`、`SENTINEL_MEMORY_LIMIT`、`NEO4J_HEAP_*`、`NEO4J_PAGECACHE`、`GRAPHITI_EMBEDDING_API_BASE_URL`（远程 embedding，便于 4G 机器不跑本地 Ollama）等可配置项。
+- [改进] Docker Compose 补齐本机能力目录挂载：`vendor/Sequoia-X`（读写，日更写入候选行情库）、`vendor/alphasift`、`vendor/Kronos`、`vendor/openInvest`（只读），避免容器内选股/新闻能力静默降级。
+- [改进] 收紧 `.dockerignore`：排除 `.env`、`data/`、`logs/`、`reports/`、`.cache/`、SQLite 文件、前端依赖与其他无关第三方目录，减小构建上下文并避免密钥/真实数据进入镜像。
+- [chore] `.gitignore` 增加 `*.pem`、`*.key`、`*.p12`、`*.pfx`，防止 SSH/证书私钥误提交。
+- [新功能] 新增 `scripts/backup_data.sh`：用 `sqlite3 .backup` 在线备份 `data/*.db`、模拟盘账本与 `.env`，支持 `--with-reports`、保留期清理和 `--restore --force` 恢复，避免直接拷贝 WAL 文件导致不一致。
+- [文档] 部署文档默认改为「反向代理 + `ADMIN_AUTH_ENABLED=true`」访问方式，补充第三方子模块/数据迁移清单、4G 资源限制、备份恢复与不再直接开放 8000 的说明。
+
 - [新功能] 新增模拟盘只读展示页 `/paper-trading`：A/B 账本切换、总资产/今日收益/累计收益/超额收益/最大回撤/仓位、净值 vs 基准、持仓、成交与决策台账，30s/60s 轮询并显式标注盘中估值与结算状态。
 - [新功能] 新增只读接口 `GET /api/v1/paper-trading/{books,overview,positions,nav,trades,decisions}` 与 `GET /api/v1/market/indices/dashboard`（上证指数/深证成指/创业板指实时 + 分时 + 日 K，服务端短 TTL 缓存，数据源失败降级）。
 - [新功能] 新增 `POST /api/v1/paper-trading/settle` 与页面「立即执行首次结算」按钮：账本未初始化时可在页面一键跑一次入账 + 收盘结算（同日幂等、并发返回 409），无需 SSH 手动执行脚本。

@@ -45,31 +45,54 @@ vim .env  # 填入真实的 API Key 等配置
 ### 3. 一键启动
 
 ```bash
-# 构建并启动（定时分析 + 消息哨兵 + Web 界面服务）
-docker-compose -f ./docker/docker-compose.yml up -d
+# 初始化第三方子模块（Sequoia-X / alphasift / graphiti）
+git submodule update --init --recursive
 
-# 如启用 Graphiti，需同时启动 Neo4j 与 Ollama（首次需拉取模型）
-docker-compose -f ./docker/docker-compose.yml --profile graphiti up -d
-docker exec stock-graphiti-ollama ollama pull qwen3:8b
+# 构建并启动（定时分析 + 消息哨兵 + Web 界面服务）
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d
+
+# 如启用 Graphiti：Neo4j 必启；embedding 二选一
+docker compose --env-file .env -f ./docker/docker-compose.yml --profile graphiti up -d neo4j
+
+# 方案 A（推荐，4G 机器）：远程 embedding，不启动 Ollama
+# .env 配置 GRAPHITI_EMBEDDING_MODEL=openai/embedding-3
+#          GRAPHITI_EMBEDDING_BASE_URL=https://open.bigmodel.cn/api/paas/v4
+#          GRAPHITI_EMBEDDING_API_BASE_URL=https://open.bigmodel.cn/api/paas/v4   # 容器内实际使用值
+#          GRAPHITI_EMBEDDING_API_KEY=<GLM_KEY>
+
+# 方案 B（8G+ 机器）：本地 Ollama embedding
+docker compose --env-file .env -f ./docker/docker-compose.yml --profile graphiti up -d ollama
 docker exec stock-graphiti-ollama ollama pull mxbai-embed-large
 
 # 查看日志
-docker-compose -f ./docker/docker-compose.yml logs -f
+docker compose --env-file .env -f ./docker/docker-compose.yml logs -f
 
 # 查看运行状态
-docker-compose -f ./docker/docker-compose.yml ps
+docker compose --env-file .env -f ./docker/docker-compose.yml ps
 ```
 
 `analyzer` 负责每日分析与后台任务；`sentinel` 是独立消息哨兵进程（compose 已给
 analyzer 设置 `NEWS_EVENT_SENTINEL_ENABLED=false`，避免重复推送；哨兵进程本身是否
-运行由 `sentinel` 服务启停控制，不读取该开关）；`server` 只提供 Web/API。需要对公网
-开放时，务必先启用管理员登录并配置反向代理：
+运行由 `sentinel` 服务启停控制，不读取该开关）；`server` 只提供 Web/API。
+
+#### 3.1 访问安全（必读）
+
+compose 默认把 API、Neo4j、Ollama、PostgreSQL 的宿主机端口全部绑定在 `127.0.0.1`，
+不会直接暴露公网。正确访问方式是「反向代理 + 登录认证」：
+
+```text
+浏览器 → Caddy/Nginx (443, 自动 HTTPS) → 127.0.0.1:8000
+```
+
+`.env` 至少确认：
 
 ```bash
-# .env
+# 启用 Web 登录（首次访问时在页面设置管理员密码）
 ADMIN_AUTH_ENABLED=true
 CORS_ALLOW_ALL=false
 CORS_ORIGINS=https://你的域名
+# 单层可信反代下识别真实客户端 IP（登录限流需要）
+TRUST_X_FORWARDED_FOR=true
 # 服务器上推荐关闭“启动即分析”，避免重启触发全量任务
 SCHEDULE_RUN_IMMEDIATELY=false
 # 定时任务也走 Agent 链路（含确定性价格计划）
@@ -82,6 +105,61 @@ AGENT_DAILY_SELECTION_NOTIFY=true
 AGENT_PAPER_TRADING_ENABLED=true
 ```
 
+Caddy 最小配置（域名解析到服务器后自动签发/续期证书）：
+
+```caddyfile
+stock.example.com {
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+调试阶段如果暂时没有域名，用 SSH 隧道访问，不要对公网开放 8000：
+
+```bash
+ssh -L 8000:127.0.0.1:8000 user@服务器IP
+# 本机浏览器打开 http://127.0.0.1:8000
+```
+
+只有在本机联调、且确认防火墙只允许可信来源时，才临时设置
+`API_BIND_HOST=0.0.0.0`。
+
+#### 3.2 第三方能力目录与数据迁移
+
+镜像内只包含业务代码和 graphiti 包；以下本机能力通过 compose 只读/读写挂载复用，
+部署时必须存在，否则相关能力会静默降级：
+
+| 目录 | 容器内路径 | 用途 | 来源 / 挂载方式 |
+|---|---|---|---|
+| `vendor/Sequoia-X` | `/app/vendor/Sequoia-X` | 候选池行情库 `data/sequoia_v2.db`、策略脚本 | git 子模块；读写（日更会写入） |
+| `vendor/alphasift` | `/app/vendor/alphasift` | AlphaSift YAML 策略目录 | git 子模块；只读 |
+| `vendor/Kronos` | `/app/vendor/Kronos` | Kronos 模型代码（需额外 torch，4G 机器不建议开启） | 非子模块，需从本机 rsync 上传；只读 |
+| `vendor/openInvest` | `/app/vendor/openInvest` | ticker 关联新闻适配器 | 非子模块且被 .gitignore 排除，需从本机 rsync 上传；只读 |
+
+`git submodule update --init --recursive` 只能拉取 Sequoia-X / alphasift / graphiti。
+Kronos 和 openInvest 需要单独上传；缺失时对应能力会降级（Kronos 关闭、新闻回退
+yfinance），不会导致服务启动失败。部署后用下面的命令确认目录非空：
+
+```bash
+ls vendor/Sequoia-X/data/sequoia_v2.db vendor/alphasift/alphasift/strategies
+ls vendor/Kronos vendor/openInvest
+```
+
+迁移本机数据时至少包含：
+
+```bash
+data/stock_analysis.db            # 主库（行情、新闻、候选池、决策记录）
+data/adj_factors.db               # 复权因子
+data/fundamental_candidates.db    # 基本面候选快照
+data/agent_candidate_pool.db      # 候选池运行记录（若启用独立路径）
+data/paper_trading/a.db           # 影子账本 A
+data/paper_trading/b.db           # 影子账本 B
+vendor/Sequoia-X/data/sequoia_v2.db
+reports/                          # 历史报告（可选）
+```
+
+Neo4j 图数据不建议跨 embedding 模型迁移：服务器上直接用 SQLite 中的新闻卡片重建，
+确定性边可重放，只有 LLM 抽取的 episode 需要重新入图。
+
 全市场日线、复权因子、财务快照和新闻维护不在 `--schedule` 内，建议宿主机 cron
 在每个交易日收盘后执行（需早于 18:00 的每日分析）：
 
@@ -90,31 +168,31 @@ AGENT_PAPER_TRADING_ENABLED=true
 30 16 * * 1-5 cd /opt/stock-analyzer && docker exec stock-analyzer bash /app/scripts/daily_run.sh >> logs/daily_run.log 2>&1
 ```
 
-`daily_run.sh` 幂等且支持断点续跑；上游尚未发布当日数据时会告警并在下次运行自动补齐。
+`daily_run.sh` 幂等且支持断点续跑，覆盖 Sequoia 行情、主库全市场日线、指数基准、
+财务快照、新闻信号和 Seed Pool 质量评估；上游尚未发布当日数据时会告警并在下次运行
+自动补齐。
 
-启动成功后，在浏览器输入 `http://服务器公网IP:8000` 即可打开 Web 管理界面。如果打不开，记得先在云服务器控制台的「安全组」里放行 8000 端口。
-
-> 不知道怎么访问？→ [云服务器 Web 界面访问指南](./deploy-webui-cloud.md)
+Web 界面统一通过上面的反向代理访问；未配置域名时按 3.1 的 SSH 隧道方式调试。
 
 ### 4. 常用管理命令
 
 ```bash
 # 停止服务
-docker-compose -f ./docker/docker-compose.yml down
+docker compose --env-file .env -f ./docker/docker-compose.yml down
 
 # 重启服务
-docker-compose -f ./docker/docker-compose.yml restart
+docker compose --env-file .env -f ./docker/docker-compose.yml restart
 
 # 更新代码后重新部署
 git pull
-docker-compose -f ./docker/docker-compose.yml build --no-cache
-docker-compose -f ./docker/docker-compose.yml up -d
+docker compose --env-file .env -f ./docker/docker-compose.yml build --no-cache
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d
 
 # 进入容器调试
-docker-compose -f ./docker/docker-compose.yml exec stock-analyzer bash
+docker compose --env-file .env -f ./docker/docker-compose.yml exec stock-analyzer bash
 
 # 手动执行一次分析
-docker-compose -f ./docker/docker-compose.yml exec stock-analyzer python main.py --no-notify
+docker compose --env-file .env -f ./docker/docker-compose.yml exec stock-analyzer python main.py --no-notify
 ```
 
 ### 5. 数据持久化
@@ -143,7 +221,7 @@ AGENT_FUNDAMENTAL_CANDIDATE_DB_PATH=./data/fundamental_candidates.db
 2. 启动时带上 `postgres` profile：
 
 ```bash
-docker-compose -f ./docker/docker-compose.yml --profile postgres up -d
+docker compose --env-file .env -f ./docker/docker-compose.yml --profile postgres up -d
 ```
 
 3. 说明：
@@ -308,7 +386,7 @@ os.environ["https_proxy"] = "http://your-proxy:port"
 
 ```bash
 # Docker 方式
-docker-compose -f ./docker/docker-compose.yml logs -f --tail=100
+docker compose --env-file .env -f ./docker/docker-compose.yml logs -f --tail=100
 
 # 直接部署
 tail -f /opt/stock-analyzer/logs/stock_analysis_*.log
@@ -334,6 +412,22 @@ find /opt/stock-analyzer/logs -mtime +7 -delete
 find /opt/stock-analyzer/reports -mtime +30 -delete
 ```
 
+### 备份与恢复
+
+```bash
+# 每日 17:00 备份（crontab，早于 18:00 分析任务）
+0 17 * * 1-5 cd /opt/stock-analyzer && bash scripts/backup_data.sh >> logs/backup.log 2>&1
+
+# 备份内容：data/*.db、data/paper_trading/*.db、vendor/Sequoia-X/data/*.db、.env；--with-reports 追加 reports/
+# 默认保留 14 天，可用 BACKUP_RETENTION_DAYS 调整
+
+# 恢复（会覆盖 data/ 与 .env，需显式 --force）
+bash scripts/backup_data.sh --restore backups/stockanalyser_xxx.tar.gz --force
+```
+
+备份使用 `sqlite3 .backup` 在线快照，WAL 模式下无需停服，避免直接拷贝
+`*.db-wal` 导致数据不一致。
+
 ---
 
 ## ❓ 常见问题
@@ -342,7 +436,20 @@ find /opt/stock-analyzer/reports -mtime +30 -delete
 
 ```bash
 # 清理缓存重新构建
-docker-compose -f ./docker/docker-compose.yml build --no-cache
+docker compose --env-file .env -f ./docker/docker-compose.yml build --no-cache
+```
+
+若卡在 `FROM node:20-slim` / `python:3.11-slim-bookworm` 拉取阶段，是国内访问 Docker Hub
+的问题，不是项目配置问题。给 Docker 配置镜像加速后重试（腾讯云主机可用内网镜像源）：
+
+```bash
+sudo mkdir -p /etc/docker
+sudo tee /etc/docker/daemon.json >/dev/null <<'EOF'
+{
+  "registry-mirrors": ["https://mirror.ccs.tencentyun.com"]
+}
+EOF
+sudo systemctl daemon-reload && sudo systemctl restart docker
 ```
 
 ### 2. API 访问超时
@@ -358,13 +465,19 @@ rm /opt/stock-analyzer/data/*.lock
 
 ### 4. 内存不足
 
-调整 `docker-compose.yml` 中的内存限制：
-```yaml
-deploy:
-  resources:
-    limits:
-      memory: 1G
+compose 已把内存上限做成可配置项，按机器规格在 `.env` 调整：
+
+```bash
+ANALYZER_MEMORY_LIMIT=2g    # 4G 机器建议 2g；8G 机器可放宽到 4g
+SERVER_MEMORY_LIMIT=1g
+SENTINEL_MEMORY_LIMIT=768m
+# Neo4j（4G 机器默认 512m 堆 + 256m 页缓存）
+NEO4J_HEAP_MAX=512m
+NEO4J_PAGECACHE=256m
 ```
+
+4G 机器请同时确认已配置 2G swap，否则分析 + Graphiti 入库撞在一起仍可能 OOM。
+容器被 OOM 杀掉可用 `docker inspect stock-analyzer --format '{{.State.OOMKilled}}'` 确认。
 
 ### 5. WebUI 打开后 UI 元素异常变大 / 布局错乱
 
@@ -376,9 +489,9 @@ deploy:
 
 - **Docker 部署**：执行以下命令重新构建镜像（确保前端已正确打包进镜像）：
   ```bash
-  docker-compose -f ./docker/docker-compose.yml down
-  docker-compose -f ./docker/docker-compose.yml build --no-cache
-  docker-compose -f ./docker/docker-compose.yml up -d
+  docker compose --env-file .env -f ./docker/docker-compose.yml down
+  docker compose --env-file .env -f ./docker/docker-compose.yml build --no-cache
+  docker compose --env-file .env -f ./docker/docker-compose.yml up -d
   ```
   构建完成后刷新浏览器缓存（`Ctrl+Shift+R`）再访问。
 
@@ -400,20 +513,24 @@ deploy:
 
 ## 🔄 快速迁移
 
-从一台服务器迁移到另一台：
+从一台服务器迁移到另一台（SQLite 在线备份，含 WAL 一致性）：
 
 ```bash
-# 源服务器：打包
+# 源服务器：备份（默认包含 data/ 下所有 SQLite 与 .env）
 cd /opt/stock-analyzer
-tar -czvf stock-analyzer-backup.tar.gz .env data/ logs/ reports/
+bash scripts/backup_data.sh --with-reports
+ls -lh backups/stockanalyser_*.tar.gz
 
-# 目标服务器：部署
-mkdir -p /opt/stock-analyzer
+# 目标服务器：部署代码后恢复
+git clone <your-repo-url> /opt/stock-analyzer
 cd /opt/stock-analyzer
-git clone <your-repo-url> .
-tar -xzvf stock-analyzer-backup.tar.gz
-docker-compose -f ./docker/docker-compose.yml up -d
+cp /path/to/stockanalyser_xxx.tar.gz backups/
+bash scripts/backup_data.sh --restore backups/stockanalyser_xxx.tar.gz --force
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d
 ```
+
+`vendor/Sequoia-X/data/sequoia_v2.db`、`data/paper_trading/*.db` 会自动包含在备份中；
+Neo4j 图数据按 3.2 的说明重建或单独迁移 `neo4j_data` 卷。
 
 ---
 

@@ -1,13 +1,15 @@
 # ===================================
 # StockAnalyser - Docker Compose
 # ===================================
-# 
-# 使用方式:
-#   全量模式: docker-compose -f ./docker/docker-compose.yml up -d
-#   FastAPI模式: docker-compose -f ./docker/docker-compose.yml up -d server
-#   同时启动: docker-compose -f ./docker/docker-compose.yml up -d analyzer sentinel server
-#   Graphiti/Neo4j/Ollama: docker-compose -f ./docker/docker-compose.yml --profile graphiti up -d neo4j ollama
-#   PostgreSQL: 在 .env 设置 DATABASE_URL 后，docker-compose -f ./docker/docker-compose.yml --profile postgres up -d
+#
+# 使用方式（在仓库根目录执行，--env-file 让 compose 读取根目录 .env 做端口等插值）:
+#   全量模式: docker compose --env-file .env -f ./docker/docker-compose.yml up -d
+#   同时启动: docker compose --env-file .env -f ./docker/docker-compose.yml up -d analyzer sentinel server
+#   Graphiti: docker compose --env-file .env -f ./docker/docker-compose.yml --profile graphiti up -d neo4j
+#   PostgreSQL: 在 .env 设置 DATABASE_URL 后加 --profile postgres
+#
+# 安全默认值：所有宿主机端口只绑定 127.0.0.1，公网访问统一走 Caddy/Nginx 反代。
+# 仅在本机开发调试时才设置 API_BIND_HOST=0.0.0.0。
 
 name: stockanalyser
 version: '3.8'
@@ -28,31 +30,21 @@ x-common: &common
     - ../reports:/app/reports
     - ../.env:/app/.env
     - ../strategies:/app/strategies:ro
-    # 如需覆盖前端静态资源，可挂载本地 static 目录
-    # - ../static:/app/static:ro
+    # 本机已有的第三方能力目录，容器内复用；未初始化子模块时需先 git submodule update
+    - ../vendor/Sequoia-X:/app/vendor/Sequoia-X
+    - ../vendor/alphasift:/app/vendor/alphasift:ro
+    - ../vendor/Kronos:/app/vendor/Kronos:ro
+    - ../vendor/openInvest:/app/vendor/openInvest:ro
 
   environment:
     - TZ=Asia/Shanghai
-
-    # Web/API service bind address (must be 0.0.0.0 inside container)
     - WEBUI_HOST=0.0.0.0
-    # API_PORT 从 .env 文件读取，无需在此硬编码
 
-    # 代理设置（如果需要）
-    # - http_proxy=http://host.docker.internal:10809
-    # - https_proxy=http://host.docker.internal:10809
   logging:
     driver: "json-file"
     options:
       max-size: "10m"
       max-file: "3"
-  # 资源限制
-  deploy:
-    resources:
-      limits:
-        memory: 512M
-      reservations:
-        memory: 256M
 
 services:
   neo4j:
@@ -62,11 +54,15 @@ services:
       - graphiti
     restart: unless-stopped
     ports:
-      - "7474:7474"
-      - "7687:7687"
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
     environment:
       - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:-changeme}
       - NEO4J_PLUGINS=["apoc"]
+      # 4G 机器按此限制堆与页缓存；8G 以上可通过 .env 调大
+      - NEO4J_server_memory_heap_initial__size=${NEO4J_HEAP_INITIAL:-256m}
+      - NEO4J_server_memory_heap_max__size=${NEO4J_HEAP_MAX:-512m}
+      - NEO4J_server_memory_pagecache_size=${NEO4J_PAGECACHE:-256m}
     volumes:
       - neo4j_data:/data
       - neo4j_logs:/logs
@@ -78,7 +74,7 @@ services:
       - graphiti
     restart: unless-stopped
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollama_data:/root/.ollama
 
@@ -96,7 +92,7 @@ services:
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-changeme}
       - TZ=Asia/Shanghai
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -105,10 +101,12 @@ services:
       timeout: 5s
       retries: 10
 
-  # 定时任务模式
+  # 定时任务模式（无 HTTP，禁用镜像健康检查）
   analyzer:
     <<: *common
     container_name: stock-analyzer
+    healthcheck:
+      disable: true
     environment:
       - TZ=Asia/Shanghai
       - WEBUI_HOST=0.0.0.0
@@ -117,13 +115,29 @@ services:
       # Graphiti 容器内地址（需 --profile graphiti 启动 neo4j/ollama）
       - NEO4J_URI=bolt://neo4j:7687
       - OLLAMA_API_BASE=http://ollama:11434
-      - GRAPHITI_EMBEDDING_BASE_URL=http://ollama:11434
+      # 默认走本地 Ollama embedding；使用远程 embedding 时在 .env 设置
+      # GRAPHITI_EMBEDDING_API_BASE_URL=https://open.bigmodel.cn/api/paas/v4
+      - GRAPHITI_EMBEDDING_BASE_URL=${GRAPHITI_EMBEDDING_API_BASE_URL:-http://ollama:11434}
+    deploy:
+      resources:
+        limits:
+          memory: ${ANALYZER_MEMORY_LIMIT:-2g}
+        reservations:
+          memory: 512m
 
-  # 消息哨兵独立进程
+  # 消息哨兵独立进程（无 HTTP，禁用镜像健康检查）
   sentinel:
     <<: *common
     container_name: stock-sentinel
     command: ["python", "scripts/run_news_event_sentinel.py"]
+    healthcheck:
+      disable: true
+    deploy:
+      resources:
+        limits:
+          memory: ${SENTINEL_MEMORY_LIMIT:-768m}
+        reservations:
+          memory: 256m
 
   # FastAPI 模式
   server:
@@ -135,10 +149,16 @@ services:
       - WEBUI_HOST=0.0.0.0
       - NEO4J_URI=bolt://neo4j:7687
       - OLLAMA_API_BASE=http://ollama:11434
-      - GRAPHITI_EMBEDDING_BASE_URL=http://ollama:11434
-    # 若使用 network_mode: host，则以下 ports 映射无效，端口由 command 中的 --port 指定
+      - GRAPHITI_EMBEDDING_BASE_URL=${GRAPHITI_EMBEDDING_API_BASE_URL:-http://ollama:11434}
+    # 默认只绑定本机回环，公网访问走 Caddy/Nginx 反代；切勿直接暴露 0.0.0.0
     ports:
-      - "${API_PORT:-8000}:${API_PORT:-8000}"
+      - "${API_BIND_HOST:-127.0.0.1}:${API_PORT:-8000}:${API_PORT:-8000}"
+    deploy:
+      resources:
+        limits:
+          memory: ${SERVER_MEMORY_LIMIT:-1g}
+        reservations:
+          memory: 256m
 
 volumes:
   neo4j_data:

@@ -45,43 +45,120 @@ vim .env  # Fill in real API Keys and configuration
 ### 3. One-Click Start
 
 ```bash
-# Build and start
-docker-compose -f ./docker/docker-compose.yml up -d
+# Initialize third-party submodules (Sequoia-X / alphasift / graphiti)
+git submodule update --init --recursive
+
+# Build and start (analyzer + sentinel + web server)
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d
+
+# Graphiti: Neo4j is required; embedding is either remote (recommended on 4G) or local Ollama
+docker compose --env-file .env -f ./docker/docker-compose.yml --profile graphiti up -d neo4j
+# Remote embedding (4G): set GRAPHITI_EMBEDDING_MODEL / BASE_URL / API_KEY in .env, no Ollama needed
+# Local embedding (8G+):
+# docker compose --env-file .env -f ./docker/docker-compose.yml --profile graphiti up -d ollama
+# docker exec stock-graphiti-ollama ollama pull mxbai-embed-large
 
 # View logs
-docker-compose -f ./docker/docker-compose.yml logs -f
+docker compose --env-file .env -f ./docker/docker-compose.yml logs -f
 
 # View running status
-docker-compose -f ./docker/docker-compose.yml ps
+docker compose --env-file .env -f ./docker/docker-compose.yml ps
 ```
+
+> All compose commands in this document assume `--env-file .env` so that ports and other
+> variables are interpolated from the repository root `.env`.
+
+#### 3.1 Access Security (Required)
+
+Compose binds API / Neo4j / Ollama / PostgreSQL to `127.0.0.1` only. Do **not** expose
+port 8000 to the public internet. Use a reverse proxy plus login authentication:
+
+```text
+Browser → Caddy/Nginx (443, automatic HTTPS) → 127.0.0.1:8000
+```
+
+Minimum `.env` settings:
+
+```bash
+ADMIN_AUTH_ENABLED=true
+CORS_ALLOW_ALL=false
+CORS_ORIGINS=https://your-domain
+TRUST_X_FORWARDED_FOR=true
+SCHEDULE_RUN_IMMEDIATELY=false
+```
+
+Caddy example:
+
+```caddyfile
+stock.example.com {
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+Without a domain, use an SSH tunnel instead of opening 8000 publicly:
+
+```bash
+ssh -L 8000:127.0.0.1:8000 user@server-ip
+# open http://127.0.0.1:8000 locally
+```
+
+Set `API_BIND_HOST=0.0.0.0` only for temporary local debugging with a restricted firewall.
+
+#### 3.2 Third-Party Directories and Data Migration
+
+The image contains business code and the graphiti package only. These host directories are
+mounted into the containers; missing directories cause silent capability degradation:
+
+| Directory | Container path | Purpose | Source |
+|---|---|---|---|
+| `vendor/Sequoia-X` | `/app/vendor/Sequoia-X` | Sequoia price DB and scripts | git submodule (read-write) |
+| `vendor/alphasift` | `/app/vendor/alphasift` | AlphaSift YAML strategies | git submodule (read-only) |
+| `vendor/Kronos` | `/app/vendor/Kronos` | Kronos model code (needs torch) | not a submodule; upload manually |
+| `vendor/openInvest` | `/app/vendor/openInvest` | ticker news adapters | not a submodule; upload manually |
+
+Migrate at least: `data/stock_analysis.db`, `data/adj_factors.db`,
+`data/fundamental_candidates.db`, `data/agent_candidate_pool.db`,
+`data/paper_trading/a.db`, `data/paper_trading/b.db`,
+`vendor/Sequoia-X/data/sequoia_v2.db` and optionally `reports/`.
+
+Do not migrate Neo4j across embedding models: rebuild deterministic edges from the SQLite
+news cards and re-ingest episodes on the server.
 
 ### 4. Common Management Commands
 
 ```bash
 # Stop services
-docker-compose -f ./docker/docker-compose.yml down
+docker compose --env-file .env -f ./docker/docker-compose.yml down
 
 # Restart services
-docker-compose -f ./docker/docker-compose.yml restart
+docker compose --env-file .env -f ./docker/docker-compose.yml restart
 
 # Redeploy after code update
 git pull
-docker-compose -f ./docker/docker-compose.yml build --no-cache
-docker-compose -f ./docker/docker-compose.yml up -d
+docker compose --env-file .env -f ./docker/docker-compose.yml build --no-cache
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d
 
 # Enter container for debugging
-docker-compose -f ./docker/docker-compose.yml exec stock-analyzer bash
+docker compose --env-file .env -f ./docker/docker-compose.yml exec stock-analyzer bash
 
 # Manually run analysis once
-docker-compose -f ./docker/docker-compose.yml exec stock-analyzer python main.py --no-notify
+docker compose --env-file .env -f ./docker/docker-compose.yml exec stock-analyzer python main.py --no-notify
 ```
 
-### 5. Data Persistence
+### 5. Data Persistence and Backup
 
-Data is automatically saved to host directories:
-- `./data/` - Database files
-- `./logs/` - Log files
-- `./reports/` - Analysis reports
+Data is saved to host directories: `./data/`, `./logs/`, `./reports/`.
+
+```bash
+# Consistent online SQLite backup (main DB, paper-trading ledgers, Sequoia DB, .env)
+bash scripts/backup_data.sh --with-reports
+
+# Restore (overwrites data/ and .env, requires --force)
+bash scripts/backup_data.sh --restore backups/stockanalyser_xxx.tar.gz --force
+```
+
+`sqlite3 .backup` handles WAL safely; do not copy `*.db-wal` directly.
+Neo4j graph data is not included and can be rebuilt from SQLite news cards.
 
 ---
 

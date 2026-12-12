@@ -69,10 +69,10 @@ EXPOSE 8000
 # 数据卷（持久化数据）
 VOLUME ["/app/data", "/app/logs", "/app/reports"]
 
-# 健康检查（FastAPI 模式）
-HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
-    CMD curl -f http://localhost:8000/api/health || curl -f http://localhost:8000/health \
-    || python -c "import sys; sys.exit(0)"
+# 健康检查（仅适用于 server 服务；analyzer/sentinel 未监听 HTTP，compose 中已禁用）
+# 注意：不能追加兜底成功命令，否则 API 异常时容器仍会被标记为 healthy。
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+    CMD sh -c 'curl -fsS http://127.0.0.1:${API_PORT:-8000}/api/health >/dev/null || exit 1'
 
 # 默认命令（可被覆盖）
 CMD ["python", "main.py", "--schedule"]

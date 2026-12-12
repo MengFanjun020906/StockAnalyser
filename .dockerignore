@@ -8,31 +8,54 @@ __pycache__/
 venv/
 .venv/
 env/
+.env
 .env.local
+.env.*
+!.env.example
 
-# 忽略 IDE
+# 忽略 IDE / 版本控制
 .idea/
 .vscode/
+.git/
+.gitmodules
 *.swp
 *.swo
 
-# 忽略数据文件（可选，如果想持久化就注释掉）
-# data/
-# logs/
-# reports/
+# 忽略本地运行产物（镜像内不携带任何真实数据、日志、报告、缓存）
+data/
+logs/
+reports/
+.cache/
+*.db
+*.db-wal
+*.db-shm
+*.log
 
-# 忽略测试文件
+# 忽略测试与协作资产
 test_*.py
 *_test.py
-
-# 忽略文档
+tests/
+docs/
+.github/
+.claude/
+.codex/
+.claude-plugin/
 *.md
+**/*.md
 !README.md
+!vendor/graphiti/README.md
+
+# 忽略桌面端与前端依赖产物（Web 由 web-builder 阶段从源码构建）
+apps/dsa-desktop/
+apps/dsa-web/node_modules/
+apps/dsa-web/dist/
+apps/dsa-web/.vite/
+static/
 
 # 第三方仓库只保留镜像内需要的 graphiti（Dockerfile 显式 COPY）
 vendor/Kronos/
 vendor/Sequoia-X/
 vendor/alphasift/
 vendor/openInvest/
-# graphiti 的 pyproject.toml 声明 readme = "README.md"，构建 editable 包时需要
-!vendor/graphiti/README.md
+vendor/showcase_package/
+vendor/stock-agent-showcase-*.zip
