@@ -291,12 +291,14 @@ const DecisionsTable: React.FC<{ decisions: PaperTradingDecisionsResponse | null
   const stats = decisions.stats;
   return (
     <div>
-      <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-secondary-text">
-        <Badge variant="default">共 {stats.total}</Badge>
-        <Badge variant="info">持仓中 {stats.open}</Badge>
-        <Badge variant="history">已退出 {stats.closed}</Badge>
-        {stats.winRate != null ? <Badge variant="success">胜率 {fmtPct(stats.winRate)}</Badge> : null}
-      </div>
+      {stats ? (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-secondary-text">
+          <Badge variant="default">共 {stats.total}</Badge>
+          <Badge variant="info">持仓中 {stats.open}</Badge>
+          <Badge variant="history">已退出 {stats.closed}</Badge>
+          {stats.winRate != null ? <Badge variant="success">胜率 {fmtPct(stats.winRate)}</Badge> : null}
+        </div>
+      ) : null}
       <div className="max-h-[320px] overflow-auto">
         <table className="min-w-full text-left text-sm">
           <thead className="sticky top-0 bg-elevated text-xs uppercase tracking-[0.08em] text-secondary-text">
