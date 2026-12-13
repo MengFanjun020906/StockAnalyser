@@ -302,10 +302,16 @@ class PaperTradingDashboardApiTestCase(unittest.TestCase):
         self.assertIn("未完成结算", payload["message"])
         self.assertIn("拒绝回写", payload["message"])
 
+    def test_featured_books_do_not_fall_back_to_a(self):
+        for book in ("C", "E"):
+            result = self.client.get("/api/v1/paper-trading/overview", params={"book": book})
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json()["book"], book)
+
     def test_invalid_book_is_rejected(self) -> None:
         # Silent fallback to A hides client bugs, so unknown books are a 400.
         for endpoint in ("overview", "positions", "nav", "trades", "decisions"):
-            response = self.client.get(f"/api/v1/paper-trading/{endpoint}", params={"book": "C"})
+            response = self.client.get(f"/api/v1/paper-trading/{endpoint}", params={"book": "Z"})
             self.assertEqual(response.status_code, 400, endpoint)
             self.assertEqual(response.json()["error"], "invalid_book")
 

@@ -120,6 +120,8 @@ def _evaluate_scenario(
     market_rules: MarketRuleSnapshot,
     params: PricePlanParams,
     max_hold_trading_days: int,
+    shadow_reclaim: bool = False,
+    shadow_require_reclaim: bool = False,
 ) -> dict[str, Any]:
     result = {
         "scenario_id": scenario.scenario_id,
@@ -163,7 +165,12 @@ def _evaluate_scenario(
         confirmed = (
             touch_index is not None
             and index - touch_index < params.confirmation_after_touch_bars
-            and confirmation.pattern_confirmed
+            and (not shadow_require_reclaim or bar["close"] >= scenario.entry_high)
+            and (
+                confirmation.pattern_confirmed
+                or (shadow_reclaim and bar["close"] >= scenario.entry_high
+                    and bar["close"] > bar["open"] and not confirmation.invalidated)
+            )
         )
         if confirmation.invalidated and confirmed:
             result["outcome"] = "UNRESOLVED"
@@ -272,6 +279,7 @@ def _evaluate_exit(
     pending_t_plus_one_stop: bool = False,
 ) -> dict[str, Any]:
     entry_day_close = previous_close
+    blocked_stop = False
     remaining = Decimal("1")
     gross_proceeds = Decimal("0")
     sell_fees = Decimal("0")
@@ -293,18 +301,20 @@ def _evaluate_exit(
                 * (Decimal("1") - params.reference_sell_slippage_bps / Decimal("10000")),
                 market_rules.tick_size,
             )
-            final_reason = "t_plus_one_stop_after_entry_day_invalidation"
+            final_reason = "stop_after_limit_down" if blocked_stop else "t_plus_one_stop_after_entry_day_invalidation"
         else:
             stop_hit = scenario.stop_loss is not None and bar["low"] <= scenario.stop_loss
             target_1_hit = not target_1_done and scenario.target_1 is not None and bar["high"] >= scenario.target_1
             target_2_hit = target_1_done and scenario.target_2 is not None and bar["high"] >= scenario.target_2
         if not pending_t_plus_one_stop and stop_hit:
             if _is_one_price_limit_down(bar, previous_close, market_rules):
+                blocked_stop = True
+                pending_t_plus_one_stop = True
                 previous_close = bar["close"]
                 continue
             result["ambiguous_bar"] = bool(target_1_hit or target_2_hit)
             final_price = _floor_tick(
-                scenario.stop_loss
+                min(scenario.stop_loss, bar["open"])
                 * (Decimal("1") - params.reference_sell_slippage_bps / Decimal("10000")),
                 market_rules.tick_size,
             )

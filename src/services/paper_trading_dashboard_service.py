@@ -23,10 +23,12 @@ from src.services.market_index_service import market_phase
 
 logger = logging.getLogger(__name__)
 
-BOOKS = ("A", "B")
+BOOKS = ("A", "B", "C", "E")
 BOOK_LABELS = {
     "A": "A 账本 · AI 动作驱动",
     "B": "B 账本 · 价格触发",
+    "C": "C 账本 · 首选回踩",
+    "E": "E 账本 · 首选动态",
 }
 
 QUOTE_TTL_SECONDS = 25.0
@@ -341,6 +343,8 @@ class PaperTradingDashboardService:
             return payload
 
         payload["risk"] = self._risk_block(navs)
+        if book in ("C", "E"):
+            payload["risk"]["hold_through_stop_loss"] = False
         initial_cash = store.initial_cash() or self._initial_cash()
         latest = navs[-1]
         previous = navs[-2] if len(navs) >= 2 else None

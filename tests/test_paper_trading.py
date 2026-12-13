@@ -704,3 +704,51 @@ def test_drawdown_guard_below_threshold_keeps_normal_rules(tmp_path, monkeypatch
     assert result["risk_guard"]["triggered"] is False
     sides = {trade["symbol"]: trade["side"] for trade in store.trades_on(DAY)}
     assert sides == {"600519": "sell", "000001": "buy"}
+
+
+@pytest.mark.parametrize("book", ["C", "E"])
+def test_featured_session_uses_only_prior_picks_and_exits_once(tmp_path, monkeypatch, book):
+    from datetime import timedelta
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from src.storage import StockDaily
+
+    engine = create_engine("sqlite://")
+    StockDaily.__table__.create(engine)
+    factory = sessionmaker(bind=engine)
+    tomorrow = DAY + timedelta(days=1)
+    with factory() as session:
+        for offset in range(-21, 2):
+            opening = 9 if offset == 1 else 10
+            session.add(StockDaily(
+                date=DAY + timedelta(days=offset), code="600519", open=opening,
+                high=10.2, low=8.9 if offset == 1 else 9.8, close=10, volume=5000,
+            ))
+        session.commit()
+    config = _config(tmp_path)
+    for day in (DECISION_DAY, DAY):
+        folder = Path(config.agent_paper_trading_trace_dir) / day.strftime("%Y%m%d-190000-trace-one")
+        folder.mkdir(parents=True)
+        for kind in ("stock_selection", "summary"):
+            (folder / f"{kind}.json").write_text('{"success":true}')
+        (folder / "judge_decision.json").write_text('{"summary":{"final_action":"wait"}}')
+        code = "600519" if day == DECISION_DAY else "000001"
+        (folder / "final.md").write_text(f"| 机会首选 | {code} |\n| 执行首选 | {code} |\n| 可观察标的 | 600000 |")
+    monkeypatch.setattr(runner, "_benchmark_close", lambda *args: None)
+    store = _store(tmp_path, book)
+    kwargs = dict(config=config, db=SimpleNamespace(get_session=factory), store=store, book=book, write_report=False)
+    for _ in range(2):
+        runner.run_paper_session(as_of=DAY, **kwargs)
+        assert len(store.trades_on(DAY)) == 1
+        assert store.ingests()[0]["payload"]["filled"] == ["600519"]
+        buy = store.trades_on(DAY)[0]
+        assert buy["amount"] <= 15000 and buy["quantity"] % 100 == 0
+        assert len(store.ingests()) == 1
+    monkeypatch.setattr(runner, "_risk_guard", lambda *args: dict(
+        stop_opening=True, hold_through_stop_loss=True, threshold_pct=1, drawdown_pct=-2))
+    runner.run_paper_session(as_of=tomorrow, **kwargs)
+    sale = store.trades_on(tomorrow)[0]
+    assert sale["reason"] == "stop_loss" and sale["price"] < 9
+    assert store.positions_on(tomorrow) == []
+    assert store.list_decisions()[0]["status"] == "closed"
+    engine.dispose()

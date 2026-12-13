@@ -209,7 +209,13 @@ def _render_execution_decision(result: TradePlanResult) -> list[str]:
                     f"- 评审失败原因：{_REVIEW_ERROR_LABELS.get(review_error, review_error)}"
                 )
         elif review.review_status == "pending":
-            lines.append("- 模型证据评审：尚未执行")
+            explanation = {
+                "missing_debate": "未收到评审记录",
+                "missing_dimension_verdict": "评审已返回，但缺少有效的分维度判决",
+                "debate_disabled": "本轮未启用评审",
+                "debate_incomplete": "评审尚未完成",
+            }.get(review.validated_output.get("pending_reason"), "尚无有效评审结果")
+            lines.append(f"- 模型证据评审：{explanation}，暂仅观察")
         else:
             lines.append(
                 f"- 模型证据评审：{_REVIEW_LABELS.get(review.conclusion.value, review.conclusion.value)}"

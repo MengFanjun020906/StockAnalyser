@@ -175,6 +175,16 @@ def build_review_artifact(
         if debate_failed
         else None,
     }
+    if not explicit_dimension_review and not debate_failed and not price_fields_present:
+        if not isinstance(debate, dict):
+            pending_reason = "missing_debate"
+        elif debate.get("success") is True:
+            pending_reason = "missing_dimension_verdict"
+        elif debate.get("enabled") is False:
+            pending_reason = "debate_disabled"
+        else:
+            pending_reason = "debate_incomplete"
+        validated_output["pending_reason"] = pending_reason
     review_fingerprint = fingerprint(
         {
             "plan_fingerprint": artifact.plan_fingerprint,

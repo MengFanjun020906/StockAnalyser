@@ -1972,7 +1972,9 @@ def test_stock_selection_headline_watch_excludes_opportunity_and_execution_picks
 
     assert "| 机会首选 | 688401 路维光电 |" in headline
     assert "| 执行首选 | 300308 中际旭创（条件触发） |" in headline
-    assert "| 可观察标的 | 600487 亨通光电 |" in headline
+    assert "| 可观察标的 |" not in headline
+    assert "两个交易日后复查相对强弱" in headline
+    assert "| 可观察标的 | 600487 亨通光电 |" in markdown.split("## 二、", 1)[1]
     assert "| 可观察标的 | 688401 路维光电 |" not in headline
     assert "| 可观察标的 | 300308 中际旭创 |" not in headline
 

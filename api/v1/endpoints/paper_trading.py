@@ -113,7 +113,7 @@ def list_books() -> Dict[str, Any]:
 
 @router.get("/overview", responses={500: {"model": ErrorResponse}}, summary="Get paper-trading account overview")
 def get_overview(
-    book: str = Query("A", description="Book id: A (AI action driven) or B (price-first)"),
+    book: str = Query("A", description="Book id: A, B, C or E"),
 ) -> Dict[str, Any]:
     book = _book_param(book)
     try:
@@ -124,7 +124,7 @@ def get_overview(
 
 @router.get("/positions", responses={500: {"model": ErrorResponse}}, summary="List paper-trading positions")
 def get_positions(
-    book: str = Query("A", description="Book id: A or B"),
+    book: str = Query("A", description="Book id: A, B, C or E"),
 ) -> Dict[str, Any]:
     book = _book_param(book)
     try:
@@ -135,7 +135,7 @@ def get_positions(
 
 @router.get("/nav", responses={500: {"model": ErrorResponse}}, summary="Get paper-trading NAV curve")
 def get_nav(
-    book: str = Query("A", description="Book id: A or B"),
+    book: str = Query("A", description="Book id: A, B, C or E"),
     limit: int = Query(500, ge=1, le=2000, description="最多返回多少个净值点（按时间升序取尾部）"),
 ) -> Dict[str, Any]:
     book = _book_param(book)
@@ -147,7 +147,7 @@ def get_nav(
 
 @router.get("/trades", responses={500: {"model": ErrorResponse}}, summary="List recent paper-trading trades")
 def get_trades(
-    book: str = Query("A", description="Book id: A or B"),
+    book: str = Query("A", description="Book id: A, B, C or E"),
     limit: int = Query(100, ge=1, le=500),
 ) -> Dict[str, Any]:
     book = _book_param(book)
@@ -159,7 +159,7 @@ def get_trades(
 
 @router.get("/decisions", responses={500: {"model": ErrorResponse}}, summary="List paper-trading decisions")
 def get_decisions(
-    book: str = Query("A", description="Book id: A or B"),
+    book: str = Query("A", description="Book id: A, B, C or E"),
     limit: int = Query(500, ge=1, le=2000, description="最多返回多少条决策（按入场日倒序）"),
 ) -> Dict[str, Any]:
     book = _book_param(book)

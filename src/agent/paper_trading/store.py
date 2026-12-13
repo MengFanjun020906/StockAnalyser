@@ -517,6 +517,7 @@ class PaperTradingStore:
             conn.execute("DELETE FROM paper_positions WHERE as_of = ?", (day,))
             conn.execute("DELETE FROM paper_nav WHERE as_of = ?", (day,))
             conn.execute("DELETE FROM paper_decisions WHERE entry_as_of = ?", (day,))
+            conn.execute("DELETE FROM paper_ingest WHERE source='featured_session' AND run_id=?", (day,))
 
 
 def resolve_store_dir(config: Any) -> Path:

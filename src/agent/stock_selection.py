@@ -921,12 +921,17 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
     execution_recommendations = [
         item
         for item in displayed_recommendations
-        if _execution_mode(item) in {"immediate_open", "conditional_open"}
+        if _is_observable_item(item) and _execution_mode(item) in {"immediate_open", "conditional_open"}
     ]
+    focus_items = headline_opportunity_items[:1] + execution_recommendations[:1]
+    focus_codes = list(dict.fromkeys(item["code"] for item in focus_items))
     headline_watch_items = _headline_watch_items(
         displayed_recommendations=displayed_recommendations,
-        primary_items=execution_recommendations[:1] + headline_opportunity_items[:1],
+        primary_items=focus_items,
     )
+    displayed_recommendations = [recommendation_by_code[code] for code in focus_codes] + [
+        item for item in displayed_recommendations if item["code"] not in focus_codes
+    ]
     observation_items = [
         item for item in recommendations
         if not item.get("has_deep_dive") and _execution_mode(item) not in {"immediate_open", "conditional_open"} and _is_observable_item(item)
@@ -944,13 +949,14 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
         f"| 裁决 | {_markdown_cell(_plan_verdict_label(judge.get('primary_plan_verdict')))} |",
         f"| 机会首选 | {_markdown_cell(_opportunity_candidate_label(headline_opportunity_items))} |",
         f"| 执行首选 | {_markdown_cell(_execution_candidate_label(execution_recommendations))} |",
-        f"| 可观察标的 | {_markdown_cell(_watch_candidate_labels(headline_watch_items))} |",
         f"| 核心原因 | {_markdown_cell(core_reason)} |",
         f"| 最大约束 | {_markdown_cell(allocation.get('main_constraint') or '-')} |",
         f"| 候选池规模 | {_markdown_cell(discovery_summary.get('source_count') or discovery.get('candidate_count') or candidate_quality.get('candidate_count') or len(candidates))} 只 |",
         "",
     ]
 
+    if focus_codes:
+        lines.extend(["首选仅供短期复核。两个交易日后复查相对强弱，原计划的触发、失效和风控条件仍优先。", ""])
     lines.extend([
         "## 二、推荐排序与入场决策" if execution_recommendations else "## 二、深挖结果与等待/排除决策",
         "",
@@ -963,6 +969,12 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
                 "",
             ])
         for idx, item in enumerate(displayed_recommendations, start=1):
+            if idx == len(focus_codes) + 1 and headline_watch_items:
+                lines.extend([
+                    "**其他跟踪对象（不计入首选）**", "",
+                    "| 项目 | 名单 |", "| --- | --- |",
+                    f"| 可观察标的 | {_markdown_cell(_watch_candidate_labels(headline_watch_items))} |", "",
+                ])
             lines.extend(_render_recommendation_block(idx, item))
     else:
         lines.extend([
