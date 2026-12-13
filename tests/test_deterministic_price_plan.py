@@ -169,6 +169,30 @@ def _snapshot(*, include_chip: bool = True) -> PricePlanSnapshot:
     )
 
 
+def test_chart_uses_dated_cache_and_checks_price_basis(monkeypatch):
+    import pandas as pd
+    from src.agent import trace_chart
+
+    snapshot = _snapshot()
+    plan = evaluate_price_plan(snapshot, PRICE_PLAN_PARAMS_V1)
+    rows = [bar.model_dump() for bar in snapshot.daily_bars]
+    rows.append({**rows[-1], "trade_date": "2099-01-01"})
+
+    def load(code, **kwargs):
+        assert code == plan.symbol and kwargs["target_date"] == plan.actual_as_of_session
+        assert not kwargs["fallback_to_network"]
+        return pd.DataFrame(rows), "db_cache"
+
+    monkeypatch.setattr(trace_chart, "load_history_df", load)
+    chart = trace_chart.chart_for_plan(plan.model_dump())
+    assert chart["bars"][-1][0] == plan.actual_as_of_session.isoformat()
+    assert 5 < len(chart["bars"]) <= 140
+    rows[-2].update(open=1, high=1, low=1, close=1)
+    fallback = trace_chart.chart_for_plan(plan.model_dump())
+    assert fallback["bars"][-1][4] == chart["bars"][-1][4]
+    assert len(fallback["bars"]) <= 5
+
+
 def test_price_plan_is_deterministic_and_scenarios_are_self_contained() -> None:
     snapshot = _snapshot()
 

@@ -2411,6 +2411,8 @@ const TimelineStep: React.FC<{
   );
 };
 
+const TracePriceChart = React.lazy(() => import('../components/agent/TracePriceChart'));
+
 const reportComponents = {
   table: ({ children }: React.ComponentProps<'table'>) => (
     <div className="my-4 max-w-full overflow-x-auto rounded-lg border border-border" tabIndex={0} role="region" aria-label="报告表格">
@@ -3348,6 +3350,10 @@ const AgentTracePage: React.FC = () => {
   };
 
   const reportQuality = result ? asRecord(result.report_quality) : null;
+  const chartRun = traceRunIdFromArtifactDir(result?.artifact_dir);
+  const report = splitReportContent(result?.content || '');
+  const chartIndex = chartRun && result?.success && riskPayload?.trade_plan_result && !stockSelection
+    ? report.main.search(/\n## (?:初步分析|公司与投资逻辑|多维证据|双方分歧与裁决|确定性价格计划)/) : -1;
   const finalReportContent = result ? (
     <div className="space-y-3">
       {result.error ? (
@@ -3377,7 +3383,13 @@ const AgentTracePage: React.FC = () => {
         <>
           <div className="rounded-xl border border-border bg-card px-4 py-5 sm:px-6">
             <div className={markdownProseClass}>
-              <Markdown components={reportComponents} remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>{splitReportContent(result.content).main}</Markdown>
+              {chartIndex > 0 && <>
+                <Markdown components={reportComponents} remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>{report.main.slice(0, chartIndex)}</Markdown>
+                <React.Suspense fallback={null}>
+                  <TracePriceChart key={chartRun} runId={chartRun} />
+                </React.Suspense>
+              </>}
+              <Markdown components={reportComponents} remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>{report.main.slice(Math.max(0, chartIndex))}</Markdown>
             </div>
           </div>
           {splitReportContent(result.content).appendix ? (

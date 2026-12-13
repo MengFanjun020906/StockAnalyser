@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [新功能] 单股研究新增报告日量价图、经营逻辑与分歧验证情景，提示估值口径、评分来源和小样本限制。
+- [改进] 中文研究报告统一整理入场、持仓和选股正文，突出裁决依据和复查条件，区分观察区间与可执行计划。新报告另存整理前原文，裁决重试保留双方观点。
+
 - [改进] 新增 `docker/build.sh` 固定镜像构建参数，部署文档不再默认 `--no-cache`，日常重建可复用 apt / pip / npm 依赖层缓存。
 - [新功能] Agent Trace 支持真删除：新增 `DELETE /api/v1/agent/trace/runs/{run_id}`，按归属校验后删除服务端 artifact 目录并写入 `trace.run.delete` 审计；研究工作台的「清空记录」与会话行/多轮行删除按钮改为永久删除，删除后刷新不再恢复。
 - [改进] 每日模拟盘新增独立的 C 首选回踩和 E 首选动态账本，按计划止损风险限制仓位，并在日报比较四账本共同区间收益。

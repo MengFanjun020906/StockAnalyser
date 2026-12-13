@@ -1507,7 +1507,8 @@ def _build_report_repair_prompt(
     if report_language == "en":
         language_rule = "Use English. Required H2 headings: Final Decision, Multi-Dimensional Evidence, Trade Plan, Strategy 4 / Chan Deterministic Score, Risks And Missing Evidence."
     else:
-        language_rule = "使用中文。必须包含以下二级标题：最终结论、多维证据、交易计划、策略 4 / 缠论确定性评分、风险与缺失。"
+        language_rule = ("使用通俗中文，指标用中文名称，保留数据日期、比较依据、正反证据及其对动作的影响，"
+                         "同一数字避免反复罗列。必须包含以下二级标题：最终结论、多维证据、交易计划、策略 4 / 缠论确定性评分、风险与缺失。")
     return f"""{language_rule}
 将不完整回复重写为简洁但完整的股票分析报告。多维证据必须覆盖技术面、资金面、消息面、基本面和数据质量，缺失必须明示；交易计划只写当前动作和定性确认/失效依据，不得生成入场价、止损价或目标价，这些价格由确定性价格引擎后处理；正式评分与临时评分必须分开。
 

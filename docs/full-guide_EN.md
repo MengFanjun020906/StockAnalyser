@@ -1075,6 +1075,14 @@ A: Check if Actions is enabled, and if cron expression is correct (note it's UTC
 
 ### Agent Trace Debug View
 
+Chinese single-stock reviews can include a company thesis linked to available evidence, a disputed assumption and conditions for reassessment. The reader flags recognizable valuation conflicts, unsupported scores and estimates based on fewer than ten effective observations. This threshold does not establish statistical reliability.
+
+For eligible reports, `GET /api/v1/agent/trace/runs/{run_id}/chart` checks run visibility and loads cached candles through the report date. Mismatched prices fall back to the saved scenario bars when available. The chart shows daily or calendar-week bars, volume and non-invalidated zones. Volume comparisons always refer to the report date.
+
+Chinese entry reports explain timing and invalidation, position reviews address exposure and adjustments, and stock selection compares candidates with a separate appendix. Completed reviews explain the disagreement, rationale and review conditions. Observation ranges never authorize a purchase.
+
+Synchronous responses, completed streams, historical views and new `final.md` files share the reader view. When formatting changes the report, `report_source.md` preserves the original for review and reconstruction. Reading history leaves archived files untouched. Trading permissions, scores and signals continue to use the underlying data.
+
 - The Web sidebar "Trace" page is intended for developers who need to inspect Agent execution. It runs an isolated debug request through `POST /api/v1/agent/trace/run`.
 - The Run button uses the `POST /api/v1/agent/trace/stream` SSE endpoint by default. Context, Planner, thinking updates, tool start, tool completion, and final done/error events are appended live so long-running traces are no longer a black-box wait.
 - It supports selecting a portfolio account, report intent, risk preference, trading horizon, single-position limit, total equity exposure limit, maximum drawdown, default stop loss, and investor notes. The top `Context In Use` block shows the injected account, target position, cost, weight, unrealized PnL, and profile summary so developers can confirm whether the real portfolio context was used without digging through raw JSON.

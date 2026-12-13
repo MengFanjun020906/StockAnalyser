@@ -21,6 +21,7 @@ from pydantic import AliasChoices, BaseModel, Field
 
 from api.deps import require_actor
 from src.config import get_config
+from src.agent.reader_report import render_reader_report
 from src.agent.llm_runtime import UserLLMKeyRequired, llm_runtime_scope, resolve_user_llm_runtime
 from src.agent.candidate_experts_v2.seed_facts import compact_seed_fact_packets_for_model
 from src.agent.llm_telemetry import llm_telemetry_scope
@@ -1324,7 +1325,8 @@ def _trace_history_item_from_artifact(session_id: str, path: Path) -> Dict[str, 
         }
     final_content = ""
     try:
-        final_content = (path / "final.md").read_text(encoding="utf-8")
+        source = path / "report_source.md"
+        final_content = (source if source.exists() else path / "final.md").read_text(encoding="utf-8")
     except Exception:
         final_content = ""
     if str(request_payload.get("analysis_mode") or "planning_execute") == "planning_execute":
@@ -1419,7 +1421,8 @@ def _trace_history_item_from_artifact(session_id: str, path: Path) -> Dict[str, 
     result = {
         "success": bool(summary.get("success")) and not target_conflict,
         "session_id": session_id,
-        "content": final_content,
+        "content": render_reader_report(final_content, debate, request_payload.get("stock_name"),
+                                        request_payload.get("report_language", "zh")),
         "error": mismatch_message if target_conflict else summary.get("error"),
         "total_steps": int(summary.get("total_steps") or len(tool_calls)),
         "total_tokens": int(summary.get("total_tokens") or 0),
@@ -1660,9 +1663,7 @@ async def list_agent_trace_threads(
     return {"threads": threads[:safe_limit]}
 
 
-@router.get("/trace/runs/{run_id}")
-async def get_agent_trace_run(run_id: str, http_request: Request = None):
-    """Load one completed Agent Trace run by its artifact directory name."""
+def _visible_run_path(run_id: str, http_request: Request) -> Path:
     actor = require_actor(http_request)
     normalized = str(run_id or "").strip()
     if not re.match(r"^\d{8}-\d{6}-trace-[A-Za-z0-9_-]+$", normalized):
@@ -1674,6 +1675,29 @@ async def get_agent_trace_run(run_id: str, http_request: Request = None):
             status_code=404,
             detail={"error": "not_found", "message": f"未找到 Trace run {normalized}"},
         )
+    return path
+
+
+@router.get("/trace/runs/{run_id}/chart")
+def get_agent_trace_chart(run_id: str, http_request: Request = None):
+    """Only use the authorized run's symbol and historical cutoff."""
+    from src.agent.trace_chart import chart_for_plan
+
+    path = _visible_run_path(run_id, http_request)
+    if _stored_trace_target_conflict(path):
+        return None
+    gate = _read_trace_json_file(path / "risk_gate.json", {}) or {}
+    try:
+        plan = (gate.get("trade_plan_result") or {}).get("price_plan")
+        return chart_for_plan(plan) if plan else None
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return None
+
+
+@router.get("/trace/runs/{run_id}")
+async def get_agent_trace_run(run_id: str, http_request: Request = None):
+    """Load one completed Agent Trace run by its artifact directory name."""
+    path = _visible_run_path(run_id, http_request)
     session_id = _trace_session_id_from_artifact_dir(path)
     if not session_id:
         raise HTTPException(status_code=404, detail={"error": "not_found", "message": "Trace run 目录格式无效"})
@@ -3515,7 +3539,7 @@ class TraceArtifactWriter:
         planner = _build_planner_trace(context)
         _write_trace_json(
             self.path / "request.json",
-            request.model_dump(mode="json"),
+            {**request.model_dump(mode="json"), "report_language": context.get("report_language", "zh")},
         )
         _write_trace_json(
             self.path / "context.json",
@@ -3739,7 +3763,13 @@ class TraceArtifactWriter:
         payload["judge_sanity"] = judge_sanity
         _write_trace_json(self.path / "summary.json", payload)
         final_content = getattr(result, "content", final_content) if result is not None else final_content
-        (self.path / "final.md").write_text(final_content or "", encoding="utf-8")
+        reader_content = render_reader_report(
+            final_content, getattr(result, "debate", None), getattr(request, "stock_name", None),
+            (context or {}).get("report_language", "zh"),
+        )
+        if reader_content != final_content:
+            (self.path / "report_source.md").write_text(final_content, encoding="utf-8")
+        (self.path / "final.md").write_text(reader_content or "", encoding="utf-8")
         if context is not None:
             planner = _build_planner_trace(context)
             context_summary = _build_trace_context_summary(context)
@@ -4200,7 +4230,8 @@ async def run_agent_trace(
     return AgentTraceRunResponse(
         success=result.success,
         session_id=session_id,
-        content=result.content,
+        content=render_reader_report(result.content, getattr(result, "debate", None), request.stock_name,
+                                     context.get("report_language", "zh")),
         error=result.error,
         total_steps=result.total_steps,
         total_tokens=result.total_tokens,
@@ -4358,7 +4389,8 @@ async def stream_agent_trace(
                 "type": "done",
                 "success": result.success,
                 "session_id": session_id,
-                "content": result.content,
+                "content": render_reader_report(result.content, getattr(result, "debate", None), request.stock_name,
+                                                context.get("report_language", "zh")),
                 "error": result.error,
                 "total_steps": result.total_steps,
                 "total_tokens": result.total_tokens,

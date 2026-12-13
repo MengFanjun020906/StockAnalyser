@@ -978,7 +978,7 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
             lines.extend(_render_recommendation_block(idx, item))
     else:
         lines.extend([
-            "本轮没有形成可直接入手的股票。原因是组合配置和 Judge 均指向等待，且深度分析标的缺少明确入场价、止损线或存在反向证据。",
+            "本轮没有可直接入场的股票。组合配置和最终裁决均建议等待，候选股缺少明确入场价、止损线或存在反向证据。",
             "",
         ])
 
@@ -1042,15 +1042,14 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
         "",
         "## 五、风控复查摘要",
         "",
-        "以下内容只保留会影响执行的复查点，完整系统链路保留在 Trace 调试信息中。",
-        "",
         "| 审查项 | 摘要 |",
         "| --- | --- |",
         f"| 辅助审查 | {_markdown_cell(review_note)} |",
         f"| 反方提醒 | {_markdown_cell(_brief_markdown_text(adversarial.get('opposing_summary') or '-', 180))} |",
-        f"| Judge 调整 | {_markdown_cell(_brief_markdown_text(judge.get('decision_summary') or '-', 180))} |",
+        f"| 最终裁决 | {_markdown_cell(_brief_markdown_text(judge.get('decision_summary') or '-', 180))} |",
     ])
     top_risks = adversarial.get("top_risk_points") if isinstance(adversarial.get("top_risk_points"), list) else []
+    top_risks = [risk for risk in top_risks[:3] if risk not in risk_lines]
     if top_risks:
         lines.extend(["", "审查关注风险："])
         lines.extend([f"- {_markdown_cell(_brief_markdown_text(item, 160))}" for item in top_risks[:3]])
@@ -1587,8 +1586,10 @@ def _split_report_appendix(full_markdown: str) -> tuple:
 
 
 def _apply_report_split(result: StockSelectionResult) -> None:
+    from .reader_report import render_reader_report
+
     main, appendix = _split_report_appendix(result.final_markdown)
-    result.final_markdown = main
+    result.final_markdown = render_reader_report(main)
     result.appendix_markdown = appendix
 
 

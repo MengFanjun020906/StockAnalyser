@@ -148,6 +148,7 @@ def run_adversarial_debate(
         if primary_parse.parse_error:
             result.debug_outputs["primary_thesis_parse_error"] = primary_parse.parse_error
         result.primary_thesis = _normalize_thesis(primary_parse.payload, role="primary")
+        result.primary_thesis["business_case"] = _verified_business_case(primary_parse.payload, bundle)
         if primary_parse.parse_error:
             return _mark_debate_parse_failure(
                 result,
@@ -512,6 +513,7 @@ def _call_role_json(
 def _build_primary_prompt(bundle: Dict[str, Any]) -> str:
     contract = bundle["stance_contract"]["primary"]
     return f"""基于同一份证据包生成主观点 Thesis。
+用中文说明支持建议的关键事实、比较基准和推论，注明最可能推翻主张的可核验条件。指标用中文，不抄内部字段。
 
 立场要求：{contract}
 
@@ -520,6 +522,12 @@ def _build_primary_prompt(bundle: Dict[str, Any]) -> str:
   "direction": "bullish|neutral_bullish",
   "action": "hold|add|open|monitor|wait",
   "summary": "一句话主观点",
+  "business_case": {{
+    "business": "公司靠什么赚钱，写明经营主体、资料来源和日期，未核实则留空",
+    "driver": "市场预期与实际兑现的差距，区分事实与假设",
+    "test": "最能验证该假设的下一项经营证据，不编日期",
+    "refs": ["上述内容对应的真实基本面或公告证据ref，无则留空"]
+  }},
   "evidence": ["只引用证据包中的证据"],
   "evidence_by_dimension": {{
     "account_risk": ["账户/持仓证据；没有则写数据缺失"],
@@ -539,6 +547,7 @@ def _build_primary_prompt(bundle: Dict[str, Any]) -> str:
 def _build_opposing_prompt(bundle: Dict[str, Any], primary: Dict[str, Any]) -> str:
     contract = bundle["stance_contract"]["opposing"]
     return f"""你是强制反方 Agent。必须站在主观点相反方向，构造最强反证。
+引用主方最关键的一条证据，解释同一事实为何可能导向不同动作，给出可以验证分歧的条件。用中文，证据不足时直说，不捏造矛盾。
 
 反方立场要求：{contract}
 
@@ -581,6 +590,11 @@ def _build_judge_prompt(
     return f"""你是 Judge Agent。基于压缩证据审查数学价格计划的执行权限。只输出一个完整 JSON object，不得输出 Markdown 或额外字段。
 
 裁决要求：
+- 比较双方最关键的分歧，用同一份证据解释为什么采纳一方、另一方为什么不足。没有决定性证据时保留分歧，不能制造胜负。
+- 核对各证据的时间窗口与口径，单日净额不能从已含当日的累计净额再次扣除。明确原建议是否改变及理由。
+- 双方建议相近时，提炼一个能用后续事实检验的争议，不用措辞差异制造胜负。不能以系统禁止入场为反方独立论据。相同价格衍生的指标不得重复计票。
+- 情景只写可验证的信号及其对原假设的影响，明确观察周期，不预测概率、不设价格、不授权交易。证据不足时留空。
+- 面向读者的摘要、理由、控制条件只写中文，指标写中文全称。不要把“等待复核”当作“允许开仓”，说明什么新证据会改变裁决。
 - 必须且只能输出 technical、capital_flow、fundamental、news_event 四项评审，顺序固定。
 - plan_verdict 只能是 support / mixed / insufficient / opposing / hard_veto，表示该维度对数学计划执行权限的绝对结论。
 - 数学场景本身已给出可执行性和原因码；四维评审只允许保持或降低权限，不修改任何价格。
@@ -597,7 +611,11 @@ def _build_judge_prompt(
   "winner": "primary|opposing|no_trade|insufficient_data",
   "final_action": "hold|add|reduce|take_profit|stop_loss|open|wait|reject|monitor|insufficient_data",
   "decision_summary": "一句话裁决，适合前端摘要展示",
+  "dispute": "双方最有价值的一个争议问题",
+  "scenarios": {{"improve":"何时支持主方及复查什么","range":"何时仍无法证实，继续观察什么","weaken":"何时原假设失效及原因"}},
   "reason": "简短裁决理由",
+  "accepted_arguments": ["一条决定性证据及其如何改变判断"],
+  "rejected_arguments": ["一条未采纳的论点及具体理由"],
   "dimension_assessments": [
     {{
       "dimension": "technical|capital_flow|fundamental|news_event",
@@ -643,6 +661,9 @@ def _compact_judge_context(
         return {
             "action": value.get("action"),
             "summary": _truncate(str(value.get("summary") or ""), 180),
+            "failure_conditions": _listify(value.get("failure_conditions"))[:2],
+            "primary_challenges": _listify(value.get("primary_challenges"))[:2],
+            "business_case": value.get("business_case") or {},
             "dimensions": {
                 key: [_truncate(str(text), 140) for text in _listify(items)[:2]]
                 for key, items in by_dimension.items()
@@ -678,6 +699,8 @@ def _build_judge_retry_prompt(
         if isinstance(item, dict)
     ]
     retry_bundle = {
+        "primary": _truncate(str(primary.get("summary") or ""), 140),
+        "opposing": _truncate(str(opposing.get("summary") or ""), 140),
         "intent": bundle.get("intent"),
         "dimension_evidence": bundle.get("dimension_evidence") or {},
         "deterministic_price_plan": bundle.get("deterministic_price_plan") or {},
@@ -690,7 +713,9 @@ def _build_judge_retry_prompt(
   "winner": "primary|opposing|no_trade|insufficient_data",
   "final_action": "hold|add|reduce|take_profit|stop_loss|open|wait|reject|monitor|insufficient_data",
   "decision_summary": "一句话",
-  "reason": "一句话",
+  "reason": "用中文解释哪条证据解决了双方分歧",
+  "accepted_arguments": ["采纳依据"],
+  "rejected_arguments": ["不采纳的理由"],
   "dimension_assessments": [
     {{"dimension":"technical","plan_verdict":"support|mixed|insufficient|opposing|hard_veto","summary":"一句话","evidence_refs":["真实 ref"],"scenario_ids":[],"missing":[]}},
     {{"dimension":"capital_flow","plan_verdict":"support|mixed|insufficient|opposing|hard_veto","summary":"一句话","evidence_refs":["真实 ref"],"scenario_ids":[],"missing":[]}},
@@ -886,6 +911,19 @@ def _mark_debate_parse_failure(
     return result
 
 
+def _verified_business_case(payload, bundle):
+    case = payload.get("business_case")
+    if not isinstance(case, dict):
+        return {}
+    allowed = {row["ref"] for row in bundle.get("evidence_ledger", []) if row.get("ref")
+               and row.get("dimension") in ("fundamental", "intel") and row.get("status") == "success"}
+    refs = _listify(case.get("refs"))
+    if not refs or not set(refs).issubset(allowed):
+        return {}
+    return {"refs": refs, **{key: case[key].strip() for key in ("business", "driver", "test")
+                             if isinstance(case.get(key), str) and case[key].strip()}}
+
+
 def _normalize_thesis(value: Dict[str, Any], *, role: str) -> Dict[str, Any]:
     return {
         "role": role,
@@ -901,7 +939,11 @@ def _normalize_thesis(value: Dict[str, Any], *, role: str) -> Dict[str, Any]:
 
 
 def _normalize_judge(value: Dict[str, Any]) -> Dict[str, Any]:
+    paths = value.get("scenarios")
     return {
+        "dispute": value.get("dispute") if isinstance(value.get("dispute"), str) else "",
+        "scenarios": {key: paths[key].strip() for key in ("improve", "range", "weaken")
+                      if isinstance(paths, dict) and isinstance(paths.get(key), str) and paths[key].strip()},
         "winner": str(value.get("winner") or "insufficient_data"),
         "final_action": str(value.get("final_action") or "insufficient_data"),
         "decision_summary": str(value.get("decision_summary") or value.get("reason") or "-"),

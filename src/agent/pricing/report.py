@@ -61,6 +61,8 @@ _STATUS_LABELS = {
     GenerationStatus.NO_PLAN: "暂无计划",
 }
 _REASON_LABELS = {
+    "RISK_REWARD_BELOW_MINIMUM": "扣费后的预期收益相对风险不足",
+    "MISSING_HISTORICAL_CHIP_SNAPSHOT": "缺少历史筹码分布",
     "SYSTEM_DISABLED": "确定性价格计划功能已关闭",
     "SYSTEM_NOT_READY": "系统就绪检查未通过",
     "UNSUPPORTED_INSTRUMENT": "当前版本仅支持 A 股普通股票",
@@ -231,10 +233,16 @@ def _render_execution_decision(result: TradePlanResult) -> list[str]:
                 else "- 权限校验：模型越权价格已丢弃；本轮未形成可分离的结构化维度评审"
             )
     if decision is not None:
+        selected = next((item for item in result.price_plan.scenarios
+                         if item.scenario_id == decision.selected_scenario_id), None)
+        selected_label = (f"{_ROLE_LABELS[selected.role]} · 排名 {selected.base_rank}" if selected
+                          else "未匹配到场景" if decision.selected_scenario_id else "无")
         lines.extend(
             [
                 f"- 风险偏好：{_RISK_PROFILE_LABELS.get(decision.risk_profile, decision.risk_profile)}",
-                f"- 选中场景：`{decision.selected_scenario_id or '无'}`",
+                f"- 选中场景：{selected_label}" + (
+                    f"（`{decision.selected_scenario_id}`）" if decision.selected_scenario_id else ""
+                ),
                 f"- 仓位上限：{_position(decision.target_position_pct)}",
                 f"- 计划数量：{decision.planned_quantity if decision.planned_quantity is not None else '未绑定账户'}",
                 f"- 账户净盈亏比：{_number(decision.account_net_rr_1)}",
