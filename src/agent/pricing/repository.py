@@ -90,6 +90,8 @@ class PricePlanRepository:
                     created_at=_naive_datetime(stored.created_at),
                 )
             )
+            # 先落库 plan 主体，确保后续 lifecycle event / state 的外键可达。
+            session.flush()
             self._link_trace(session, stored.plan_id, stored.trace_ref)
             self._save_market_rules(session, stored)
             for scenario in stored.scenarios:

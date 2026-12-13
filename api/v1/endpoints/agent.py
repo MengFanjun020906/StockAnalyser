@@ -3658,17 +3658,21 @@ class TraceArtifactWriter:
         composite_verdict = None
         risk_gate = None
         if context is not None:
-            composite_verdict = _build_trace_composite_verdict_payload(
-                result=result,
-                context=context,
-                tool_calls=tool_calls,
-            )
-            risk_gate = _build_trace_risk_gate_payload(
-                result=result,
-                context=context,
-                tool_calls=tool_calls,
-                composite_payload=composite_verdict,
-            )
+            try:
+                composite_verdict = _build_trace_composite_verdict_payload(
+                    result=result,
+                    context=context,
+                    tool_calls=tool_calls,
+                )
+                risk_gate = _build_trace_risk_gate_payload(
+                    result=result,
+                    context=context,
+                    tool_calls=tool_calls,
+                    composite_payload=composite_verdict,
+                )
+            except Exception as exc:
+                # 影子评估失败不应阻断 summary.json / final.md 落盘。
+                logger.warning("Trace composite/risk gate build failed: %s", exc)
         _write_trace_json(self.path / "composite_verdict.json", composite_verdict)
         _write_trace_json(self.path / "risk_gate.json", risk_gate)
         payload["composite_verdict"] = composite_verdict

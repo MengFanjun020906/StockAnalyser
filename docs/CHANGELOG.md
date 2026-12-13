@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [修复] 分析成功后的影子评估或价格计划落库失败不再中断链路落盘，价格计划主体先写库再记生命周期事件，修复 PostgreSQL 外键报错导致报告刷新后显示失败的问题。
 - [修复] 模拟盘决策台账在统计数据为空时不再触发 TypeScript 构建错误（TS18047），前端构建恢复正常。
 - [新功能] 多用户 P1 用户级模型配置：新增 `/api/v1/user/model-settings`（GET/PUT/DELETE）与「设置 → AI 模型 → 我的模型配置」卡片，用户可用自己的模型与 API Key 运行分析；Key 使用 Fernet 加密入库，接口只返回末 4 位掩码。
 - [改进] Agent 分析链路按用户注入 LLM 运行时（contextvar）：普通用户未配置 Key 时返回 403，不再回退消耗服务端全局 Key；管理员回退由 `ADMIN_ALLOW_GLOBAL_KEY_FALLBACK` 控制。
