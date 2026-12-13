@@ -32,12 +32,26 @@ describe('CandidatePoolPage', () => {
     expect(await screen.findByText('候选池')).toBeInTheDocument();
     expect(screen.getByText('贵州茅台')).toBeInTheDocument();
     expect(screen.getByText('600519')).toBeInTheDocument();
-    expect(screen.getByText('AlphaSift YAML 多因子策略入池')).toBeInTheDocument();
+    expect(screen.getAllByText('AlphaSift YAML 多因子策略入池').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: /多源共振/ })).not.toBeInTheDocument();
     expect(screen.getByText('候选入池榜')).toBeInTheDocument();
     expect(screen.getByText('重点观察')).toBeInTheDocument();
     expect(screen.getByText('硬策略主干')).toBeInTheDocument();
     expect(screen.getByText('可用')).toBeInTheDocument();
     expect(screen.getAllByText('新进入').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('explains incomplete results without claiming the fallback pool was unused', async () => {
+    const detail = makeDetail('partial-run');
+    detail.run.status = 'partial';
+    detail.run.candidateSource = 'fallback';
+    mocks.getLatest.mockResolvedValue({ ...detail, fundamentalStatus: { status: 'missing_packet' } });
+    mocks.getRuns.mockResolvedValue({ runs: [detail.run] });
+    render(<CandidatePoolPage />);
+    expect(await screen.findByText('数据不完整')).toBeInTheDocument();
+    expect(screen.getByText('未收到基本面数据')).toBeInTheDocument();
+    expect(screen.getByText('本轮使用兜底池，请先核对来源')).toBeInTheDocument();
+    expect(screen.queryByText('未使用兜底池')).not.toBeInTheDocument();
   });
 
   it('opens the candidate evidence drawer', async () => {
@@ -46,7 +60,7 @@ describe('CandidatePoolPage', () => {
 
     render(<CandidatePoolPage />);
 
-    fireEvent.click(await screen.findByText('贵州茅台'));
+    fireEvent.click(await screen.findByRole('button', { name: '贵州茅台' }));
 
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
     expect(screen.getByText('证据拆解')).toBeInTheDocument();

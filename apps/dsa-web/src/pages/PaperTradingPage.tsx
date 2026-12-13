@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as echarts from 'echarts';
 import { Activity, CircleAlert, Clock3, RefreshCw } from 'lucide-react';
 import { paperTradingApi } from '../api/paperTrading';
+import { cn } from '../utils/cn';
 import type { ParsedApiError } from '../api/error';
 import { getParsedApiError, toApiErrorMessage } from '../api/error';
 import {
@@ -274,7 +275,7 @@ const TradesTable: React.FC<{ trades: PaperTradingTradesResponse | null }> = ({ 
               <td className="px-3 py-2.5 text-right tabular-nums">{fmtPrice(trade.price)}</td>
               <td className="px-3 py-2.5 text-right tabular-nums">{fmtMoney(trade.amount)}</td>
               <td className="px-3 py-2.5 text-right tabular-nums text-secondary-text">{fmtMoney(trade.fees)}</td>
-              <td className="px-3 py-2.5 text-[12px] text-secondary-text">{trade.reason || '--'}</td>
+              <td className="px-3 py-2.5 text-[12px] text-secondary-text">{trade.reason === 'day_two_close' ? '次日收盘退出' : trade.reason || '--'}</td>
             </tr>
           ))}
         </tbody>
@@ -506,6 +507,7 @@ const PaperTradingPage: React.FC = () => {
 
   const account = overview?.account ?? null;
   const intraday = overview?.intraday ?? null;
+  const featured = book === 'C' || book === 'E';
   const risk = overview?.risk ?? null;
   const displayEquity = intraday?.available ? intraday.equity : account?.equity;
   const displayTodayReturn = intraday?.available ? intraday.todayReturn : account?.todayReturn;
@@ -522,14 +524,15 @@ const PaperTradingPage: React.FC = () => {
     : [
         { value: 'A' as PaperTradingBookId, label: 'A 账本 · AI 动作驱动', meta: '' },
         { value: 'B' as PaperTradingBookId, label: 'B 账本 · 价格触发', meta: '' },
+        { value: 'C' as PaperTradingBookId, label: 'C 账本 · 首选回踩', meta: '' },
+        { value: 'E' as PaperTradingBookId, label: 'E 账本 · 首选动态', meta: '' },
       ]);
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 p-4 sm:p-6">
       <PageHeader
-        eyebrow="Paper Trading"
-        title="模拟盘实盘跟踪"
-        description="影子账本并行运行：A 账本按 AI 最终动作买入，B 账本按价格触及入场区买入。全部为模拟撮合，不接券商、不产生真实委托。"
+        title="模拟盘"
+        description="A 跟随 AI，B 跟踪价格区间。C、E 仅模拟报告首选，分别测试回踩与动态入场，不提交真实委托。"
         actions={
           <>
             <Badge variant={market?.isLive ? 'success' : 'warning'}>
@@ -554,9 +557,10 @@ const PaperTradingPage: React.FC = () => {
           onChange={setBook}
           variant="segmented"
           ariaLabel="切换模拟盘账本"
+          className="max-w-full overflow-x-auto whitespace-nowrap"
         />
         <div className="flex items-center gap-2 text-xs text-secondary-text">
-          <Badge variant="history">30s 轮询</Badge>
+          <Badge variant="history">每 {POLL_FAST_MS / 1000} 秒刷新行情</Badge>
           <span>{overview?.settlement?.message || '--'}</span>
         </div>
       </div>
@@ -588,7 +592,7 @@ const PaperTradingPage: React.FC = () => {
         <InlineAlert variant={settleNotice.variant} title="结算结果" message={settleNotice.text} />
       ) : null}
 
-      <div className="flex flex-wrap items-start gap-x-8 gap-y-3 rounded-xl border border-border bg-card px-4 py-3">
+      <div className="grid grid-cols-2 gap-4 rounded-xl border border-border bg-card p-4 tabular-nums sm:grid-cols-3 xl:grid-cols-6">
         <Metric
           label={intraday?.available ? '总资产（盘中估值）' : '总资产（收盘结算）'}
           value={loading && displayEquity == null ? '--' : `¥ ${fmtMoney(displayEquity)}`}
@@ -624,8 +628,14 @@ const PaperTradingPage: React.FC = () => {
         />
       </div>
 
-      <section className="rounded-xl border border-border bg-card px-4 py-3">
-        <div className="flex flex-wrap items-end justify-between gap-4">
+      <details className="rounded-xl border border-border bg-card px-4 py-3">
+        <summary className="cursor-pointer text-[13px] font-medium">
+          风控设置
+          <span className={cn('ml-3 text-xs font-normal', risk?.triggered ? 'text-warning' : 'text-secondary-text')}>
+            {!risk ? '暂无风控数据' : risk.triggered ? (featured ? '已触发：停止开仓，继续止损' : '已触发：停止开仓，忽略止损') : `当前回撤 ${fmtPct(risk.currentDrawdownPct)} · ${risk.maxDrawdownPct ? `阈值 ${risk.maxDrawdownPct}%` : '未设回撤阈值'}`}
+          </span>
+        </summary>
+        <div className="mt-4 flex flex-wrap items-end justify-between gap-4">
           <div className="flex flex-wrap items-end gap-4">
             <Input
               label="单票仓位硬上限（%）"
@@ -640,7 +650,7 @@ const PaperTradingPage: React.FC = () => {
             />
             <Input
               label="组合最大回撤阈值（%）"
-              hint="0 = 关闭；超过后停止开仓并忽略止损"
+              hint="0 = 关闭，超过阈值停止开仓"
               type="number"
               min={0}
               max={100}
@@ -651,9 +661,6 @@ const PaperTradingPage: React.FC = () => {
             />
           </div>
           <div className="flex items-center gap-2">
-            <Badge variant={risk?.triggered ? 'warning' : 'history'}>
-              {risk?.triggered ? '已触发：停止开仓 + 忽略止损' : '未触发'}
-            </Badge>
             <Button
               size="sm"
               isLoading={savingRisk}
@@ -665,10 +672,9 @@ const PaperTradingPage: React.FC = () => {
           </div>
         </div>
         <p className="mt-2 text-[11px] text-muted-text">
-          当前回撤 {fmtPct(risk?.currentDrawdownPct)}，阈值 {risk?.maxDrawdownPct ?? 0}%。回撤超过阈值后，账本不再开新仓，
-          触及止损的持仓继续持有，止盈照常执行。参数写入服务器 .env，下次结算生效。
+          C、E 最多持有 3 只，单股上限 15%，单笔计划风险上限 0.5%。回撤触发后 A、B 暂停止损，C、E 仍执行 1.5 ATR 止损和次日收盘退出。参数写入服务器 .env，下次结算生效。
         </p>
-      </section>
+      </details>
 
       {riskNotice ? (
         <InlineAlert variant={riskNotice.variant} title="风控参数" message={riskNotice.text} />

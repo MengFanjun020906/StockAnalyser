@@ -22,7 +22,8 @@ describe('Shell', () => {
       </MemoryRouter>
     );
 
-    expect(screen.getByRole('link', { name: '链路追踪' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '研究工作台' })).toBeInTheDocument();
+    expect(document.title).toBe('研究工作台 · StockAnalyser');
     expect(screen.getByText('page content')).toBeInTheDocument();
     expect(screen.getByRole('navigation', { name: '主导航' })).toBeInTheDocument();
   });

@@ -1,4 +1,4 @@
-export type PaperTradingBookId = 'A' | 'B';
+export type PaperTradingBookId = 'A' | 'B' | 'C' | 'E';
 
 export interface MarketPhase {
   phase: 'open' | 'break' | 'pre_open' | 'closed' | string;

@@ -865,6 +865,40 @@ You can tune the behavior in `.env`:
 
 ## Backtesting
 
+**Daily featured paper books**
+
+With `AGENT_PAPER_TRADING_ENABLED=true` and `main.py --schedule`, the existing 30-minute task settles local bars on weekdays after 18:00 by default. A and B retain their existing policies. C and E use c.db and e.db for the pullback and gap/trend rules below. They read successful wait, monitor or open report picks dated from the prior trading session through the day before settlement. These hypothetical trades include conditional picks without granting order authority. No new selection or LLM call occurs. Missing bars or scheduler downtime can cause missed sessions.
+
+Each new book limits positions to three, each budget to 15% and planned loss to 0.5% of prior equity including estimated costs, subject to tighter user caps. Stops sit 1.5 ATR below entry. T+1 applies. Exit at the next tradable close unless stopped earlier that session. Gaps and locked markets can exceed the risk budget. Drawdown protection freezes entries only for C and E. API book identifiers now include C and E. Run `rtk .venv/bin/python scripts/run_paper_trading.py --report-only` for featured_sessions and comparison.common_window once shared dates exist. Revert code and restart the scheduler to roll back without deleting ledgers.
+
+**Featured execution grid**
+
+After the selection replay, run `rtk .venv/bin/python scripts/featured_execution.py selection-alpha.json > execution.json`. Deduplicated featured picks compare the rebuilt primary plan, next open, a one-session half-ATR pullback, a confirmed 20-day breakout and a trend/gap switch. The switch assumes immediate execution at the observed open. Fixed exits close on holding day 2, 3, 5 or 10 without additional stops. Dynamic exits use a 1.5 ATR trailing stop, 2 ATR target and ten-day timeout from the session after entry. Net returns equally weight opportunity dates with cash at zero. Per-trade returns exclude cash. Offline only.
+
+**Historical selection reports**
+
+Run `rtk .venv/bin/python scripts/selection_alpha_replay.py > selection-alpha.json`. Use `--data` for an alternative directory containing agent_traces, stock_analysis.db, adj_factors.db and factor_eval_cache. This offline replay requires cached 000985.CSI prices. Reports now put opportunity and execution picks first and move ordinary watch names into the body. The two-session review note changes neither order validity nor scheduling or paper trading.
+
+Successful reports with wait, monitor or open decisions are evaluated from the first session open after the trace date to the second, fifth, tenth and twentieth session closes. Picks are deduplicated by entry date and symbol, then weighted equally within and across entry dates. Factor-adjusted stock returns are compared with the index over matching dates. Net excess includes reference costs and slippage. Missing data, one-price endpoints and immature windows are counted. Paired spreads compare groups in the same report before averaging by entry day. The remaining pool comparison requires picks to be in the original pool. Spreads are percentage points, without factor neutralization. Windows can overlap. Results do not measure actual fills or account returns.
+
+**Offline A-share entry comparison**
+
+H uses F when the close exceeds the 20-day average, that average exceeds the 60-day average and it has risen over five sessions. H abstains when all three comparisons reverse and uses C otherwise. I requires H's original reversal confirmation and a close at or above the entry ceiling on the same day.
+
+Pass `--sessions 2026-06-01 2026-06-02 --details` to assign each symbol to one date by hash instead of rolling windows. Skip missing sessions. Save two disjoint batches with different sample offsets and dates, then run `rtk .venv/bin/python scripts/pricing_entry_compare.py early.json late.json`. Repeated symbols and overlapping validation periods are rejected. All nine rules share the same resolved windows. Cash and unfilled signals earn zero. The mean per equal-sized opportunity is measured in basis points. Both absolute return and improvement over A must remain positive before and after independently removing their strongest signal date. Only the highest early mean among qualifying candidates is checked for repeat performance. This is exploratory and never promotes a live rule.
+
+For a wider sample use `rtk .venv/bin/python scripts/pricing_entry_replay.py --sample-size 240 --workers 5 --windows 5 --stride 20 --details`. Six-digit local codes starting with 0, 3 or 6 are ordered by SHA-256. Use `--sample-offset 240 --sample-size 300` on the same database for a disjoint batch. Short histories are counted under skipped. Historical fill percentages exclude unevaluable and UNRESOLVED signals and do not predict future fills. Deterministic backtests apply slippage to the lower open on a gap through the stop. A locked limit-down stop carries to the next tradable open or remains unevaluable at timeout.
+
+F independently tests pullbacks in supportive weeks above a rising ten-day average. The stop sits 0.25 ATR below the three-day low. The prior 20-day high caps the target unless D confirms a breakout, allowing a range extension of up to 2 ATR. Closer resistance still binds. The maximum entry preserves at least 1.20 net reward/risk after costs and respects price, width and stop constraints. G adds E's reclaim confirmation to F.
+
+For unfilled orders whose entire order window stayed above the limit, `net_rr_at_low` measures reference net reward/risk at that window's low. The `below_minimum_at_low` count is a hindsight diagnostic only.
+
+Run `rtk .venv/bin/python scripts/pricing_entry_replay.py --windows 12 --stride 5 --details` against local read-only SQLite. Use `--db` or `--symbols 600519 002475` to override the database or historical plan universe. Omit `--details` for totals. Each symbol gets up to 12 windows spaced five bars apart with 37 forward bars. Review counts cover the entire database separately. New reports distinguish absent, disabled, unfinished and missing dimension verdicts.
+
+A rebuilds the original primary plan from 720 bars without current chip data. B checks all clusters and prefers the nearest eligible support. C and D independently add a closer retest in supportive weeks. C requires a rising 10-day average near the five-day low and a close 0.3–1 ATR above that low. D requires a close up to 1 ATR above the previous 20-day high on at least 1.5 times prior 20-day average volume. These setups substitute trend or volume evidence for multi-family clustering and retain resistance, stop and net reward/risk checks. E adds bullish closes reclaiming the entry ceiling after touch to B's confirmation options. Next-session limit orders, price limits, T+1 and reference costs still apply. No production plans or paper orders are written.
+
+`distinct_touches` counts symbol/date pairs. `missed_after_rally` counts evaluable selected windows with no fill and a fifth-day close up at least 3%. `mean_net_pct` covers closed trades only and is null without them. Windows may overlap and symbol selection is biased. Diagnostics can overlap and C/D diagnostics describe only the extra setup. Results convey neither portfolio performance nor account permission.
+
 The backtesting module automatically validates historical AI analysis records against actual price movements, evaluating the accuracy of analysis recommendations.
 
 ### How It Works

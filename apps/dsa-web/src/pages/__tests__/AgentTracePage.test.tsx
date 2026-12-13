@@ -368,7 +368,7 @@ describe('AgentTracePage', () => {
     expect(screen.getByText('2 / 4')).toBeInTheDocument();
     expect(screen.getByText('1.32')).toBeInTheDocument();
     expect(screen.getByText(/本周周线尚未收盘，Strategy 4 当前只显示临时分/)).toBeInTheDocument();
-    expect(screen.getAllByText('风控通过，允许执行「hold」。').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('风控通过，允许执行「持有」。').length).toBeGreaterThan(0);
     expect(screen.getAllByText('实时行情').length).toBeGreaterThan(0);
     expect(screen.getByText('历史')).toBeInTheDocument();
   });
@@ -389,6 +389,30 @@ describe('AgentTracePage', () => {
     await waitFor(() => expect(mocks.traceStream).toHaveBeenCalledWith(expect.objectContaining({
       message, stock_code: undefined,
     })));
+  });
+
+  it('ignores a late report after switching sessions without loading the same session twice', async () => {
+    mocks.getAccounts.mockResolvedValue({ accounts: [] });
+    let finishFirst!: (item: unknown) => void;
+    mocks.getTraceSession.mockReturnValueOnce(new Promise((resolve) => { finishFirst = resolve; }));
+    mocks.listTraceThreads.mockResolvedValue({ threads: [{
+      session_id: 'trace-second', title: '第二份研究', round_count: 1,
+      latest_status: 'success', last_active: '2026-12-08', latest_run_id: 'second',
+      runs: [{ run_id: 'second', artifact_dir: '/tmp/second', message: '第二份研究' }],
+    }] });
+    mocks.getTraceRun.mockResolvedValue({ message: '第二份研究', stockCode: '', status: 'success',
+      result: { success: true, session_id: 'trace-second', content: '第二份正文', tool_calls: [], events: [] } });
+    renderPage('/agent-trace/trace-first');
+    expect(await screen.findByText('正在读取研究记录…')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Trace 视图')).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /第二份研究/ }));
+    await screen.findByText('第二份正文');
+    await act(async () => finishFirst({ message: '第一份研究', stockCode: '', status: 'success',
+      result: { success: true, session_id: 'trace-first', content: '第一份正文', tool_calls: [], events: [] } }));
+    expect(screen.getByLabelText('分析问题')).toHaveValue('第二份研究');
+    expect(mocks.getTraceSession).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '阅读完整报告' }));
+    expect(screen.getByRole('tabpanel', { name: '报告' })).toHaveTextContent('第二份正文');
   });
 
   it('renders a multi-round session as a conversation with earlier questions and answers', async () => {
@@ -462,6 +486,7 @@ describe('AgentTracePage', () => {
 
     fireEvent.click(screen.getByLabelText('查看第 1 轮报告'));
     expect(await screen.findByText('第一轮报告正文')).toBeInTheDocument();
+    expect(screen.getByRole('tabpanel', { name: '报告' })).toBeVisible();
 
     fireEvent.click(screen.getByRole('button', { name: '开启新对话' }));
     await waitFor(() => expect(screen.queryByLabelText('会话记录')).not.toBeInTheDocument());
@@ -629,7 +654,7 @@ describe('AgentTracePage', () => {
 
     renderPage();
 
-    const historyButton = await screen.findByRole('button', { name: /600519/ });
+    const historyButton = await screen.findByRole('button', { name: /分析 600519/ });
     expect(window.localStorage.getItem('dsa.agentTrace.history.v1')).toContain('trace-server');
     fireEvent.click(historyButton);
     expect(await screen.findByText('服务端历史报告')).toBeInTheDocument();
@@ -728,7 +753,7 @@ describe('AgentTracePage', () => {
     renderPage('/agent-trace/trace-remote');
 
     expect(await screen.findByText('远端落盘结论')).toBeInTheDocument();
-    expect(screen.getByText('已从后端加载 Trace')).toBeInTheDocument();
+    expect(screen.getByText('已加载历史报告')).toBeInTheDocument();
     expect(mocks.getTraceSession).toHaveBeenCalledWith('trace-remote');
     expect(JSON.parse(window.localStorage.getItem('dsa.agentTrace.history.v1') || '[]')[0].id).toBe('trace-remote');
   });
@@ -1000,8 +1025,8 @@ describe('AgentTracePage', () => {
 
     renderPage('/agent-trace/trace-half-done');
 
-    expect(await screen.findByText('已从后端加载失败记录')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /继续此 Trace/ }));
+    expect(await screen.findByText('上次分析未完成')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /继续分析/ }));
 
     await waitFor(() => {
       expect(mocks.traceStream).toHaveBeenCalledWith(expect.objectContaining({
@@ -1115,7 +1140,7 @@ describe('AgentTracePage', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^运行$/ }));
 
     expect((await screen.findAllByText('风控闸门')).length).toBeGreaterThan(0);
-    expect(screen.getAllByText('风控阻断：原动作「sell」被改为「manual_review」。').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('风控阻断：原动作「卖出」被改为「人工复核」。').length).toBeGreaterThan(0);
   });
 
   it('does not send any stock code from the default stock-selection prompt', async () => {
@@ -2497,6 +2522,9 @@ describe('AgentTracePage', () => {
     expect(await screen.findByText('第二轮结论')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /新建会话/ }));
+    expect(screen.getByLabelText('分析问题')).toHaveValue('');
+    expect(screen.getByRole('button', { name: /^运行$/ })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('分析问题'), { target: { value: '分析 600519' } });
     mocks.traceStream.mockResolvedValueOnce(makeStreamResponse([
       {
         type: 'done',

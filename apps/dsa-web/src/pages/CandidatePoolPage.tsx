@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, BarChart3, Database, Layers3, ListFilter, RefreshCw, Search, ShieldCheck, Sparkles } from 'lucide-react';
+import { BarChart3, Database, RefreshCw, Search } from 'lucide-react';
 import { candidatePoolApi, type CandidatePoolDetail, type CandidatePoolItem, type CandidatePoolRun, type FundamentalCandidateStatus } from '../api/candidatePool';
 import type { ParsedApiError } from '../api/error';
 import { getParsedApiError } from '../api/error';
@@ -9,6 +9,16 @@ import { CandidatePoolTable, type CandidatePoolRow } from '../components/candida
 import { CandidatePoolDrawer } from '../components/candidates/CandidatePoolDrawer';
 import { ApiErrorAlert, Badge, Collapsible, EmptyState, StatusDot } from '../components/common';
 import { cn } from '../utils/cn';
+import { formatDateTime } from '../utils/format';
+
+const statusLabels: Record<string, string> = {
+  ok: '正常', partial: '数据不完整', empty: '暂无数据', unavailable: '暂不可用',
+  missing_packet: '未收到基本面数据', failed: '运行失败', timeout: '请求超时',
+};
+
+function statusLabel(status?: string): string {
+  return status ? statusLabels[status] ?? status : '未知';
+}
 
 const dimensionLabels: Record<string, string> = {
   strategy: '策略',
@@ -23,6 +33,8 @@ const dimensionLabels: Record<string, string> = {
 };
 
 const sourceLabels: Record<string, string> = {
+  thesis_desk_committee: '策略委员会',
+  expert_graph_discovery: '多专家候选发现',
   alphasift: 'AlphaSift',
   sequoia: 'Sequoia',
   fundamental: '基本面',
@@ -124,7 +136,7 @@ function isFundamentalCandidate(item: CandidatePoolItem): boolean {
 
 function fundamentalStatusTone(status?: string): 'default' | 'good' | 'warn' | 'bad' {
   if (status === 'ok') return 'good';
-  if (status === 'empty' || status === 'unavailable' || status === 'missing_packet') return 'warn';
+  if (status === 'empty' || status === 'unavailable' || status === 'missing_packet' || status === 'partial') return 'warn';
   if (status === 'failed' || status === 'timeout') return 'bad';
   return 'default';
 }
@@ -262,37 +274,6 @@ function candidateItemToRow(item: CandidatePoolItem): CandidatePoolRow {
   };
 }
 
-const KpiCard: React.FC<{ label: string; value: React.ReactNode; foot: string; icon: React.ReactNode; tone?: 'default' | 'good' | 'warn' | 'bad' }> = ({
-  label,
-  value,
-  foot,
-  icon,
-  tone = 'default',
-}) => (
-  <div className={cn(
-    'rounded-xl border bg-card px-4 py-3.5 ',
-    tone === 'good' && 'border-success/25',
-    tone === 'warn' && 'border-warning/25',
-    tone === 'bad' && 'border-danger/25',
-    tone === 'default' && 'border-border',
-  )}>
-    <div className="flex items-center justify-between gap-3">
-      <span className="text-[10px] uppercase tracking-[0.12em] text-muted-text">{label}</span>
-      <span className={cn(
-        'inline-flex h-6 w-6 items-center justify-center rounded-md border',
-        tone === 'good' && 'border-success/20 bg-success/10 text-success',
-        tone === 'warn' && 'border-warning/20 bg-warning/10 text-warning',
-        tone === 'bad' && 'border-danger/20 bg-danger/10 text-danger',
-        tone === 'default' && 'border-border bg-muted text-secondary-text',
-      )}>{icon}</span>
-    </div>
-    <div className="mt-2 flex items-baseline gap-2">
-      <span className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">{value}</span>
-    </div>
-    <div className="mt-1 text-[10px] text-muted-text">{foot}</div>
-  </div>
-);
-
 const CountStrip: React.FC<{ title: string; counts?: Record<string, number>; labels?: Record<string, string> }> = ({ title, counts, labels }) => {
   const entries = countEntries(counts);
   return (
@@ -318,9 +299,9 @@ const CountStrip: React.FC<{ title: string; counts?: Record<string, number>; lab
 };
 
 const QualityItem: React.FC<{ label: string; value: React.ReactNode; foot?: string }> = ({ label, value, foot }) => (
-  <div className="min-w-0 border-l border-border pl-3 first:border-l-0 first:pl-0">
-    <div className="text-[9px] uppercase tracking-[0.1em] text-muted-text">{label}</div>
-    <div className="mt-1 truncate text-xs font-medium text-foreground">{value}</div>
+  <div className="min-w-0 border-border max-md:last:col-span-2 md:border-l md:pl-3 md:first:border-l-0 md:first:pl-0">
+    <div className="text-[11px] font-medium text-muted-text">{label}</div>
+    <div className="mt-1 break-words text-xs font-medium leading-5 text-foreground">{value}</div>
     {foot ? <div className="mt-0.5 truncate text-[10px] text-muted-text">{foot}</div> : null}
   </div>
 );
@@ -333,7 +314,7 @@ const CandidatePoolPage: React.FC = () => {
   const [activeView, setActiveView] = useState<'all' | 'multi' | 'strong' | 'risk'>('all');
   const [query, setQuery] = useState('');
   const [selectedRow, setSelectedRow] = useState<CandidatePoolRow | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<ParsedApiError | null>(null);
 
   useEffect(() => {
@@ -385,6 +366,7 @@ const CandidatePoolPage: React.FC = () => {
   const fundamentalStatus: FundamentalCandidateStatus = detail?.fundamentalStatus || {};
   const fundamentalTone = fundamentalStatusTone(fundamentalStatus.status);
   const hardStrategyMissing = Boolean(summary.hardStrategyTrunkMissing);
+  const usingFallback = detail?.run?.fallbackUsed || isFallbackSource(detail?.run?.candidateSource);
   const fallbackCount = Number(summary.fallbackCount || 0);
   const hardExclusionCount = Number(summary.hardExclusionCount || 0);
 
@@ -449,17 +431,18 @@ const CandidatePoolPage: React.FC = () => {
   ];
 
   const toolbar = (
-    <div className="flex flex-col gap-2 xl:flex-row xl:items-center">
-      <div className="inline-flex w-fit items-center gap-0.5 rounded-lg border border-border bg-background p-0.5">
-        {tabItems.map((tab) => (
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="inline-flex flex-wrap items-center gap-1">
+        {tabItems.filter((tab) => tab.key === activeView || tab.key === 'all' || viewCounts[tab.key] > 0).map((tab) => (
           <button
             key={tab.key}
+            aria-pressed={activeView === tab.key}
             type="button"
             onClick={() => setActiveView(tab.key)}
             className={cn(
-              'inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[11px] transition',
+              'inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs transition',
               activeView === tab.key
-                ? 'bg-card text-foreground '
+                ? 'bg-primary-soft font-semibold text-primary-text'
                 : 'text-muted-text hover:text-secondary-text',
             )}
           >
@@ -468,7 +451,7 @@ const CandidatePoolPage: React.FC = () => {
           </button>
         ))}
       </div>
-      <div className="relative min-w-[190px] flex-1 xl:max-w-[280px]">
+      <div className="relative min-w-[190px] flex-1 sm:ml-auto sm:max-w-[280px]">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-text" />
         <input
           value={query}
@@ -478,7 +461,7 @@ const CandidatePoolPage: React.FC = () => {
           className="h-8 w-full rounded-md border border-border bg-background pl-8 pr-2 text-xs text-foreground outline-none transition placeholder:text-muted-text focus:border-primary/40"
         />
       </div>
-      <select
+      {dimensionOptions.length > 1 ? <select
         aria-label="筛选维度"
         value={activeDimension}
         onChange={(event) => setActiveDimension(event.target.value)}
@@ -489,10 +472,8 @@ const CandidatePoolPage: React.FC = () => {
             {dimension === 'all' ? '全部维度' : labelFor(dimensionLabels, dimension)}
           </option>
         ))}
-      </select>
-      <div className="text-[10px] text-muted-text xl:ml-auto">
-        显示 <span className="font-mono text-secondary-text">{rows.length}</span> / {items.length}
-      </div>
+      </select> : null}
+      {rows.length !== items.length ? <span className="text-xs text-muted-text">匹配 {rows.length} 只</span> : null}
     </div>
   );
 
@@ -500,36 +481,23 @@ const CandidatePoolPage: React.FC = () => {
     <div className="space-y-4 p-4 sm:p-6">
       <header className="flex flex-col gap-4 border-b border-border pb-4 lg:flex-row lg:items-end lg:justify-between">
         <div className="min-w-0">
-          <div className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-[0.16em] text-primary-text">
-            <ListFilter className="h-3.5 w-3.5" />
-            Agent L1 / Candidate Pool
-          </div>
-          <h1 className="mt-1.5 text-2xl font-semibold tracking-tight text-foreground">候选池</h1>
-          <p className="mt-1.5 max-w-3xl text-xs leading-5 text-secondary-text">
-            先看动作建议、信号评分和来源证据，再点开候选查看证据拆解、指标与风险；评分只用于池内排序，不等同于买卖裁决。
-          </p>
-          {detail?.run ? (
-            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-muted-text">
-              <span>{detail.run.createdAt}</span>
-              <span>{detail.run.candidateCount} 只候选</span>
-              <span>{detail.run.candidateSource || '--'}</span>
-              <span className="inline-flex items-center gap-1"><StatusDot tone={detail.run.status === 'ok' ? 'success' : 'warning'} />{detail.run.status || '--'}</span>
-            </div>
-          ) : null}
+          <h1 className="text-[22px] font-semibold tracking-tight text-foreground">候选池</h1>
+          <p className="mt-1 text-[13px] text-secondary-text">评分仅用于池内排序，不代表买卖建议。</p>
         </div>
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <div className="flex items-center gap-2">
           <label className="sr-only" htmlFor="candidate-run-select">选择候选池运行</label>
           <select
             id="candidate-run-select"
             aria-label="选择候选池运行"
-            className="h-9 min-w-[230px] rounded-md border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:border-primary/40"
+            className="h-9 min-w-0 flex-1 rounded-md border border-border bg-card px-2.5 text-xs text-foreground outline-none focus:border-primary/40 sm:min-w-[230px]"
             value={selectedRunId}
+            disabled={isLoading}
             onChange={(event) => void loadRun(event.target.value)}
           >
             {runs.length === 0 ? <option value="">暂无运行</option> : null}
             {runs.map((run) => (
               <option key={run.runId} value={run.runId}>
-                {run.createdAt} · {run.candidateCount} 只
+                {formatDateTime(run.createdAt)} · {run.candidateCount} 只
               </option>
             ))}
           </select>
@@ -547,32 +515,24 @@ const CandidatePoolPage: React.FC = () => {
 
       {error ? <ApiErrorAlert error={error} actionLabel="重试" onAction={() => void loadLatest()} /> : null}
 
-      {!detail?.run && !isLoading ? (
+      {!detail?.run && isLoading ? (
+        <p role="status" className="py-10 text-center text-sm text-secondary-text">正在读取候选池…</p>
+      ) : !detail?.run && error ? null : !detail?.run ? (
         <EmptyState
           title="还没有候选池记录"
-          description="运行一次选股 Trace 或调用 discover_watchlist_candidates 后，这里会显示最新候选池。"
+          description="在研究工作台选择「选股」并运行，完成后即可查看候选股。"
           icon={<Database className="h-8 w-8" />}
         />
       ) : (
         <>
-          <section className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-            <KpiCard label="当前候选" value={summary.candidateCount ?? items.length} foot={'本轮 ' + (detail?.run?.candidateCount ?? items.length) + ' 只 · 去重后展示'} icon={<Layers3 className="h-3.5 w-3.5" />} />
-            <KpiCard label="硬策略主干" value={hardStrategyMissing ? '缺失' : '可用'} tone={hardStrategyMissing ? 'bad' : 'good'} foot={hardStrategyMissing ? '需要检查 AlphaSift 策略源' : '策略源已参与本轮召回'} icon={<ShieldCheck className="h-3.5 w-3.5" />} />
-            <KpiCard label="多源共振" value={summary.multiSourceCount ?? 0} tone="good" foot="两个以上来源同时命中" icon={<Sparkles className="h-3.5 w-3.5" />} />
-            <KpiCard label="兜底 / 硬排除" value={String(fallbackCount) + ' / ' + String(hardExclusionCount)} tone={fallbackCount > 0 || hardExclusionCount > 0 ? 'warn' : 'default'} foot="兜底不代表真实推荐" icon={<AlertTriangle className="h-3.5 w-3.5" />} />
-          </section>
-
-          <section className="grid gap-3 rounded-xl border border-border bg-card px-4 py-3 md:grid-cols-4">
-            <QualityItem label="运行状态" value={detail?.run?.status || '--'} foot={detail?.run?.market ? '市场 ' + (marketLabels[detail.run.market] || detail.run.market) : undefined} />
-            <QualityItem
-              label="基本面发现"
-              value={<span className={cn('inline-flex items-center gap-1.5', fundamentalTone === 'bad' ? 'text-danger' : fundamentalTone === 'warn' ? 'text-warning' : 'text-success')}><StatusDot tone={fundamentalTone === 'bad' ? 'danger' : fundamentalTone === 'warn' ? 'warning' : 'success'} />{fundamentalStatus.status || '--'}</span>}
-              foot={(fundamentalStatus.candidateCount ?? 0) + ' 只 · 快照 ' + (fundamentalStatus.rowCount ?? '--') + ' 行'}
-            />
-            <QualityItem label="候选来源" value={detail?.run?.candidateSource ? displaySourceName(detail.run.candidateSource) : '--'} foot={detail?.run?.fallbackUsed ? '使用了兜底池' : '未使用兜底池'} />
-            <QualityItem label="运行说明" value={detail?.run?.note || '--'} foot={fundamentalStatus.latestPeriod ? '报告期 ' + fundamentalStatus.latestPeriod : undefined} />
-          </section>
-
+          {usingFallback || hardStrategyMissing || detail.run.status !== 'ok' || fundamentalTone === 'bad' || fundamentalTone === 'warn' ? (
+            <div role="status" className="flex flex-wrap items-center gap-x-4 gap-y-1 border-l-2 border-warning bg-warning/5 px-3 py-2 text-[13px] text-warning">
+              {detail.run.status !== 'ok' ? <strong>{statusLabel(detail.run.status)}</strong> : null}
+              {usingFallback ? <span>本轮使用兜底池，请先核对来源</span> : null}
+              {hardStrategyMissing ? <span>主策略缺失</span> : null}
+              {fundamentalTone === 'bad' || fundamentalTone === 'warn' ? <span>基本面：{statusLabel(fundamentalStatus.status)}</span> : null}
+            </div>
+          ) : null}
           <CandidatePoolTable
             rows={rows}
             selectedId={selectedId}
@@ -589,6 +549,17 @@ const CandidatePoolPage: React.FC = () => {
           </Collapsible>
 
           <Collapsible title="数据诊断" defaultOpen={false} icon={<Database className="h-4 w-4" />}>
+            <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-3">
+              <QualityItem label="硬策略主干" value={hardStrategyMissing ? '缺失' : summary.hardStrategyTrunkMissing === false ? '可用' : '未知'} foot={`兜底 ${fallbackCount} 只 · 硬排除 ${hardExclusionCount} 只`} />
+              <QualityItem
+                label="基本面发现"
+                value={<span className={cn('inline-flex items-center gap-1.5', { 'text-danger': fundamentalTone === 'bad', 'text-warning': fundamentalTone === 'warn', 'text-success': fundamentalTone === 'good' })}><StatusDot tone={fundamentalTone === 'bad' ? 'danger' : fundamentalTone === 'warn' ? 'warning' : fundamentalTone === 'good' ? 'success' : 'neutral'} />{statusLabel(fundamentalStatus.status)}</span>}
+                foot={(fundamentalStatus.candidateCount ?? 0) + ' 只 · 快照 ' + (fundamentalStatus.rowCount ?? '--') + ' 行'}
+              />
+              <QualityItem label="候选来源" value={detail.run.candidateSource ? displaySourceName(detail.run.candidateSource) : '--'} foot={usingFallback ? '使用了兜底池' : detail.run.fallbackUsed === false ? '未使用兜底池' : undefined} />
+              <QualityItem label="运行说明" value={detail?.run?.note || '--'} foot={fundamentalStatus.latestPeriod ? '报告期 ' + fundamentalStatus.latestPeriod : undefined} />
+              <QualityItem label="生成时间" value={formatDateTime(detail.run.createdAt)} foot={detail.run.market ? marketLabels[detail.run.market] || detail.run.market : undefined} />
+            </div>
             <div className="grid gap-3 text-xs md:grid-cols-2">
               <div className="rounded-lg border border-border bg-background p-3">
                 <div className="mb-2 text-[10px] uppercase tracking-[0.1em] text-muted-text">基本面快照</div>

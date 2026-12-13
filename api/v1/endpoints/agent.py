@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import uuid
 from datetime import date, datetime
 from pathlib import Path
@@ -1677,6 +1678,39 @@ async def get_agent_trace_run(run_id: str, http_request: Request = None):
     if not session_id:
         raise HTTPException(status_code=404, detail={"error": "not_found", "message": "Trace run 目录格式无效"})
     return _trace_history_item_from_artifact(session_id, path)
+
+
+@router.delete("/trace/runs/{run_id}")
+async def delete_agent_trace_run(run_id: str, http_request: Request = None):
+    """Delete one trace run's artifacts. Owners delete their own; admins may delete any."""
+    actor = require_actor(http_request)
+    normalized = str(run_id or "").strip()
+    if not re.match(r"^\d{8}-\d{6}-trace-[A-Za-z0-9_-]+$", normalized):
+        raise HTTPException(status_code=400, detail={"error": "invalid_run_id"})
+    root = _trace_artifact_root().resolve()
+    path = (root / normalized).resolve()
+    if path.parent != root or not path.is_dir() or not _trace_visible_to(path, actor):
+        raise HTTPException(
+            status_code=404,
+            detail={"error": "not_found", "message": f"未找到 Trace run {normalized}"},
+        )
+    session_id = _trace_session_id_from_artifact_dir(path) or normalized
+    try:
+        shutil.rmtree(path)
+    except OSError as exc:
+        logger.warning("Agent trace run delete failed: run_id=%s error=%s", normalized, exc)
+        raise HTTPException(
+            status_code=500,
+            detail={"error": "delete_failed", "message": f"删除 Trace run {normalized} 失败"},
+        ) from exc
+    user_service.record_audit(
+        "trace.run.delete",
+        user_id=actor.get("id"),
+        username=actor.get("username"),
+        request=http_request,
+        detail=f"run_id={normalized} session_id={session_id}",
+    )
+    return {"ok": True, "run_id": normalized, "session_id": session_id}
 
 
 @router.get("/trace/sessions/{session_id}")

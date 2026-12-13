@@ -1,6 +1,7 @@
 import type React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CalendarDays, Clock, GitBranch, Layers3, Network, Newspaper, RefreshCw, Search, ThumbsUp, VolumeX } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, GitBranch, Layers3, Network, Newspaper, RefreshCw, Search, ThumbsUp, VolumeX } from 'lucide-react';
+import { getTodayInShanghai } from '../utils/format';
 import { newsSignalsApi, type NewsSignalCard, type NewsSignalGraph, type NewsSignalListResponse, type NewsSignalMetrics, type NewsSignalRebuildResult } from '../api/newsSignals';
 import type { ParsedApiError } from '../api/error';
 import { getParsedApiError } from '../api/error';
@@ -169,43 +170,25 @@ const FeedbackButton: React.FC<{
   );
 };
 
+const headline = (summary: string) => summary.match(/^【([^】]+)】/)?.[1] || summary;
+
 const SignalCardRow: React.FC<{ item: NewsSignalCard; selected: boolean; onSelect: () => void }> = ({ item, selected, onSelect }) => {
-  const feedback = item.feedbackCounts || {};
+  const tone = item.marketImpact || item.newsTone || 'unknown';
   return (
     <button
       type="button"
+      aria-pressed={selected}
       onClick={onSelect}
-      className={cn(
-        'block w-full border px-4 py-3 text-left transition-colors',
-        selected ? 'border-primary/50 bg-primary-soft' : 'border-border bg-card hover:bg-foreground/[0.025]',
-      )}
+      className={cn('block w-full border-l-[3px] px-4 py-3 text-left transition-colors',
+        selected ? 'border-primary bg-primary-soft' : 'border-transparent hover:bg-muted')}
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={toneVariant(item.marketImpact || item.newsTone)}>{toneLabels[item.marketImpact || item.newsTone || 'unknown'] || item.marketImpact || item.newsTone || '--'}</Badge>
-            <Badge variant={layerVariant(item.signalLayer)}>{layerLabels[item.signalLayer || ''] || item.signalLayer || '产业层'}</Badge>
-            <Badge variant={horizonVariant(item.impactHorizon)}>{horizonLabels[item.impactHorizon || ''] || item.impactHorizon || '--'}</Badge>
-            <Badge variant={mappingVariant(item.mappingStatus)}>{item.mappingStatus || '--'}</Badge>
-            {item.status && item.status !== 'active' ? <Badge variant="warning">{statusLabels[item.status] || item.status}</Badge> : null}
-          </div>
-          <div className="mt-2 line-clamp-2 text-sm font-medium leading-6 text-foreground">{item.summaryShort || '--'}</div>
-        </div>
-        <div className="w-[62px] shrink-0 text-right">
-          <div className="text-lg font-semibold tabular-nums text-foreground">{fmtNum(item.adjustedSignalScore ?? item.signalScore)}</div>
-          <div className="text-xxs text-secondary-text">score</div>
-        </div>
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-secondary-text">
-        <span className="inline-flex items-center gap-1"><CalendarDays className="h-3.5 w-3.5" />{item.signalDate || '--'} {item.session || ''}</span>
-        <span className="inline-flex items-center gap-1"><Clock className="h-3.5 w-3.5" />{fmtDateTime(item.validUntil)}</span>
-        {(item.primaryIndustries || []).slice(0, 3).map((industry) => (
-          <span key={industry} className="border border-border bg-elevated px-2 py-0.5 text-xs text-secondary-text">{industry}</span>
-        ))}
-        {feedback.wrong || feedback.noisy || feedback.duplicate ? (
-          <span className="text-warning">反馈 {Number(feedback.wrong || 0) + Number(feedback.noisy || 0) + Number(feedback.duplicate || 0)}</span>
-        ) : null}
-      </div>
+      <span className="line-clamp-2 text-sm font-medium leading-6">{headline(item.summaryShort || '暂无摘要')}</span>
+      <span className="mt-1.5 flex items-center gap-2 text-xs text-muted-text">
+        <Badge variant={toneVariant(tone)}>{toneLabels[tone] || tone}</Badge>
+        <span className="truncate">{item.primaryIndustries?.join('、') || layerLabels[item.signalLayer || '']}</span>
+        {item.status && item.status !== 'active' ? <span className="text-warning">{statusLabels[item.status] || item.status}</span> : null}
+        <span className="ml-auto shrink-0 tabular-nums">信号分 {fmtNum(item.adjustedSignalScore ?? item.signalScore)}</span>
+      </span>
     </button>
   );
 };
@@ -232,25 +215,23 @@ const SignalDetail: React.FC<{
   const graphNodeById = new Map((graph?.nodes || []).map((node) => [node.id, node]));
 
   return (
-    <div className="border border-border bg-card">
+    <div className="min-w-0 rounded-xl border border-border bg-card [overflow-wrap:anywhere]">
       <div className="border-b border-border px-5 py-4">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={toneVariant(item.marketImpact || item.newsTone)}>{toneLabels[item.marketImpact || item.newsTone || 'unknown'] || item.marketImpact || item.newsTone || '--'}</Badge>
           <Badge variant={layerVariant(item.signalLayer)}>{layerLabels[item.signalLayer || ''] || item.signalLayer || '产业层'}</Badge>
           <Badge variant={horizonVariant(item.impactHorizon)}>{horizonLabels[item.impactHorizon || ''] || item.impactHorizon || '--'}</Badge>
-          <Badge variant={mappingVariant(item.mappingStatus)}>{item.mappingStatus || '--'}</Badge>
-          <Badge variant="default">{item.evidenceGrade || '--'} / {item.inferenceLevel || '--'}</Badge>
+          <span className="text-xs text-muted-text">{item.signalDate} · 有效至 {fmtDateTime(item.validUntil)}</span>
         </div>
-        <h2 className="mt-3 text-lg font-semibold leading-7 text-foreground">{item.summaryShort || '--'}</h2>
-        <div className="mt-2 flex flex-wrap gap-3 text-xs text-secondary-text">
-          <span>{item.signalDate || '--'} {item.session || ''}</span>
-          <span>有效至 {fmtDateTime(item.validUntil)}</span>
-          <span>刷新：{item.refreshTrigger || '--'}</span>
-        </div>
+        <h2 className="mt-3 text-lg font-semibold leading-7">{headline(item.summaryShort || '暂无摘要')}</h2>
+        {item.summaryShort?.startsWith('【') && item.summaryShort.includes('】') ? (
+          <p className="mt-2 text-sm leading-6 text-secondary-text">{item.summaryShort.slice(item.summaryShort.indexOf('】') + 1)}</p>
+        ) : null}
+        {item.refreshTrigger ? <p className="mt-2 text-xs text-muted-text">跟踪条件：{item.refreshTrigger}</p> : null}
       </div>
 
       <div className="grid gap-5 p-5">
-        <section>
+        {item.industryImpacts?.length ? <section>
           <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-foreground">
             <Layers3 className="h-4 w-4 text-primary-text" />
             产业影响
@@ -260,16 +241,20 @@ const SignalDetail: React.FC<{
               <div key={`${impact.industry}-${index}`} className="border border-border bg-elevated/50 px-3 py-2 text-sm">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium text-foreground">{impact.industry || '--'}</span>
-                  <Badge variant={toneVariant(impact.direction === 'benefit' ? 'positive' : impact.direction === 'harm' ? 'negative' : 'neutral')}>{impact.direction || '--'}</Badge>
-                  <span className="text-xs text-secondary-text">{impact.strength || '--'}</span>
+                  <Badge variant={toneVariant(impact.direction === 'benefit' ? 'positive' : impact.direction === 'harm' ? 'negative' : 'neutral')}>{impact.direction === 'benefit' ? '受益' : impact.direction === 'harm' ? '承压' : impact.direction || '--'}</Badge>
+                  <span className="text-xs text-secondary-text">{impact.strength === 'medium' ? '中等' : impact.strength === 'high' ? '强' : impact.strength === 'low' ? '弱' : impact.strength}</span>
                 </div>
-                <p className="mt-1 text-xs leading-5 text-secondary-text">{impact.rationale || '--'}</p>
+                {impact.rationale && impact.rationale !== item.summaryShort ? (
+                  <details className="mt-1 text-xs leading-5 text-secondary-text">
+                    <summary className="cursor-pointer">影响依据</summary>{impact.rationale}
+                  </details>
+                ) : null}
               </div>
             ))}
           </div>
-        </section>
+        </section> : null}
 
-        <section>
+        {item.companyImpacts?.length ? <section>
           <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-foreground">
             <GitBranch className="h-4 w-4 text-primary-text" />
             公司映射
@@ -287,102 +272,8 @@ const SignalDetail: React.FC<{
                 <p className="mt-2 line-clamp-2 text-xs leading-5 text-secondary-text">{impact.rationale || impact.role || '--'}</p>
               </div>
             ))}
-            {!(item.companyImpacts || []).length ? <div className="border border-border bg-elevated/50 px-3 py-2 text-sm text-secondary-text">仅产业级证据</div> : null}
           </div>
-        </section>
-
-        <section>
-          <div className="mb-2 text-sm font-semibold text-foreground">事件事实</div>
-          <div className="space-y-2">
-            {(item.extractedEvents || []).slice(0, 5).map((event, index) => (
-              <div key={event.eventId || `${event.rawEpisodeId}-${index}`} className="border border-border bg-elevated/50 px-3 py-2 text-sm">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant={event.verificationStatus === 'source_verified' ? 'success' : 'warning'}>
-                    {event.verificationStatus || 'source_only'}
-                  </Badge>
-                  <span className="font-medium text-foreground">[{event.eventType || '--'}]</span>
-                  <span className="text-xs tabular-nums text-secondary-text">置信 {fmtNum((event.confidence || 0) * 100, 0)}%</span>
-                  <span className="text-xs text-secondary-text">{event.extractor || '--'}</span>
-                </div>
-                <div className="mt-1 text-xs leading-5 text-secondary-text">
-                  {event.subject || '--'} {event.trigger ? `· ${event.trigger}` : ''} {event.object ? `-> ${event.object}` : ''}
-                  {event.metricValue ? <span className="tabular-nums"> · {event.metricValue}</span> : null}
-                </div>
-                {event.evidenceSentence ? <p className="mt-1 text-xs leading-5 text-foreground">{event.evidenceSentence}</p> : null}
-                {(event.entityLinks || []).length ? (
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {(event.entityLinks || []).slice(0, 6).map((link, linkIndex) => (
-                      <span key={`${String(link.name || link.symbol || linkIndex)}`} className="border border-border bg-card px-2 py-0.5 text-xs text-secondary-text">
-                        {String(link.name || link.symbol || '--')}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-            ))}
-            {!(item.extractedEvents || []).length ? <div className="border border-border bg-elevated/50 px-3 py-2 text-sm text-secondary-text">事件事实待抽取</div> : null}
-          </div>
-        </section>
-
-        <section>
-          <div className="mb-2 text-sm font-semibold text-foreground">传导路径</div>
-          <div className="space-y-2">
-            {(item.transmissionPaths || []).map((path, index) => (
-              <div key={`${path.source}-${index}`} className="border border-border bg-elevated/50 px-3 py-2 text-sm text-secondary-text">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant={path.eventCategory === '供应链/替代' ? 'warning' : path.eventCategory === '政策/宏观' ? 'history' : 'info'}>
-                    {path.eventCategory || '消息催化'}
-                  </Badge>
-                  <span className="font-medium text-foreground">{path.source || '--'} {'->'} {path.target || '--'}</span>
-                  {path.eventScore != null ? <span className="text-xs tabular-nums">事件得分 {fmtNum(path.eventScore, 1)}</span> : null}
-                </div>
-                {(path.chainSteps || []).length ? (
-                  <div className="mt-2 space-y-1">
-                    {(path.chainSteps || []).slice(0, 4).map((step, stepIndex) => (
-                      <div key={`${step.label}-${stepIndex}`} className="text-xs leading-5">
-                        <span className="font-medium text-foreground">[{step.label || '--'}]</span>{' '}
-                        <span>{step.text || '--'}</span>
-                        {step.score != null ? <span className="tabular-nums"> {'->'} {fmtNum(step.score, 1)}分</span> : null}
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="mt-1 text-xs leading-5">{path.mechanism || '--'}</div>
-                )}
-                {path.conclusion ? <p className="mt-2 text-xs leading-5 text-foreground">{path.conclusion}</p> : null}
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <section>
-          <div className="mb-2 flex items-center justify-between gap-3">
-            <div className="text-sm font-semibold text-foreground">入库质量</div>
-            <div className="text-xs text-secondary-text">{(item.rawEpisodes || []).length} 个来源</div>
-          </div>
-          <div className="space-y-2">
-            {(item.rawEpisodes || []).map((episode) => (
-              <div key={`${episode.episodeId}-quality`} className="border border-border bg-elevated/50 px-3 py-2 text-sm">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant={qualityVariant(episode.qualityGrade)}>{episode.qualityGrade || 'unknown'}</Badge>
-                  <span className="font-medium tabular-nums text-foreground">{fmtNum(episode.qualityScore, 0)} 分</span>
-                  {episode.status === 'low_quality' ? <Badge variant="warning">低质量入库</Badge> : null}
-                </div>
-                {(episode.qualityFlags || []).length ? (
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {(episode.qualityFlags || []).slice(0, 6).map((flag) => (
-                      <span key={flag} className="border border-border bg-card px-2 py-0.5 text-xs text-secondary-text">{flag}</span>
-                    ))}
-                  </div>
-                ) : null}
-                {episode.normalizedContent ? (
-                  <p className="mt-2 text-xs leading-5 text-secondary-text">{compactText(episode.normalizedContent, 260)}</p>
-                ) : null}
-              </div>
-            ))}
-            {!(item.rawEpisodes || []).length ? <div className="border border-border bg-elevated/50 px-3 py-2 text-sm text-secondary-text">来源质量待展开</div> : null}
-          </div>
-        </section>
+        </section> : null}
 
         <section>
           <div className="mb-2 text-sm font-semibold text-foreground">来源</div>
@@ -393,67 +284,175 @@ const SignalDetail: React.FC<{
                 href={episode.url || undefined}
                 target="_blank"
                 rel="noreferrer"
-                className="block border border-border bg-elevated/50 px-3 py-2 text-sm hover:bg-foreground/[0.025]"
+                className="block text-sm hover:text-primary-text"
               >
-                <div className="font-medium text-foreground">{episode.title || '--'}</div>
-                <div className="mt-1 text-xs text-secondary-text">{episode.source || '--'} · {fmtDateTime(episode.publishedAt)}</div>
+                {episode.title && episode.title !== headline(item.summaryShort || '') ? <div>{episode.title}</div> : null}
+                <div className="mt-1 text-xs text-secondary-text">
+                  {episode.source === 'cls_telegraph' ? '财联社电报' : episode.source || '来源未标注'} · {fmtDateTime(episode.publishedAt)}
+                  {episode.url ? <span className="ml-2 text-primary-text">查看原文 ↗</span> : null}
+                </div>
               </a>
             ))}
             {!(item.rawEpisodes || []).length ? <div className="border border-border bg-elevated/50 px-3 py-2 text-sm text-secondary-text">来源待展开</div> : null}
           </div>
         </section>
 
-        <section>
-          <div className="mb-2 flex items-center justify-between gap-3">
-            <div className="text-sm font-semibold text-foreground">事件线索</div>
-            <div className="text-xs text-secondary-text">
-              {graphLoading ? '加载中...' : `${graph?.summary?.edgeCount ?? graph?.edges?.length ?? 0} 条边`}
-            </div>
-          </div>
-          <div className="space-y-2">
-            {(graph?.edges || []).slice(0, 8).map((edge) => {
-              const relatedId = edge.relatedCardId || edge.targetCardId || edge.targetId || '';
-              const relatedNode = graphNodeById.get(relatedId);
-              const relatedLabel = edge.relatedLabel || edge.targetLabel || relatedNode?.label || (edge.targetType === 'card' ? '关联新闻' : edge.targetId) || '--';
-              const relatedDate = edge.relatedSignalDate || edge.targetSignalDate || relatedNode?.signalDate;
-              const paths = edge.relatedTransmissionPaths || edge.targetTransmissionPaths || relatedNode?.transmissionPaths || [];
-              return (
-                <div key={edge.edgeId || `${edge.sourceCardId}-${edge.targetId}-${edge.edgeType}`} className="border border-border bg-elevated/50 px-3 py-2 text-sm">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant={edge.edgeClass === 'semantic_similarity' ? 'info' : edge.edgeClass === 'event_clue' ? 'history' : 'default'}>
-                      {edgeClassLabels[edge.edgeClass || ''] || edge.edgeClass || '--'}
-                    </Badge>
-                    <Badge variant={qualityVariant(edge.qualityGrade)}>{edgeQualityLabels[edge.qualityGrade || ''] || edge.qualityGrade || '--'}</Badge>
-                    <span className="font-medium text-foreground">{edgeTypeLabels[edge.edgeType || ''] || edge.edgeType || '--'}</span>
-                    <span className="text-xs tabular-nums text-secondary-text">
-                      质量 {fmtNum(edge.edgeQuality, 0)} / 权重 {fmtNum((edge.weight || 0) * 100, 0)}%
-                    </span>
+        {item.extractedEvents?.length || item.transmissionPaths?.length ? <details>
+          <summary className="cursor-pointer text-sm font-medium">事件事实与传导路径</summary>
+          <div className="mt-3 space-y-4">
+            <section>
+              <div className="mb-2 text-sm font-semibold text-foreground">事件事实</div>
+              <div className="space-y-2">
+                {(item.extractedEvents || []).slice(0, 5).map((event, index) => (
+                  <div key={event.eventId || `${event.rawEpisodeId}-${index}`} className="border border-border bg-elevated/50 px-3 py-2 text-sm">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant={event.verificationStatus === 'source_verified' ? 'success' : 'warning'}>
+                        {event.verificationStatus || 'source_only'}
+                      </Badge>
+                      <span className="font-medium text-foreground">[{event.eventType || '--'}]</span>
+                      <span className="text-xs tabular-nums text-secondary-text">置信 {fmtNum((event.confidence || 0) * 100, 0)}%</span>
+                      <span className="text-xs text-secondary-text">{event.extractor || '--'}</span>
+                    </div>
+                    <div className="mt-1 text-xs leading-5 text-secondary-text">
+                      {event.subject || '--'} {event.trigger ? `· ${event.trigger}` : ''} {event.object ? `-> ${event.object}` : ''}
+                      {event.metricValue ? <span className="tabular-nums"> · {event.metricValue}</span> : null}
+                    </div>
+                    {event.evidenceSentence ? <p className="mt-1 text-xs leading-5 text-foreground">{event.evidenceSentence}</p> : null}
+                    {(event.entityLinks || []).length ? (
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {(event.entityLinks || []).slice(0, 6).map((link, linkIndex) => (
+                          <span key={`${String(link.name || link.symbol || linkIndex)}`} className="border border-border bg-card px-2 py-0.5 text-xs text-secondary-text">
+                            {String(link.name || link.symbol || '--')}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
-                  <div className="mt-2 font-medium leading-6 text-foreground">{relatedLabel}</div>
-                  {relatedDate ? <div className="mt-0.5 text-xs text-secondary-text">{relatedDate}</div> : null}
-                  {paths.slice(0, 2).map((path, index) => (
-                    <div key={`${edge.edgeId || relatedId}-path-${index}`} className="mt-2 border-l-2 border-primary/40 pl-3 text-xs leading-5 text-secondary-text">
-                      <div className="font-medium text-foreground">{path.eventCategory || '传导路径'}</div>
-                      <div>{[path.mechanism, path.target].filter(Boolean).join(' -> ') || path.conclusion || path.rationale || '传导信息待补充'}</div>
-                      {path.conclusion && (path.mechanism || path.target) ? <div className="mt-0.5">结论：{path.conclusion}</div> : null}
+                ))}
+                {!(item.extractedEvents || []).length ? <div className="border border-border bg-elevated/50 px-3 py-2 text-sm text-secondary-text">事件事实待抽取</div> : null}
+              </div>
+            </section>
+
+            <section>
+              <div className="mb-2 text-sm font-semibold text-foreground">传导路径</div>
+              <div className="space-y-2">
+                {(item.transmissionPaths || []).map((path, index) => (
+                  <div key={`${path.source}-${index}`} className="border border-border bg-elevated/50 px-3 py-2 text-sm text-secondary-text">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant={path.eventCategory === '供应链/替代' ? 'warning' : path.eventCategory === '政策/宏观' ? 'history' : 'info'}>
+                        {path.eventCategory || '消息催化'}
+                      </Badge>
+                      <span className="font-medium text-foreground">{path.source || '--'} {'->'} {path.target || '--'}</span>
+                      {path.eventScore != null ? <span className="text-xs tabular-nums">事件得分 {fmtNum(path.eventScore, 1)}</span> : null}
                     </div>
-                  ))}
-                  {edge.rationale ? <p className="mt-1 text-xs leading-5 text-secondary-text">关系说明：{edge.rationale}</p> : null}
-                  {(edge.qualityFlags || []).length ? (
-                    <div className="mt-2 flex flex-wrap gap-1">
-                      {(edge.qualityFlags || []).slice(0, 4).map((flag) => (
-                        <span key={flag} className="border border-border bg-card px-2 py-0.5 text-xs text-secondary-text">{flag}</span>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })}
-            {!graphLoading && !(graph?.edges || []).length ? (
-              <div className="border border-border bg-elevated/50 px-3 py-2 text-sm text-secondary-text">暂无关联边，重建卡片或同步图谱后会自动补规则线索。</div>
-            ) : null}
+                    {(path.chainSteps || []).length ? (
+                      <div className="mt-2 space-y-1">
+                        {(path.chainSteps || []).slice(0, 4).map((step, stepIndex) => (
+                          <div key={`${step.label}-${stepIndex}`} className="text-xs leading-5">
+                            <span className="font-medium text-foreground">[{step.label || '--'}]</span>{' '}
+                            <span>{step.text || '--'}</span>
+                            {step.score != null ? <span className="tabular-nums"> {'->'} {fmtNum(step.score, 1)}分</span> : null}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="mt-1 text-xs leading-5">{path.mechanism || '--'}</div>
+                    )}
+                    {path.conclusion ? <p className="mt-2 text-xs leading-5 text-foreground">{path.conclusion}</p> : null}
+                  </div>
+                ))}
+              </div>
+            </section>
           </div>
-        </section>
+        </details> : null}
+        <details>
+          <summary className="cursor-pointer text-sm font-medium">来源质量与关联图谱</summary>
+          <div className="mt-3 space-y-4">
+            <div className="flex flex-wrap gap-2">
+              <Badge variant={mappingVariant(item.mappingStatus)}>{item.mappingStatus || '--'}</Badge>
+              <Badge variant="default">{item.evidenceGrade || '--'} / {item.inferenceLevel || '--'}</Badge>
+            </div>
+            <section>
+              <div className="mb-2 flex items-center justify-between gap-3">
+                <div className="text-sm font-semibold text-foreground">入库质量</div>
+                <div className="text-xs text-secondary-text">{(item.rawEpisodes || []).length} 个来源</div>
+              </div>
+              <div className="space-y-2">
+                {(item.rawEpisodes || []).map((episode) => (
+                  <div key={`${episode.episodeId}-quality`} className="border border-border bg-elevated/50 px-3 py-2 text-sm">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant={qualityVariant(episode.qualityGrade)}>{episode.qualityGrade || 'unknown'}</Badge>
+                      <span className="font-medium tabular-nums text-foreground">{fmtNum(episode.qualityScore, 0)} 分</span>
+                      {episode.status === 'low_quality' ? <Badge variant="warning">低质量入库</Badge> : null}
+                    </div>
+                    {(episode.qualityFlags || []).length ? (
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {(episode.qualityFlags || []).slice(0, 6).map((flag) => (
+                          <span key={flag} className="border border-border bg-card px-2 py-0.5 text-xs text-secondary-text">{flag}</span>
+                        ))}
+                      </div>
+                    ) : null}
+                    {episode.normalizedContent ? (
+                      <p className="mt-2 text-xs leading-5 text-secondary-text">{compactText(episode.normalizedContent, 260)}</p>
+                    ) : null}
+                  </div>
+                ))}
+                {!(item.rawEpisodes || []).length ? <div className="border border-border bg-elevated/50 px-3 py-2 text-sm text-secondary-text">来源质量待展开</div> : null}
+              </div>
+            </section>
+            <section>
+              <div className="mb-2 flex items-center justify-between gap-3">
+                <div className="text-sm font-semibold text-foreground">事件线索</div>
+                <div className="text-xs text-secondary-text">
+                  {graphLoading ? '加载中...' : graph ? `${graph.summary?.edgeCount ?? graph.edges?.length ?? 0} 条关联` : '关联图谱暂不可用'}
+                </div>
+              </div>
+              <div className="space-y-2">
+                {(graph?.edges || []).slice(0, 8).map((edge) => {
+                  const relatedId = edge.relatedCardId || edge.targetCardId || edge.targetId || '';
+                  const relatedNode = graphNodeById.get(relatedId);
+                  const relatedLabel = edge.relatedLabel || edge.targetLabel || relatedNode?.label || (edge.targetType === 'card' ? '关联新闻' : edge.targetId) || '--';
+                  const relatedDate = edge.relatedSignalDate || edge.targetSignalDate || relatedNode?.signalDate;
+                  const paths = edge.relatedTransmissionPaths || edge.targetTransmissionPaths || relatedNode?.transmissionPaths || [];
+                  return (
+                    <div key={edge.edgeId || `${edge.sourceCardId}-${edge.targetId}-${edge.edgeType}`} className="border border-border bg-elevated/50 px-3 py-2 text-sm">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant={edge.edgeClass === 'semantic_similarity' ? 'info' : edge.edgeClass === 'event_clue' ? 'history' : 'default'}>
+                          {edgeClassLabels[edge.edgeClass || ''] || edge.edgeClass || '--'}
+                        </Badge>
+                        <Badge variant={qualityVariant(edge.qualityGrade)}>{edgeQualityLabels[edge.qualityGrade || ''] || edge.qualityGrade || '--'}</Badge>
+                        <span className="font-medium text-foreground">{edgeTypeLabels[edge.edgeType || ''] || edge.edgeType || '--'}</span>
+                        <span className="text-xs tabular-nums text-secondary-text">
+                          质量 {fmtNum(edge.edgeQuality, 0)} / 权重 {fmtNum((edge.weight || 0) * 100, 0)}%
+                        </span>
+                      </div>
+                      <div className="mt-2 font-medium leading-6 text-foreground">{relatedLabel}</div>
+                      {relatedDate ? <div className="mt-0.5 text-xs text-secondary-text">{relatedDate}</div> : null}
+                      {paths.slice(0, 2).map((path, index) => (
+                        <div key={`${edge.edgeId || relatedId}-path-${index}`} className="mt-2 border-l-2 border-primary/40 pl-3 text-xs leading-5 text-secondary-text">
+                          <div className="font-medium text-foreground">{path.eventCategory || '传导路径'}</div>
+                          <div>{[path.mechanism, path.target].filter(Boolean).join(' -> ') || path.conclusion || path.rationale || '传导信息待补充'}</div>
+                          {path.conclusion && (path.mechanism || path.target) ? <div className="mt-0.5">结论：{path.conclusion}</div> : null}
+                        </div>
+                      ))}
+                      {edge.rationale ? <p className="mt-1 text-xs leading-5 text-secondary-text">关系说明：{edge.rationale}</p> : null}
+                      {(edge.qualityFlags || []).length ? (
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          {(edge.qualityFlags || []).slice(0, 4).map((flag) => (
+                            <span key={flag} className="border border-border bg-card px-2 py-0.5 text-xs text-secondary-text">{flag}</span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+                {!graphLoading && graph && !graph.edges?.length ? (
+                  <div className="border border-border bg-elevated/50 px-3 py-2 text-sm text-secondary-text">暂无关联边，重建卡片或同步图谱后会自动补规则线索。</div>
+                ) : null}
+              </div>
+            </section>
+          </div>
+        </details>
 
         <div className="flex flex-wrap gap-2 border-t border-border pt-4">
           <FeedbackButton
@@ -490,7 +489,10 @@ const SignalDetail: React.FC<{
 };
 
 const NewsSignalsPage: React.FC = () => {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getTodayInShanghai();
+  const listRequest = useRef(0);
+  const detailRequest = useRef(0);
+  const detailRef = useRef<HTMLDivElement>(null);
   const [signalDate, setSignalDate] = useState(today);
   const [signalLayer, setSignalLayer] = useState('');
   const [industry, setIndustry] = useState('');
@@ -508,14 +510,16 @@ const NewsSignalsPage: React.FC = () => {
   const [syncingGraphiti, setSyncingGraphiti] = useState(false);
   const [feedbacking, setFeedbacking] = useState(false);
   const [error, setError] = useState<ParsedApiError | null>(null);
+  const [detailError, setDetailError] = useState<ParsedApiError | null>(null);
   const [buildResult, setBuildResult] = useState<NewsSignalRebuildResult | null>(null);
   const [graphSyncResult, setGraphSyncResult] = useState<Record<string, unknown> | null>(null);
 
   const loadData = useCallback(async () => {
+    const request = ++listRequest.current;
     setLoading(true);
     setError(null);
     try {
-      const [listResult, metricResult] = await Promise.all([
+      const [listResult, metricResult] = await Promise.allSettled([
         newsSignalsApi.list({
           signalDate: signalDate || undefined,
           signalLayer: signalLayer || undefined,
@@ -526,38 +530,49 @@ const NewsSignalsPage: React.FC = () => {
         }),
         newsSignalsApi.metrics(signalDate || undefined),
       ]);
-      setData(listResult);
-      setMetrics(metricResult);
-      const firstId = listResult.items[0]?.cardId || '';
-      setSelectedId((current) => current || firstId);
-      if (!listResult.items.some((item) => item.cardId === selectedId)) {
-        setSelectedId(firstId);
-      }
+      if (request !== listRequest.current) return;
+      if (listResult.status === 'rejected') throw listResult.reason;
+      const list = listResult.value;
+      setData(list);
+      setMetrics(metricResult.status === 'fulfilled' ? metricResult.value : null);
+      if (metricResult.status === 'rejected') setError(getParsedApiError(metricResult.reason));
+      const firstId = list.items[0]?.cardId || '';
+      setSelectedId((current) => list.items.some((item) => item.cardId === current) ? current : firstId);
     } catch (err) {
+      if (request !== listRequest.current) return;
+      setData(null);
+      setMetrics(null);
+      setSelectedId('');
       setError(getParsedApiError(err));
     } finally {
-      setLoading(false);
+      if (request === listRequest.current) setLoading(false);
     }
-  }, [horizon, industry, selectedId, signalDate, signalLayer, status]);
+  }, [horizon, industry, signalDate, signalLayer, status]);
 
   const loadSelected = useCallback(async () => {
+    const request = ++detailRequest.current;
+    setDetailError(null);
     if (!selectedId) {
       setSelected(null);
       setSelectedGraph(null);
       return;
     }
     setGraphLoading(true);
+    setSelectedGraph(null);
     try {
-      const [item, graph] = await Promise.all([
+      const [item, graph] = await Promise.allSettled([
         newsSignalsApi.get(selectedId),
         newsSignalsApi.graph(selectedId, 200),
       ]);
-      setSelected(item);
-      setSelectedGraph(graph);
+      if (request !== detailRequest.current) return;
+      if (item.status === 'rejected') throw item.reason;
+      setSelected(item.value);
+      if (graph.status === 'fulfilled') setSelectedGraph(graph.value);
+      else setDetailError(getParsedApiError(graph.reason));
     } catch (err) {
-      setError(getParsedApiError(err));
+      if (request === detailRequest.current) setDetailError(getParsedApiError(err));
     } finally {
-      setGraphLoading(false);
+      if (request === detailRequest.current) setGraphLoading(false);
     }
   }, [selectedId]);
 
@@ -637,56 +652,56 @@ const NewsSignalsPage: React.FC = () => {
   const totalFeedback = Object.values(metrics?.feedbackCounts || {}).reduce((sum, value) => sum + Number(value || 0), 0);
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-6">
-      <div className="flex flex-col gap-3 border-b border-border pb-4 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <div className="mb-2 flex items-center gap-2">
-            <Newspaper className="h-5 w-5 text-primary-text" />
-            <span className="text-sm font-medium text-primary-text">News Signals</span>
+    <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-4 p-4 sm:p-6">
+      <div className="flex flex-wrap items-center gap-3">
+        <h1 className="text-[22px] font-semibold tracking-tight">消息面</h1>
+        <span className="text-xs text-muted-text">{loading ? '更新中…' : `当前 ${rows.length} 条`}</span>
+        <details className="ml-auto">
+          <summary className="cursor-pointer text-xs text-secondary-text">数据维护</summary>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <label className="inline-flex h-10 items-center justify-center gap-2 border border-border bg-elevated px-3 text-sm text-secondary-text">
+              <input
+                type="checkbox"
+                checked={includeSemanticEdges}
+                onChange={(event) => setIncludeSemanticEdges(event.target.checked)}
+                className="h-4 w-4 accent-cyan"
+              />
+              语义边
+            </label>
+            <button type="button" onClick={() => void rebuild()} disabled={rebuilding} className="btn-secondary inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap">
+              <RefreshCw className={cn('h-4 w-4', rebuilding ? 'animate-spin' : '')} />重建卡片
+            </button>
+            <button type="button" onClick={() => void syncGraphiti()} disabled={syncingGraphiti} className="btn-secondary inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap">
+              <Network className={cn('h-4 w-4', syncingGraphiti ? 'animate-pulse' : '')} />同步图谱
+            </button>
           </div>
-          <h1 className="text-2xl font-semibold tracking-normal text-foreground">消息面</h1>
-        </div>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-[150px_120px_140px_120px_180px_110px_auto_auto]">
-          <input type="date" value={signalDate} onChange={(event) => setSignalDate(event.target.value)} className="h-10 border border-border bg-elevated px-3 text-sm text-foreground outline-none" />
-          <select value={signalLayer} onChange={(event) => setSignalLayer(event.target.value)} className="h-10 border border-border bg-elevated px-3 text-sm text-foreground outline-none">
+        </details>
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap [&_input]:min-w-0 [&_select]:min-w-0">
+          <input aria-label="消息日期" type="date" value={signalDate} onChange={(event) => setSignalDate(event.target.value)} className="h-9 rounded-lg border border-border bg-elevated px-3 text-[13px] text-foreground focus:border-primary" />
+          <select aria-label="层级" value={signalLayer} onChange={(event) => setSignalLayer(event.target.value)} className="h-9 rounded-lg border border-border bg-elevated px-3 text-[13px] text-foreground focus:border-primary">
             <option value="">层级</option>
             <option value="industry">产业层</option>
             <option value="company">公司层</option>
             <option value="macro">宏观层</option>
           </select>
-          <select value={horizon} onChange={(event) => setHorizon(event.target.value)} className="h-10 border border-border bg-elevated px-3 text-sm text-foreground outline-none">
+          <select aria-label="周期" value={horizon} onChange={(event) => setHorizon(event.target.value)} className="h-9 rounded-lg border border-border bg-elevated px-3 text-[13px] text-foreground focus:border-primary">
             <option value="">周期</option>
             <option value="short">短期</option>
             <option value="medium">中期</option>
             <option value="long">长期</option>
           </select>
-          <select value={status} onChange={(event) => setStatus(event.target.value)} className="h-10 border border-border bg-elevated px-3 text-sm text-foreground outline-none">
+          <select aria-label="状态" value={status} onChange={(event) => setStatus(event.target.value)} className="h-9 rounded-lg border border-border bg-elevated px-3 text-[13px] text-foreground focus:border-primary">
             <option value="">状态</option>
             <option value="active">有效</option>
             <option value="suppressed">已降权</option>
             <option value="pending">待处理</option>
             <option value="low_quality">低质量</option>
           </select>
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-secondary-text" />
-            <input value={industry} onChange={(event) => setIndustry(event.target.value)} placeholder="产业" className="h-10 w-full border border-border bg-elevated pl-9 pr-3 text-sm text-foreground outline-none" />
+          <div className="relative col-span-2 sm:w-52">
+            <Search className="pointer-events-none absolute left-3 top-2 h-4 w-4 text-secondary-text" />
+            <input value={industry} onChange={(event) => setIndustry(event.target.value)} aria-label="搜索产业" placeholder="搜索产业" className="h-9 rounded-lg w-full border border-border bg-elevated pl-9 pr-3 text-[13px] text-foreground focus:border-primary" />
           </div>
-          <label className="inline-flex h-10 items-center justify-center gap-2 border border-border bg-elevated px-3 text-sm text-secondary-text">
-            <input
-              type="checkbox"
-              checked={includeSemanticEdges}
-              onChange={(event) => setIncludeSemanticEdges(event.target.checked)}
-              className="h-4 w-4 accent-cyan"
-            />
-            语义边
-          </label>
-          <button type="button" onClick={() => void rebuild()} disabled={rebuilding} className="btn-primary inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap">
-            <RefreshCw className={cn('h-4 w-4', rebuilding ? 'animate-spin' : '')} />重建卡片
-          </button>
-          <button type="button" onClick={() => void syncGraphiti()} disabled={syncingGraphiti} className="btn-secondary inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap">
-            <Network className={cn('h-4 w-4', syncingGraphiti ? 'animate-pulse' : '')} />同步图谱
-          </button>
-        </div>
       </div>
 
       {error ? <ApiErrorAlert error={error} /> : null}
@@ -701,49 +716,16 @@ const NewsSignalsPage: React.FC = () => {
         </div>
       ) : null}
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
-        <MetricTile label="卡片" value={String(metrics?.totalCards ?? data?.total ?? 0)} icon={<Newspaper className="h-4 w-4" />} hint={`有效 ${metrics?.activeCards ?? data?.summary?.active ?? 0}`} />
-        <MetricTile label="均分" value={fmtNum(metrics?.avgSignalScore)} icon={<GitBranch className="h-4 w-4" />} hint={`降权 ${metrics?.suppressedCards ?? data?.summary?.suppressed ?? 0}`} />
-        <MetricTile label="层级" value={String(Object.keys(data?.summary?.layerCounts || {}).length || Object.keys(metrics?.layerCounts || {}).length)} icon={<Layers3 className="h-4 w-4" />} hint={`产业 ${data?.summary?.layerCounts?.industry ?? metrics?.layerCounts?.industry ?? 0} / 公司 ${data?.summary?.layerCounts?.company ?? metrics?.layerCounts?.company ?? 0} / 宏观 ${data?.summary?.layerCounts?.macro ?? metrics?.layerCounts?.macro ?? 0}`} />
-        <MetricTile label="反馈" value={String(totalFeedback)} icon={<ThumbsUp className="h-4 w-4" />} hint={`否定 ${fmtPct(feedbackQuality?.negativeFeedbackRate)}`} />
-        <MetricTile label="入库质量" value={fmtNum(rawQuality?.avgQualityScore, 0)} icon={<AlertTriangle className="h-4 w-4" />} hint={`低质 ${fmtPct(rawQuality?.lowQualityRate)}`} />
-        <MetricTile label="边质量" value={fmtNum(edgeQuality?.avgEdgeQuality, 0)} icon={<Network className="h-4 w-4" />} hint={`弱边 ${fmtPct(edgeQuality?.weakEdgeRatio)} / 孤立 ${edgeQuality?.isolatedCardCount ?? 0}`} />
-      </div>
-
-      <div className="grid gap-3 lg:grid-cols-3">
-        <MetricBreakdown
-          title="入库质量分布"
-          items={[
-            { label: '原始消息', value: String(rawQuality?.rawEpisodeCount ?? 0) },
-            { label: 'high / medium / low', value: `${rawQuality?.qualityCounts?.high ?? 0} / ${rawQuality?.qualityCounts?.medium ?? 0} / ${rawQuality?.qualityCounts?.low ?? 0}` },
-            { label: '来源数', value: String(Object.keys(rawQuality?.sourceCounts || {}).length) },
-          ]}
-        />
-        <MetricBreakdown
-          title="边质量指标"
-          items={[
-            { label: '总边数 / 每卡边', value: `${edgeQuality?.edgeCount ?? 0} / ${fmtNum(edgeQuality?.avgEdgesPerCard, 2)}` },
-            { label: '强边 / 弱边', value: `${fmtPct(edgeQuality?.strongEdgeRatio)} / ${fmtPct(edgeQuality?.weakEdgeRatio)}` },
-            { label: '语义边 / 同事件边', value: `${edgeQuality?.semanticEdgeCount ?? 0} / ${edgeQuality?.sameEventEdgeCount ?? 0}` },
-          ]}
-        />
-        <MetricBreakdown
-          title="反馈控制"
-          items={[
-            { label: '否定反馈 / 涉及卡片', value: `${feedbackQuality?.negativeFeedbackTotal ?? 0} / ${feedbackQuality?.negativeCardCount ?? 0}` },
-            { label: '压制 / 移除公司', value: `${feedbackQuality?.controlRuleCounts?.suppressCard ?? 0} / ${feedbackQuality?.controlRuleCounts?.removeCompany ?? 0}` },
-            { label: 'Graph pending', value: String(metrics?.graphSyncCounts?.pending ?? 0) },
-          ]}
-        />
-      </div>
-
-      <div className="grid gap-5 lg:grid-cols-[minmax(360px,0.95fr)_minmax(0,1.25fr)]">
-        <div className="space-y-3">
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(320px,2fr)_minmax(0,3fr)]">
+        <div className="max-h-[32dvh] divide-y divide-border overflow-y-auto rounded-xl border border-border bg-card lg:sticky lg:top-4 lg:max-h-[calc(100dvh-10rem)]">
           {loading ? (
             <div className="border border-border bg-card p-6 text-sm text-secondary-text">加载中...</div>
           ) : rows.length ? (
             rows.map((item) => (
-              <SignalCardRow key={item.cardId} item={item} selected={item.cardId === selectedId} onSelect={() => setSelectedId(item.cardId)} />
+              <SignalCardRow key={item.cardId} item={item} selected={item.cardId === selectedId} onSelect={() => {
+                setSelectedId(item.cardId);
+                if (window.innerWidth < 1024) detailRef.current?.scrollIntoView({ block: 'start' });
+              }} />
             ))
           ) : (
             <div className="border border-border bg-card p-6">
@@ -751,8 +733,53 @@ const NewsSignalsPage: React.FC = () => {
             </div>
           )}
         </div>
-        <SignalDetail item={selected} graph={selectedGraph} graphLoading={graphLoading} onFeedback={sendFeedback} feedbacking={feedbacking} />
+        {!loading && rows.length ? (
+          <div ref={detailRef} className="min-w-0 scroll-mt-16">
+            {detailError ? <ApiErrorAlert error={detailError} actionLabel="重试" onAction={() => void loadSelected()} /> : null}
+            {selected?.cardId === selectedId ? (
+              <SignalDetail key={selectedId} item={selected} graph={selectedGraph} graphLoading={graphLoading} onFeedback={sendFeedback} feedbacking={feedbacking} />
+            ) : !detailError ? <p role="status" className="p-5 text-sm text-muted-text">正在读取消息…</p> : null}
+          </div>
+        ) : null}
       </div>
+      {metrics && !loading ? <details>
+        <summary className="cursor-pointer py-2 text-[13px] text-secondary-text">当日数据质量与反馈</summary>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+          <MetricTile label="卡片" value={String(metrics?.totalCards ?? data?.total ?? 0)} icon={<Newspaper className="h-4 w-4" />} hint={`有效 ${metrics?.activeCards ?? data?.summary?.active ?? 0}`} />
+          <MetricTile label="均分" value={fmtNum(metrics?.avgSignalScore)} icon={<GitBranch className="h-4 w-4" />} hint={`降权 ${metrics?.suppressedCards ?? data?.summary?.suppressed ?? 0}`} />
+          <MetricTile label="层级" value={String(Object.keys(data?.summary?.layerCounts || {}).length || Object.keys(metrics?.layerCounts || {}).length)} icon={<Layers3 className="h-4 w-4" />} hint={`产业 ${data?.summary?.layerCounts?.industry ?? metrics?.layerCounts?.industry ?? 0} / 公司 ${data?.summary?.layerCounts?.company ?? metrics?.layerCounts?.company ?? 0} / 宏观 ${data?.summary?.layerCounts?.macro ?? metrics?.layerCounts?.macro ?? 0}`} />
+          <MetricTile label="反馈" value={String(totalFeedback)} icon={<ThumbsUp className="h-4 w-4" />} hint={`否定 ${fmtPct(feedbackQuality?.negativeFeedbackRate)}`} />
+          <MetricTile label="入库质量" value={fmtNum(rawQuality?.avgQualityScore, 0)} icon={<AlertTriangle className="h-4 w-4" />} hint={`低质 ${fmtPct(rawQuality?.lowQualityRate)}`} />
+          <MetricTile label="边质量" value={fmtNum(edgeQuality?.avgEdgeQuality, 0)} icon={<Network className="h-4 w-4" />} hint={`弱边 ${fmtPct(edgeQuality?.weakEdgeRatio)} / 孤立 ${edgeQuality?.isolatedCardCount ?? 0}`} />
+        </div>
+
+        <div className="grid gap-3 lg:grid-cols-3">
+          <MetricBreakdown
+            title="入库质量分布"
+            items={[
+              { label: '原始消息', value: String(rawQuality?.rawEpisodeCount ?? 0) },
+              { label: 'high / medium / low', value: `${rawQuality?.qualityCounts?.high ?? 0} / ${rawQuality?.qualityCounts?.medium ?? 0} / ${rawQuality?.qualityCounts?.low ?? 0}` },
+              { label: '来源数', value: String(Object.keys(rawQuality?.sourceCounts || {}).length) },
+            ]}
+          />
+          <MetricBreakdown
+            title="边质量指标"
+            items={[
+              { label: '总边数 / 每卡边', value: `${edgeQuality?.edgeCount ?? 0} / ${fmtNum(edgeQuality?.avgEdgesPerCard, 2)}` },
+              { label: '强边 / 弱边', value: `${fmtPct(edgeQuality?.strongEdgeRatio)} / ${fmtPct(edgeQuality?.weakEdgeRatio)}` },
+              { label: '语义边 / 同事件边', value: `${edgeQuality?.semanticEdgeCount ?? 0} / ${edgeQuality?.sameEventEdgeCount ?? 0}` },
+            ]}
+          />
+          <MetricBreakdown
+            title="反馈控制"
+            items={[
+              { label: '否定反馈 / 涉及卡片', value: `${feedbackQuality?.negativeFeedbackTotal ?? 0} / ${feedbackQuality?.negativeCardCount ?? 0}` },
+              { label: '压制 / 移除公司', value: `${feedbackQuality?.controlRuleCounts?.suppressCard ?? 0} / ${feedbackQuality?.controlRuleCounts?.removeCompany ?? 0}` },
+              { label: '待同步图谱', value: String(metrics?.graphSyncCounts?.pending ?? 0) },
+            ]}
+          />
+        </div>
+      </details> : null}
     </div>
   );
 };

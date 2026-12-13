@@ -152,6 +152,12 @@ export const agentApi = {
     );
     return response.data;
   },
+  async deleteTraceRun(runId: string): Promise<{ ok: boolean; run_id: string; session_id: string }> {
+    const response = await apiClient.delete<{ ok: boolean; run_id: string; session_id: string }>(
+      `/api/v1/agent/trace/runs/${encodeURIComponent(runId)}`,
+    );
+    return response.data;
+  },
   async traceStream(
     payload: AgentTraceRunRequest,
     options?: AgentStreamOptions,

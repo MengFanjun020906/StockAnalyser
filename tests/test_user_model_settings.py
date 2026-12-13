@@ -327,5 +327,97 @@ class TraceOwnerVisibilityTestCase(unittest.TestCase):
             self.assertEqual(session_ids, ["trace-own"])
 
 
+class TraceRunDeleteTestCase(unittest.TestCase):
+    def _make_run(self, root: Path, run_id: str, owner=None) -> Path:
+        path = root / run_id
+        path.mkdir()
+        (path / "summary.json").write_text('{"session_id": "trace-own"}', encoding="utf-8")
+        if owner is not None:
+            (path / "owner.json").write_text(
+                '{"user_id": %d, "username": "%s"}' % (owner["user_id"], owner["username"]),
+                encoding="utf-8",
+            )
+        return path
+
+    def test_owner_can_delete_own_run(self) -> None:
+        from api.v1.endpoints import agent
+
+        alice = {"id": 2, "username": "alice", "role": "user"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            own = self._make_run(root, "20261212-100000-trace-own", {"user_id": 2, "username": "alice"})
+            with patch("api.v1.endpoints.agent._trace_artifact_root", return_value=root), \
+                    patch.object(user_service, "record_audit") as audit:
+                payload = asyncio.run(
+                    agent.delete_agent_trace_run("20261212-100000-trace-own", http_request=_request_for(alice))
+                )
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["session_id"], "trace-own")
+            self.assertFalse(own.exists())
+            audit.assert_called_once()
+            self.assertEqual(audit.call_args.args[0], "trace.run.delete")
+
+    def test_other_user_cannot_delete(self) -> None:
+        from fastapi import HTTPException
+
+        from api.v1.endpoints import agent
+
+        alice = {"id": 2, "username": "alice", "role": "user"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            other = self._make_run(root, "20261212-100000-trace-other", {"user_id": 3, "username": "bob"})
+            with patch("api.v1.endpoints.agent._trace_artifact_root", return_value=root):
+                with self.assertRaises(HTTPException) as ctx:
+                    asyncio.run(
+                        agent.delete_agent_trace_run("20261212-100000-trace-other", http_request=_request_for(alice))
+                    )
+            self.assertEqual(ctx.exception.status_code, 404)
+            self.assertTrue(other.exists())
+
+    def test_admin_can_delete_other_user_run(self) -> None:
+        from api.v1.endpoints import agent
+
+        admin = {"id": 9, "username": "root", "role": "admin"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            other = self._make_run(root, "20261212-100000-trace-other", {"user_id": 3, "username": "bob"})
+            with patch("api.v1.endpoints.agent._trace_artifact_root", return_value=root), \
+                    patch.object(user_service, "record_audit"):
+                payload = asyncio.run(
+                    agent.delete_agent_trace_run("20261212-100000-trace-other", http_request=_request_for(admin))
+                )
+            self.assertTrue(payload["ok"])
+            self.assertFalse(other.exists())
+
+    def test_invalid_run_id_rejected(self) -> None:
+        from fastapi import HTTPException
+
+        from api.v1.endpoints import agent
+
+        alice = {"id": 2, "username": "alice", "role": "user"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch("api.v1.endpoints.agent._trace_artifact_root", return_value=root):
+                for bad in ("../escape", "trace-own", "20261212-100000-trace-"):
+                    with self.assertRaises(HTTPException) as ctx:
+                        asyncio.run(agent.delete_agent_trace_run(bad, http_request=_request_for(alice)))
+                    self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_missing_run_returns_404(self) -> None:
+        from fastapi import HTTPException
+
+        from api.v1.endpoints import agent
+
+        alice = {"id": 2, "username": "alice", "role": "user"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch("api.v1.endpoints.agent._trace_artifact_root", return_value=root):
+                with self.assertRaises(HTTPException) as ctx:
+                    asyncio.run(
+                        agent.delete_agent_trace_run("20261212-100000-trace-missing", http_request=_request_for(alice))
+                    )
+            self.assertEqual(ctx.exception.status_code, 404)
+
+
 if __name__ == "__main__":
     unittest.main()

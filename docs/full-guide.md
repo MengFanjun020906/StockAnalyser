@@ -926,7 +926,7 @@ PUSHOVER_API_TOKEN=your_api_token
 
 ### Web 研究工作台
 
-首页「研究工作台」沿用 `/agent-trace` 和原会话链接。点击研究示例只填入问题；点击「运行」才会发起分析。点击历史问题可直接阅读记录，「继续」会再次运行。窄屏默认收起历史，桌面端单独记忆折叠偏好。「清缓存」只清除本机历史副本，不删除服务端记录。
+首页「研究工作台」沿用 `/agent-trace` 和原会话链接。点击研究示例只填入问题；点击「运行」才会发起分析。点击历史问题可直接阅读记录，「继续」会再次运行。窄屏默认收起历史，桌面端单独记忆折叠偏好。「清空记录」会调用 `DELETE /api/v1/agent/trace/runs/{run_id}` 逐条永久删除服务端 `data/agent_traces/` 下的报告文件，删除后刷新不会恢复；会话行和多轮列表右侧的删除按钮只删除对应一轮，普通用户仅能删除自己的记录，管理员可删除全部。
 
 「结论」优先展示风控允许的动作；有调整时对照原判断，执行方案另列。通过「阅读完整报告」查看正文，点击证据行进入对应分析步骤。会话编号、工具调用与 Token 统计位于「可观测」。候选池出现兜底或数据不完整提示时，请先核对来源和诊断信息，评分仅用于池内排序。
 
@@ -1036,6 +1036,52 @@ python main.py --debug
 ---
 
 ## 回测功能
+
+**每日首选模拟盘**
+
+开启 `AGENT_PAPER_TRADING_ENABLED=true` 并运行 `rtk .venv/bin/python main.py --schedule` 后，现有后台任务每 30 分钟检查，工作日默认 18:00 起用本地日线结算。已有调度进程时无需重复启动。A 跟随 AI，B 跟踪原价格区间。C 和 E 分别使用独立 SQLite 账本 c.db 和 e.db，只在结算时读取上一个有日线的交易日至结算日前一天生成的成功选股报告。仅使用裁决为 wait、monitor 或 open 的首选，条件型首选也做假设模拟，不赋予真实下单权限。同股去重，普通观察股不补位。日线需已同步，缺失行情或任务离线可能造成遗漏。此任务不生成新的选股报告。
+
+C 仅当日按前收减半个 ATR14 模拟限价回踩。E 按下节的开盘缺口与趋势切换。新仓按模拟成交价下方 1.5 ATR 设止损，计划损失含参考滑点与费用不超过前次净值 0.5%，单股预算至多 15%，最多 3 只，沿用更严格的用户上限。最小交易单位不足时放弃。跳空、跌停和 T+1 可能令实际损失超过预算。买入当日不卖，次日优先处理前收已破止损和日内止损，否则收盘退出。一字价或不可交易时顺延。回撤保护触发后 C、E 停止新开仓但不暂停退出。此规则与固定持有两日的历史试验有差异。
+
+模拟盘接口支持 A、B、C、E。运行 `rtk .venv/bin/python scripts/run_paper_trading.py --report-only` 重建报告。默认 data/paper_trading/report/report.json 的 featured_sessions 记录每日首选、触发和成交，同日重跑替换记录。四账本有共同净值日期后 comparison.common_window 给出共同起止日与区间收益。A、B 和 C、E 的标的范围不同。回滚时恢复此前代码并重启调度，保留独立账本。手动指定 `--book A,B` 只影响该次调用。
+
+**首选股执行对照**
+
+先按下节生成 selection-alpha.json，再运行 `rtk .venv/bin/python scripts/featured_execution.py selection-alpha.json > execution.json`。从各期限 featured 取并集，按日期及股票去重。固定退出从成交当日算起，第 2、3、5、10 日收盘卖出，无额外止损。动态退出从次日起按历史最高收盘价与买价的较大值回撤 1.5 ATR 止损，买价上方 2 ATR 止盈，最迟第 10 日退出。冲突时先止损，跳空低开按更低价。脚本仅做研究，不能生成交易权限。
+
+A 重建原引擎主方案，B 次日开盘，C 前收减半个 ATR 仅挂一天，D 首日收盘突破前 20 日高点后次日开盘，E 开盘偏离前收超过 1 ATR 时放弃，否则在收盘高于上升的 20 日线且高开不超过半个 ATR 时采用 B，其余采用 C。E 假设开盘时能即时执行。net 按原始机会日等权，未成交为零，per_trade 仅按成交笔数计算。因子按信号日折算，单价日简化处理，结果不含资金容量限制。
+
+**用产品历史报告评估选股**
+
+运行 `rtk .venv/bin/python scripts/selection_alpha_replay.py > selection-alpha.json`。可用 `--data` 指向包含 agent_traces、stock_analysis.db、adj_factors.db 和 factor_eval_cache 的数据目录。脚本只读本地数据，缺少中证全指缓存时停止。报告结论区仅展示机会首选与执行首选，正文另列可观察标的。两交易日复核仅为提示，不改变条件单、信号期限、提醒调度或模拟盘。
+
+回放使用成功且裁决为 wait、monitor 或 open 的报告。按 Trace 目录日期之后首个交易日开盘计算，到第 2、5、10、20 个交易日收盘。对首选合并去重，同入场日同股票只计一次，先在当日等权再按日期等权。对照中证全指 000985.CSI 同期开收盘，股票用复权因子调整，净超额再计参考买卖费用及滑点。两端一字价、数据缺失和未满窗口分别计数。paired_pp 按同一报告分组求差后按入场日取平均，其中 remaining_pool 只比较原池中的首选与其余原池股票。收益差单位为百分点，不代表经过因子中性化的收益、条件成交或账户回报。相邻持有期可能重叠。
+
+**A 股入场点位离线对照**
+
+未成交且后续委托期最低价仍高于限价时，明细中的 `net_rr_at_low` 表示按该最低价计算的参考净盈亏比。`below_minimum_at_low` 汇总低于原门槛的次数。该诊断只用于事后归因。
+
+`rtk .venv/bin/python scripts/pricing_entry_replay.py --windows 12 --stride 5 --details` 只读本地 SQLite。默认取历史计划涉及的股票，支持 `--symbols 600519 002475` 和 `--db`。每股从最近有 37 根后续日线的位置往前取 12 个窗口，间隔 5 根。省略 `--details` 只打印汇总。历史评审按全库记录统计，与回放窗口独立。新报告会区分未收到评审、未启用、未完成和缺少有效维度判决。
+
+- A 用截至当天的 720 根日线重建原版主方案，不补今天的筹码。B 对所有原支撑区域做资格检查，优先选最近的合格区域。
+- C、D 各自在 B 上独立尝试一个更近的区域，仅限周线支持。C 要求上升的十日均线靠近五日低点，收盘价高于低点 0.3 至 1 ATR。D 要求至少 1.5 倍前二十日均量、收盘突破此前二十日高点且距离不超过 1 ATR。两者使用各自的价格与趋势或成交量条件替代原多来源聚类，按支撑计算止损，仍须通过原阻力目标和净盈亏比检查。
+- E 只改变 B 的确认方式，额外接受触价后在确认期内收阳并收复入场上沿。沿用原次日起限价、涨跌停、T+1 和参考成本。各组均不写入交易计划或模拟盘。
+- F 独立评估趋势回踩，不沿用 B 的候选。周线支持、收盘高于上行十日均线时，以三日最低价为下沿，止损再下移 0.25 ATR。目标参考前二十日高点，满足 D 的突破条件时才按前期振幅上推最多 2 ATR，已有更近阻力时取近值。入场上沿按扣费后净盈亏比至少 1.20 反推，同时受现价、区间宽度和止损距离约束。G 仅在 F 上增加 E 的收复确认。
+- H 按信号日个股趋势选方案。收盘价高于 20 日线、20 日线高于 60 日线且高于五天前的 20 日线时只用 F。三项都反向时空仓，其余用 C。I 采用 H 的点位，原形态确认当日还需收盘不低于入场上沿。没有选中方案时不补单。
+
+使用 `--sessions` 时，每只股票根据代码哈希固定分配到一个指定交易日，覆盖滚动窗口设置。缺少当日日线直接跳过。以下命令演示两批独立样本的比较，需要本地数据库覆盖所选日期及前后窗口。
+
+```bash
+rtk .venv/bin/python scripts/pricing_entry_replay.py --sample-size 120 --sessions 2026-06-01 2026-06-02 --details > early.json
+rtk .venv/bin/python scripts/pricing_entry_replay.py --sample-offset 120 --sample-size 120 --sessions 2026-09-01 2026-09-03 --details > late.json
+rtk .venv/bin/python scripts/pricing_entry_compare.py early.json late.json
+```
+
+比较器拒绝重复股票和前期结果窗口跨入后期的输入。九组统一剔除任一组无法判定的窗口。每次机会使用相同名义金额，空仓或未成交收益计零，`opportunity_bps` 按全部可比较机会取平均，100 基点等于 1%。按信号日合并后，分别剔除绝对收益贡献最高日和相对 A 增益最高日，复算对应指标。前期原值与压力测试后的绝对收益、相对增益须全部为正，再按原值选最高者。仅检查该候选在后期是否重复通过。该筛选不能证明统计显著性，也不会切换正式规则。
+
+扩大样本可用 `rtk .venv/bin/python scripts/pricing_entry_replay.py --sample-size 240 --workers 5 --windows 5 --stride 20 --details`。本地六位 0、3、6 开头代码按 SHA-256 排序，保持数据库不变时使用 `--sample-offset 240 --sample-size 300` 可抽取下一批。数据不足的窗口计入 skipped。历史成交率 `historical_fill_pct` 只按结果明确的有效方案计算，剔除无法评估及日内次序不明的 UNRESOLVED，不能直接用作下一笔的成交概率。确定性价格回测在跳空跌破止损时按开盘价计滑点，止损遇一字跌停时等待可交易日开盘，超出持有窗口仍受阻则标记无法评估。
+
+`distinct_touches` 按股票和触价日去重。`missed_after_rally` 统计有方案且可评估、未成交、第五日收盘较基准上涨至少 3% 的窗口。`mean_net_pct` 只统计已平仓结果，无样本返回 null。窗口可重叠，选股有偏，诊断码可并存，C/D 诊断只描述附加条件。结果不代表组合收益或账户许可。
 
 回测模块自动对历史 AI 分析记录进行事后验证，评估分析建议的准确性。
 
@@ -1260,7 +1306,7 @@ A: 检查是否启用了 Actions，以及 cron 表达式是否正确（注意是
 - 页面支持选择持仓账户、报告意图、风险偏好、持有周期、单票上限、总权益仓位上限、最大回撤、默认止损和用户画像备注；顶部 `Context In Use` 会直接展示本次注入的账户、目标持仓、成本、仓位、浮盈亏和画像摘要，避免只能翻 JSON 判断是否用到了真实持仓。
 - 修改历史问题时，如果正文中唯一明确的股票代码与配置中的旧代码不同，页面会省略旧代码并使用问题中的标的；直接 API 请求仍携带冲突代码时，普通和流式接口均在取数前返回 `422 / trace_target_conflict`。代码别名会先标准化，多标的比较不按单股冲突处理。
 - 已保存的 Trace 若问题标的与原配置/上下文标的不一致，读取时将报告标为 `target_mismatch`，隔离错误价格、评分、风控和裁决，原始 artifact 保留。此类 Trace 不允许续跑复用旧证据（`409 / resume_trace_target_conflict`），需按正确标的重新运行。
-- 页面会把最近 30 次 Trace 的轻量摘要保存在当前浏览器的 localStorage，并通过 `GET /api/v1/agent/trace/threads` 按 session 聚合展示历史会话；同一会话内的多轮运行可在驾驶舱顶部切换查看，也可点击「继续」或「继续此 Trace」在同一 session 内追加一轮。每轮结束会写入规则抽取的 `session_memory.json`（上一轮问题、关键事实卡片、结论和风险门），下一轮开始时自动注入上下文，但要求重新取证，不直接照搬旧结论。`GET /api/v1/agent/trace/runs/{run_id}` 可按单轮 artifact 回看完整记录；后端仍会清理 `trace-*` 临时会话消息，避免污染正常会话历史。
+- 页面会把最近 30 次 Trace 的轻量摘要保存在当前浏览器的 localStorage，并通过 `GET /api/v1/agent/trace/threads` 按 session 聚合展示历史会话；同一会话内的多轮运行可在驾驶舱顶部切换查看，也可点击「继续」或「继续此 Trace」在同一 session 内追加一轮。每轮结束会写入规则抽取的 `session_memory.json`（上一轮问题、关键事实卡片、结论和风险门），下一轮开始时自动注入上下文，但要求重新取证，不直接照搬旧结论。`GET /api/v1/agent/trace/runs/{run_id}` 可按单轮 artifact 回看完整记录；`DELETE /api/v1/agent/trace/runs/{run_id}` 会永久删除该轮 artifact 目录（写 `trace.run.delete` 审计，非法 run_id 返回 400，非本人记录返回 404）。后端仍会清理 `trace-*` 临时会话消息，避免污染正常会话历史。
 - 左侧「历史」栏可以折叠成 56px 窄条（只保留展开按钮和记录条数），折叠后主区域变宽，便于整屏观察链路、评分和报告；折叠状态写入 localStorage 的 `dsa.agentTrace.historyCollapsed.v1`，刷新后保留。窄屏下折叠等同于收起历史列表，仍保留「新建分析」入口。
 - 每次 Trace 同时会在后端写入本地调试产物目录 `data/agent_traces/<timestamp>-<session_id>/`，包含 `request.json`、`context.json`、`planner.json`、`events.ndjson`、`tool_calls.json`、`evidence_ledger.json`、`report_quality.json`、`debate.json`、`composite_verdict.json`、`risk_gate.json`、`session_memory.json`、`final.md`、`todo.md` 和 `summary.json`；当 `watchlist_scan` 使用阶段化选股流水线时，还会写入 `stock_selection.json`、`selection_context.json`、`final_report.json` 以及各阶段 JSON 产物，便于复盘候选发现、初筛、深度分析、组合配置、反方审查和 Judge 裁决。选股链路还会落盘 `candidate_evidence.json` 和 `candidate_evidence.md`，按策略、消息、资金、基本面四类各最多 2 只候选保存统一证据包，供后续规划和排障复用；候选级取证并行执行，若同一股票在多个维度重复出现，则以前序维度为准跳过重复项并继续向后补位。页面状态栏会展示本次 `Artifact` 路径。该目录在 `/data/` 下，默认不会提交到 Git。
 - planning prompt 包含独立的 `Execute Protocol`：要求执行器把工具结果落入 Evidence Ledger，记录失败降级、停止条件和最终输出审计门槛；`planner.json` 和 `todo.md` 会记录主/辅维度、初始假设、工具预期结果、下游使用方式、失败降级、停止条件和 replan 策略，`todo.md` 初始写入计划，执行结束后会补充工具成功/失败、参数、结果预览和 Execute 复核状态。

@@ -304,7 +304,7 @@ const SubjectList: React.FC<SubjectListProps> = ({ mode, data, selectedId, onSel
   // 列表为空时不再渲染第二个空态，右侧主区域已有一次统一说明。
   if (!rows.length) return null;
   return (
-    <div className="space-y-0.5 p-1.5">
+    <div className="divide-y divide-border">
       {rows.map((row) => {
         const isEntry = mode === 'entry';
         const plan = row as PricePlanSummary;
@@ -321,8 +321,8 @@ const SubjectList: React.FC<SubjectListProps> = ({ mode, data, selectedId, onSel
             onClick={() => onSelect(id)}
             aria-current={active ? 'true' : undefined}
             className={cn(
-              'flex w-full flex-col gap-1 rounded-lg px-3 py-2.5 text-left transition-colors',
-              active ? 'bg-primary-soft ring-1 ring-primary/25' : 'hover:bg-muted',
+              'flex w-full flex-col gap-1 border-l-[3px] px-3 py-3 text-left transition-colors',
+              active ? 'border-l-primary bg-primary-soft' : 'border-l-transparent hover:bg-muted',
             )}
           >
             <span className="flex items-center justify-between gap-2">
@@ -335,7 +335,7 @@ const SubjectList: React.FC<SubjectListProps> = ({ mode, data, selectedId, onSel
             <span className="truncate text-xs tabular-nums text-secondary-text">
               {isEntry
                 ? isPlan
-                  ? `${plan.scenarioCount} 个场景 · ${fmt(plan.entryLow)}–${fmt(plan.entryHigh)} · ${shortDate(plan.actualAsOfSession)}`
+                  ? `${fmt(plan.entryLow)}–${fmt(plan.entryHigh)} · ${shortDate(plan.actualAsOfSession)}`
                   : `${entryPlanMode(signal) === 'observation_only' || entryPlanMode(signal) === 'risk_blocked' ? '观察区' : '入场'} ${fmt(signal.entryLow)}–${fmt(signal.entryHigh)} · 至 ${shortDate(signal.validUntil)}`
                 : `成本 ${fmt(watch.averageCost)} · 评分 ${watch.latestScore ?? '--'}/20`}
             </span>
@@ -717,11 +717,13 @@ const SignalPreviewPage: React.FC = () => {
 
   const listContent = <SubjectList mode={mode} data={data} selectedId={selectedId} onSelect={handleSelect} />;
 
+  const lastBar = detail?.chart.bars?.at(-1);
+  const scanFailed = data?.scheduler?.some((state) => state.status === 'failed');
+
   return (
     <div className="mx-auto w-full max-w-[1600px] px-4 pb-12 pt-5 sm:px-6 lg:px-8">
       <PageHeader
         title="信号预览"
-        description="单股价格计划、入场区间与持仓风险监控。"
         actions={(
           <>
             <ModeTabs mode={mode} data={data} onChange={handleModeChange} />
@@ -737,20 +739,14 @@ const SignalPreviewPage: React.FC = () => {
           </>
         )}
       />
-      <div className="mt-2">
-        <SchedulerStatus data={data} />
-      </div>
+      {scanFailed ? <div className="mt-2"><SchedulerStatus data={data} /></div> : null}
 
       {error ? <div className="mt-4"><ApiErrorAlert error={error} /></div> : null}
 
       <div className="mt-5 grid gap-4 xl:grid-cols-[300px_minmax(0,1fr)] xl:items-start">
         <section className="overflow-hidden rounded-xl border border-border bg-card xl:sticky xl:top-5 xl:z-10">
-          <div className="flex items-center justify-between border-b border-border px-4 py-2.5 text-xs">
-            <span className="font-medium text-foreground">{mode === 'entry' ? '个股计划' : '持仓监控'}</span>
-            <span className="text-muted-text">{mode === 'entry' ? '按最近更新' : '按风险等级'} · {ids.length} 项</span>
-          </div>
           {ids.length ? (
-            <div className="max-h-[300px] overflow-y-auto xl:max-h-[calc(100vh-11rem)]">
+            <div className="max-h-[25dvh] overflow-y-auto xl:max-h-[calc(100vh-11rem)]">
               {listContent}
             </div>
           ) : (
@@ -783,19 +779,16 @@ const SignalPreviewPage: React.FC = () => {
                       <Badge variant={statusTone(displayState)}>{STATUS_TEXT[displayState || ''] || displayState || '--'}</Badge>
                       {verdict?.exitWarning?.level ? <Badge variant="danger">退出预警 L{verdict.exitWarning.level}</Badge> : null}
                     </div>
-                    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-text">
-                      <span>{detail.chart.market.toUpperCase()} · 日线 · 原始现金价格</span>
-                      <span className="tabular-nums">{detail.chart.dataWindow?.start || '--'} 至 {detail.chart.dataWindow?.end || '--'}</span>
-                      <span className="tabular-nums">{detail.chart.dataWindow?.barCount ?? 0} 根</span>
-                    </div>
+                    <p className="mt-1 text-xs text-secondary-text">
+                      {detail.chart.market.toUpperCase()} · {lastBar?.date || detail.chart.dataWindow?.end} 日线收盘
+                      <strong className="ml-2 text-sm tabular-nums text-foreground">{fmt(lastBar?.close)}</strong>
+                    </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="inline-flex items-center gap-1 text-muted-text"><Database className="h-3.5 w-3.5" />{(detail.chart.dataWindow?.sources || []).map((source) => SOURCE_TEXT[source] || source).join(' / ') || '本地数据库'}</span>
-                    <Badge variant={scoreBadge.variant}>{scoreBadge.label}</Badge>
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="tabular-nums text-secondary-text">综合评分 {verdict?.score ?? verdict?.provisionalScore ?? '—'} / {verdict?.scaleMax ?? 20}</span>
+                    {verdict?.verdictStatus !== 'evaluable' ? <Badge variant={scoreBadge.variant}>{scoreBadge.label}</Badge> : null}
                   </div>
                 </div>
-
-                <MetricsStrip detail={detail} />
                 {formalizationNotes.length ? (
                   <div className="flex items-start gap-2 border-b border-border bg-warning/5 px-5 py-2 text-xs text-warning">
                     <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -821,16 +814,24 @@ const SignalPreviewPage: React.FC = () => {
                     <span className="inline-flex items-center gap-1.5">
                       <span className="h-2.5 w-2.5 rounded-sm border border-amber-500/75 bg-amber-500/10" />缠论中枢
                     </span>
-                    <span className="text-muted-text">圆点/三角为事件与结构点，悬停可看详情</span>
                   </div>
                 ) : null}
                 <div className="px-2 pb-1 pt-2"><SignalChart detail={detail} /></div>
+                <details className="border-t border-border">
+                  <summary className="cursor-pointer px-5 py-3 text-[13px] text-secondary-text">评分拆解与行情来源</summary>
+                  <MetricsStrip detail={detail} />
+                  <div className="flex flex-wrap items-center gap-2 px-5 py-3 text-xs text-muted-text">
+                        <span className="tabular-nums">{detail.chart.dataWindow?.start || '--'} 至 {detail.chart.dataWindow?.end || '--'}</span>
+                        <span className="tabular-nums">{detail.chart.dataWindow?.barCount ?? 0} 根</span>
+                    <span className="inline-flex items-center gap-1 text-muted-text"><Database className="h-3.5 w-3.5" />{(detail.chart.dataWindow?.sources || []).map((source) => SOURCE_TEXT[source] || source).join(' / ') || '本地数据库'}</span>
+                  </div>
+                </details>
               </div>
 
               <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
                 <div className="overflow-hidden rounded-xl border border-border bg-card">
                   <div className="flex items-center gap-2 border-b border-border px-5 py-3 text-[15px] font-semibold text-foreground">
-                    <ShieldCheck className="h-4 w-4 text-primary-text" />固定判决
+                    <ShieldCheck className="h-4 w-4 text-primary-text" />执行条件与限制
                   </div>
                   <dl className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3">
                     {[
@@ -850,7 +851,7 @@ const SignalPreviewPage: React.FC = () => {
                       ['数据更新', detail.chart.dataWindow?.end || '--'],
                       ['证据缺失', (verdict?.missingFeatures || []).join(', ') || '无'],
                       ['限制原因', accountDecision?.reasonCodes?.map((code) => PLAN_REASON_TEXT[code] || code).join('；') || verdict?.exitWarning?.items?.join(', ') || '无'],
-                    ].map(([label, value]) => (
+                    ].filter(([, value]) => value && value !== '--' && value !== '无').map(([label, value]) => (
                       <div key={label} className="border-b border-border/70 px-5 py-3 sm:[&:nth-child(odd)]:border-r xl:[&:nth-child(odd)]:border-r-0 xl:[&:not(:nth-child(3n))]:border-r">
                         <dt className="text-[11px] text-muted-text">{label}</dt>
                         <dd className="mt-1 break-words text-[13px] font-medium text-foreground">{value}</dd>
@@ -893,7 +894,13 @@ const SignalPreviewPage: React.FC = () => {
         </section>
       </div>
 
-      <EvaluationPanel evaluation={evaluation} />
+      {!scanFailed ? <div className="mt-5"><SchedulerStatus data={data} /></div> : null}
+      {evaluation ? (
+        <details className="mt-4">
+          <summary className="cursor-pointer text-[13px] text-secondary-text">历史信号评估</summary>
+          <EvaluationPanel evaluation={evaluation} />
+        </details>
+      ) : null}
     </div>
   );
 };
