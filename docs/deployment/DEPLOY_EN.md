@@ -165,9 +165,10 @@ docker compose --env-file .env -f ./docker/docker-compose.yml down
 # Restart services
 docker compose --env-file .env -f ./docker/docker-compose.yml restart
 
-# Redeploy after code update
+# Redeploy after code update (reuses apt/pip/npm dependency layers; usually only the
+# frontend build and code-copy layers rerun)
 git pull
-docker compose --env-file .env -f ./docker/docker-compose.yml build --no-cache
+./docker/build.sh
 docker compose --env-file .env -f ./docker/docker-compose.yml up -d
 
 # Enter container for debugging
@@ -176,6 +177,15 @@ docker compose --env-file .env -f ./docker/docker-compose.yml exec stock-analyze
 # Manually run analysis once
 docker compose --env-file .env -f ./docker/docker-compose.yml exec stock-analyzer python main.py --no-notify
 ```
+
+`./docker/build.sh` pins `DEBIAN_MIRROR` / `PIP_INDEX_URL` so repeated builds keep identical build args and reuse the Docker layer cache. For mainland China servers (or any slow mirror):
+
+```bash
+DEBIAN_MIRROR=mirrors.aliyun.com \
+PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/ ./docker/build.sh
+```
+
+Only use `NO_CACHE=1 ./docker/build.sh` when `requirements.txt`, `package-lock.json`, the base images or the Dockerfile change, or when the cache is clearly broken. Do not add `--no-cache` to routine redeploys: it forces a full re-download of system packages and Python dependencies.
 
 ### 5. Data Persistence and Backup
 

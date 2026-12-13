@@ -215,9 +215,9 @@ docker compose --env-file .env -f ./docker/docker-compose.yml down
 # 重启服务
 docker compose --env-file .env -f ./docker/docker-compose.yml restart
 
-# 更新代码后重新部署
+# 更新代码后重新部署（复用 apt/pip/npm 依赖层缓存，通常只重跑前端打包和代码拷贝）
 git pull
-docker compose --env-file .env -f ./docker/docker-compose.yml build --no-cache
+./docker/build.sh
 docker compose --env-file .env -f ./docker/docker-compose.yml up -d
 
 # 进入容器调试
@@ -226,6 +226,15 @@ docker compose --env-file .env -f ./docker/docker-compose.yml exec stock-analyze
 # 手动执行一次分析
 docker compose --env-file .env -f ./docker/docker-compose.yml exec stock-analyzer python main.py --no-notify
 ```
+
+`./docker/build.sh` 固定传入 `DEBIAN_MIRROR` / `PIP_INDEX_URL`，保证多次构建的 build-arg 一致，依赖层才能命中 Docker 缓存；国内服务器可这样指定镜像：
+
+```bash
+DEBIAN_MIRROR=mirrors.aliyun.com \
+PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/ ./docker/build.sh
+```
+
+只有 `requirements.txt`、`package-lock.json`、基础镜像或 Dockerfile 发生变化，或缓存明显异常时，才需要 `NO_CACHE=1 ./docker/build.sh` 做一次全量重建；日常更新代码不要加 `--no-cache`，否则每次都要重下全部系统包和 Python 依赖。
 
 ### 5. 数据持久化
 
