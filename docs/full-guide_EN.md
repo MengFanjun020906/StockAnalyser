@@ -1075,6 +1075,12 @@ A: Check if Actions is enabled, and if cron expression is correct (note it's UTC
 
 ### Agent Trace Debug View
 
+Automatic routing can send open questions to Financial Research. Both synchronous and streaming requests accept `report_intent=qa` in the default `planning_execute` mode. Explicit stock selection and single-stock tasks retain their specialist flows. Editing a historical question resets its inferred route unless the user chose a mode manually.
+
+Definitions can be answered directly. Other questions use available market, financial, disclosure and public search tools, with at most one follow-up pass and six model steps within existing limits. Research with portfolio positions disables public search. Research skips trade scoring, entry plans and signal writes.
+
+The answer and research process show available findings and evidence gaps. Inspect `report_quality.status` for `incomplete` even when `success=true`. Retrieved links are references, not validation of every claim. Return statistics cover 1 to 240 consecutive observed closing-price intervals and show actual dates. Multi-year event studies require separate sample and calendar evidence.
+
 History opens with the verdict, score, risk checks and full report. Opening the pipeline or observability tab fetches events, tool details and selection data by the exact run ID. Retry a failed read in place without rerunning the analysis. Session and run endpoints accept `overview=true` for this mode and still return full data by default.
 
 Single-stock responses separate draft quality from rendered review coverage. The additional `report_quality.review_status` field reports `complete`, `partial` or `failed`, with gaps in `review_missing`. Coverage does not certify factual accuracy. Each truncated thesis can be retried once. Scenarios may quote decimals already present in the research but cannot issue trade instructions.

@@ -77,6 +77,7 @@ const HORIZON_OPTIONS = [
 ];
 const REPORT_INTENT_OPTIONS = [
   { value: 'auto', label: '自动识别' },
+  { value: 'qa', label: '金融研究' },
   { value: 'watchlist_scan', label: '选股候选池' },
   { value: 'position_review', label: '持仓诊断' },
   { value: 'entry_analysis', label: '入场分析' },
@@ -91,9 +92,10 @@ const TRACE_INTENT_LABELS: Record<string, string> = {
   risk_review: '风险复盘',
   event_impact: '事件影响',
 };
-type TraceRoute = 'auto' | 'selection' | 'single';
+type TraceRoute = 'auto' | 'selection' | 'single' | 'research';
 const TRACE_ROUTE_OPTIONS: Array<{ value: TraceRoute; label: string; desc: string }> = [
   { value: 'auto', label: '自动识别', desc: '由后端根据问题判断走哪条链路' },
+  { value: 'research', label: '金融研究', desc: '按问题查证，支持市场、行业、比较与知识问答' },
   { value: 'selection', label: '选股', desc: '生成候选池，不针对单只股票' },
   { value: 'single', label: '单股询问', desc: '围绕一只股票做入场、持仓或风险分析' },
 ];
@@ -180,7 +182,7 @@ type TraceTab = 'verdict' | 'chain' | 'score' | 'report' | 'observability';
 const EXAMPLE_PROMPTS: Array<{ route: TraceRoute; title: string; icon: typeof ListFilter; text: string }> = [
   { route: 'selection', title: '筛选候选股', icon: ListFilter, text: '筛选下周值得跟踪的股票，列出入选依据和需要确认的信号。' },
   { route: 'single', title: '分析个股', icon: ChartCandlestick, text: '分析贵州茅台（600519）的估值和走势，哪些信号支持或反对入场？' },
-  { route: 'single', title: '排查风险', icon: ShieldCheck, text: '分析宁德时代（300750）的主要风险，哪些变化会推翻当前判断？' },
+  { route: 'research', title: '研究市场', icon: ShieldCheck, text: '如果人民币持续升值，航空与出口制造行业分别会受到什么影响？' },
 ];
 
 type TraceStatus = 'idle' | 'loading' | 'running' | 'done' | 'error';
@@ -204,7 +206,7 @@ type TraceHistoryItem = {
   stockCode: string;
   accountId?: number;
   status: 'success' | 'error';
-  route?: 'selection' | 'single';
+  route?: Exclude<TraceRoute, 'auto'>;
   result: AgentTraceRunResponse;
   isCompact?: boolean;
 };
@@ -644,7 +646,7 @@ const compactTraceHistoryItem = (item: TraceHistoryItem): TraceHistoryItem => {
         position_count: result.context_summary.position_count,
         investor: asRecord(result.context_summary.investor),
       } : null,
-      report_quality: result.report_quality ? { status: result.report_quality.status,
+      report_quality: result.report_quality ? { status: result.report_quality.status, source: result.report_quality.source,
         review_status: result.report_quality.review_status, review_missing: result.report_quality.review_missing } : null,
       debate: null,
       stock_selection: compactStockSelection,
@@ -2313,15 +2315,17 @@ const getTraceReportIntent = (result: AgentTraceRunResponse): string => {
   );
 };
 
-const inferTraceRoute = (result: AgentTraceRunResponse, fallbackStockCode = ''): 'selection' | 'single' => {
+const inferTraceRoute = (result: AgentTraceRunResponse, fallbackStockCode = ''): Exclude<TraceRoute, 'auto'> => {
   const intent = getTraceReportIntent(result);
+  if (result.planner?.research || result.report_quality?.source === "research" || (intent === "qa" && !result.stock_selection?.enabled && !result.risk_gate && !result.composite_verdict)) return 'research';
   if (intent === 'watchlist_scan') return 'selection';
   if (SINGLE_REPORT_INTENT_VALUES.includes(intent)) return 'single';
   if (result.stock_selection?.enabled) return 'selection';
   return fallbackStockCode.trim() ? 'single' : 'selection';
 };
 
-const traceRouteLabel = (route: 'selection' | 'single' | null, intent?: string): string => {
+const traceRouteLabel = (route: Exclude<TraceRoute, 'auto'> | null, intent?: string): string => {
+  if (route === 'research') return '金融研究';
   if (route === 'selection') return '选股 · 候选池';
   if (route === 'single') return '单股 · ' + (TRACE_INTENT_LABELS[String(intent || '')] || '个股分析');
   return '自动识别';
@@ -2538,6 +2542,33 @@ const SessionConversation: React.FC<{
    Main Page Component
    ═══════════════════════════════════════════════ */
 
+function ResearchChart({ data }: { data: Record<string, unknown> | null }) {
+  if (!data || !Array.isArray(data.closes)) return null;
+  const rows = data.closes.map(item => ({ date: String(item?.date), close: Number(item?.close) }));
+  if (rows.length < 2 || rows.some(item => !Number.isFinite(item.close))) return null;
+  const min = Math.min(...rows.map(item => item.close));
+  const span = Math.max(...rows.map(item => item.close)) - min;
+  const points = rows.map(({ close }, index) =>
+    (8 + 584 * index / (rows.length - 1)) + ',' + (span ? 114 - 104 * (close - min) / span : 62));
+  return (
+    <figure className="mb-5 border-b border-border pb-4 text-sm">
+      <figcaption className="flex justify-between font-medium">
+        <span>{String(data.code)} · 收盘价</span><span>区间涨跌幅 {String(data.return_pct)}%</span>
+      </figcaption>
+      <svg viewBox="0 0 600 124" className="mt-2 w-full text-primary" role="img" aria-label="区间收盘价走势">
+        <polyline points={points.join(' ')} stroke="currentColor" strokeWidth="2" fill="none" />
+        {points.map((point, i) => <circle key={rows[i].date} cx={point.split(',')[0]} cy={point.split(',')[1]} r="4" fill="transparent">
+          <title>{rows[i].date} · {rows[i].close}</title>
+        </circle>)}
+      </svg>
+      <div className="flex justify-between text-xs text-muted-text">
+        <span>{rows[0].date} · {rows[0].close}</span>
+        <span>{rows.at(-1)?.date} · {rows.at(-1)?.close}</span>
+      </div>
+    </figure>
+  );
+}
+
 const AgentTracePage: React.FC = () => {
   const navigate = useNavigate();
   const { sessionId: routeSessionId } = useParams<{ sessionId?: string }>();
@@ -2547,6 +2578,7 @@ const AgentTracePage: React.FC = () => {
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
   const [reportIntent, setReportIntent] = useState('auto');
   const [analysisRoute, setAnalysisRoute] = useState<TraceRoute>('auto');
+  const routeFromHistory = useRef(false);
   const [candidateDiscoveryMode, setCandidateDiscoveryMode] = useState<'thesis_desk_committee'>('thesis_desk_committee');
   const [initialProfile] = useState(loadInvestorProfile);
   const [riskPreference, setRiskPreference] = useState(initialProfile.riskPreference);
@@ -2643,6 +2675,7 @@ const AgentTracePage: React.FC = () => {
         setActiveRunId(next.run_id || traceRunIdFromArtifactDir(next.result.artifact_dir));
         setMessage(next.message);
         setStockCode(next.stockCode);
+        routeFromHistory.current = true;
         setAnalysisRoute(next.route || inferTraceRoute(next.result, next.stockCode));
         setReportIntent(getTraceReportIntent(next.result) || 'auto');
         setSelectedAccountId(next.accountId ? String(next.accountId) : '');
@@ -2656,6 +2689,7 @@ const AgentTracePage: React.FC = () => {
           setStatusMessage('完整报告读取失败，仅显示本机摘要');
           setMessage(fallback.message);
           setStockCode(fallback.stockCode);
+          routeFromHistory.current = true;
           setAnalysisRoute(fallback.route || inferTraceRoute(fallback.result, fallback.stockCode));
           setReportIntent(getTraceReportIntent(fallback.result) || 'auto');
           setSelectedAccountId(fallback.accountId ? String(fallback.accountId) : '');
@@ -2728,6 +2762,7 @@ const AgentTracePage: React.FC = () => {
     setStatusMessage(historyItem.status === 'success' ? '已加载历史' : '已加载失败记录');
     setMessage(historyItem.message);
     setStockCode(historyItem.stockCode);
+    routeFromHistory.current = true;
     setAnalysisRoute(historyItem.route || inferTraceRoute(historyItem.result, historyItem.stockCode));
     setReportIntent(getTraceReportIntent(historyItem.result) || 'auto');
     setSelectedAccountId(historyItem.accountId ? String(historyItem.accountId) : '');
@@ -2827,8 +2862,12 @@ const AgentTracePage: React.FC = () => {
   const selectedTool = result?.tool_calls[selectedToolIndex] ?? null;
 
   const handleRouteChange = (route: TraceRoute) => {
+    routeFromHistory.current = false;
     setAnalysisRoute(route);
-    if (route === 'selection') {
+    if (route === 'research') {
+      setReportIntent('qa');
+      setStockCode('');
+    } else if (route === 'selection') {
       setReportIntent('watchlist_scan');
       setStockCode('');
     } else if (route === 'single') {
@@ -2844,11 +2883,13 @@ const AgentTracePage: React.FC = () => {
       ? REPORT_INTENT_OPTIONS.filter((option) => SINGLE_REPORT_INTENT_VALUES.includes(option.value))
       : REPORT_INTENT_OPTIONS;
 
-  const routeHelp = analysisRoute === 'selection'
+  const routeHelp = analysisRoute === 'research'
+    ? '按问题查证，支持市场、行业、比较与知识问答。'
+    : analysisRoute === 'selection'
     ? '按条件筛选候选股，不使用单只股票代码。'
     : analysisRoute === 'single'
       ? '请在问题或配置中填写股票代码。'
-      : '根据问题自动选择选股或单股分析。';
+      : '根据问题自动选择金融研究、选股或单股分析。';
 
   const handleNewSession = () => {
     if (running) return;
@@ -2891,7 +2932,7 @@ const AgentTracePage: React.FC = () => {
     const runStockCode = options?.stockCodeOverride ?? stockCode;
     const runRoute = options?.routeOverride ?? analysisRoute;
     const runReportIntent = options?.reportIntentOverride ?? reportIntent;
-    const effectiveReportIntent = runRoute === 'selection'
+    const effectiveReportIntent = runRoute === 'research' ? 'qa' : runRoute === 'selection'
       ? 'watchlist_scan'
       : runRoute === 'single'
         ? (SINGLE_REPORT_INTENT_VALUES.includes(runReportIntent) ? runReportIntent : 'entry_analysis')
@@ -2929,7 +2970,7 @@ const AgentTracePage: React.FC = () => {
         max_acceptable_drawdown_pct: parseOptionalPercent(maxAcceptableDrawdownPct),
         default_stop_loss_pct: parseOptionalPercent(defaultStopLossPct),
         investor_notes: investorNotes.trim() || undefined,
-        candidate_discovery_mode: runRoute === 'single' ? undefined : candidateDiscoveryMode,
+        candidate_discovery_mode: runRoute === 'single' || runRoute === 'research' ? undefined : candidateDiscoveryMode,
         resume_from_session_id: options?.resumeFromSessionId,
       });
       await consumeTraceStream(response);
@@ -2960,6 +3001,7 @@ const AgentTracePage: React.FC = () => {
     setStatusMessage(item.status === 'success' ? '已加载历史' : '已加载失败记录');
     setMessage(item.message);
     setStockCode(item.stockCode);
+    routeFromHistory.current = true;
     setAnalysisRoute(item.route || inferTraceRoute(item.result, item.stockCode));
     setSelectedAccountId(item.accountId ? String(item.accountId) : '');
     if (runId) setActiveRunId(runId);
@@ -3185,6 +3227,8 @@ const AgentTracePage: React.FC = () => {
       sessionIdOverride: thread.session_id,
       resumeFromSessionId: latestRun.artifact_dir ? thread.session_id : undefined,
       messageOverride: latestRun.message,
+      routeOverride: 'auto',
+      reportIntentOverride: 'auto',
       stockCodeOverride: latestRun.stock_code,
       accountIdOverride: latestRun.account_id ?? null,
     });
@@ -3220,8 +3264,13 @@ const AgentTracePage: React.FC = () => {
 
   const applyTraceEvent = (event: TraceStreamEvent) => {
     const type = event.type || 'unknown';
+    if (type === 'research_phase') {
+      setStatusMessage(String(event.message || '正在研究'));
+      setResult(prev => prev && ({ ...prev, events: [...prev.events, eventToTraceEvent(event)] }));
+      return;
+    }
     if (type === 'context_ready') {
-      setStatusMessage('账户与持仓上下文已就绪');
+      setStatusMessage(asRecord(event.context_summary)?.research_plan ? '研究问题已收到' : '账户与持仓上下文已就绪');
       setResult((prev) => ({ ...(prev || createEmptyTraceResult()), session_id: String(event.session_id || prev?.session_id || ''), context_summary: asRecord(event.context_summary), dimension_evidence: asRecord(event.dimension_evidence) || prev?.dimension_evidence || null, agent_user_context: asRecord(event.agent_user_context), runtime_config: asRecord(event.runtime_config) || prev?.runtime_config || runtimeConfig }));
       return;
     }
@@ -3278,9 +3327,9 @@ const AgentTracePage: React.FC = () => {
     }
     if (type === 'done') {
       setTraceStatus(event.success ? 'done' : 'error');
-      if (event.success) setActiveTab('verdict');
+      if (event.success || asRecord(event.report_quality)?.source === 'research') setActiveTab('verdict');
       const review = asRecord(event.report_quality)?.review_status;
-      setStatusMessage(!event.success ? String(event.error || '失败') : review === 'failed'
+      setStatusMessage(asRecord(event.report_quality)?.status === 'incomplete' ? '部分问题尚未核实' : !event.success ? String(event.error || '失败') : review === 'failed'
         ? '已生成初稿，评审未完成' : review === 'partial' ? '报告已生成，部分研究内容缺失' : '分析完成');
       setError(event.success ? null : getParsedApiError(String(event.error || '失败')));
       const completedRunId = traceRunIdFromArtifactDir(
@@ -3368,6 +3417,7 @@ const AgentTracePage: React.FC = () => {
     [result, stockSelection],
   );
   const resolvedRoute = result ? inferTraceRoute(result, String(result.planner?.primary_symbol || '')) : null;
+  const isResearch = resolvedRoute === 'research';
   const resolvedIntent = result ? getTraceReportIntent(result) : '';
 
   const getLayerStatus = (hasData: boolean): StepStatus => {
@@ -3519,7 +3569,11 @@ const AgentTracePage: React.FC = () => {
     maxSinglePositionPct ? '单票 ' + maxSinglePositionPct + '%' : '',
   ].filter(Boolean).join(' · ');
 
-  const tabItems: TabItem<TraceTab>[] = [
+  const tabItems: TabItem<TraceTab>[] = isResearch ? [
+    { value: 'verdict', label: '回答' },
+    { value: 'chain', label: '研究过程' },
+    { value: 'observability', label: '可观测' },
+  ] : [
     { value: 'verdict', label: '结论' },
     { value: 'chain', label: '链路', meta: !detailsId && traceSteps.length ? `${completedStepCount}/${traceSteps.length}` : undefined },
     { value: 'score', label: '评分', meta: compositeScore != null ? compositeScore.toFixed(1) : undefined },
@@ -3783,7 +3837,14 @@ const AgentTracePage: React.FC = () => {
             <textarea
               ref={questionRef}
               value={message}
-              onChange={(e) => setMessage(e.target.value)}
+              onChange={(e) => {
+                // An earlier round's inferred mode is not a manual choice for the next question.
+                if (routeFromHistory.current) {
+                  handleRouteChange('auto');
+                  setStockCode('');
+                }
+                setMessage(e.target.value);
+              }}
               rows={result ? 2 : 3}
               aria-label="分析问题"
               className="block w-full resize-y border-0 bg-transparent px-4 py-4 text-base leading-7 text-foreground outline-none placeholder:text-muted-text focus-visible:outline-none sm:text-[15px]"
@@ -3829,14 +3890,14 @@ const AgentTracePage: React.FC = () => {
                   <select
                     id="trace-report-intent"
                     value={reportIntent}
-                    onChange={(e) => setReportIntent(e.target.value)}
+                    onChange={(e) => { routeFromHistory.current = false; setReportIntent(e.target.value); }}
                     className={FIELD_SELECT_CLASS}
-                    disabled={analysisRoute === 'selection'}
+                    disabled={analysisRoute === 'selection' || analysisRoute === 'research'}
                   >
                     {reportIntentOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                   </select>
                 </Field>
-                {analysisRoute !== 'single' ? (
+                {analysisRoute !== 'single' && analysisRoute !== 'research' ? (
                   <Field label="候选发现" hint={CANDIDATE_DISCOVERY_OPTIONS.find((o) => o.value === candidateDiscoveryMode)?.desc}>
                     <select
                       aria-label="候选发现模式"
@@ -3898,7 +3959,7 @@ const AgentTracePage: React.FC = () => {
                   ) : null}
                   {analysisRoute !== 'auto' && resolvedRoute && analysisRoute !== resolvedRoute ? (
                     <p className="mt-1 text-[11px] text-warning">
-                      你选择的是「{analysisRoute === 'selection' ? '选股' : '单股询问'}」，后端实际识别为「{traceRouteLabel(resolvedRoute, resolvedIntent)}」，以实际 Trace 为准。
+                      你选择的是「{analysisRoute === 'selection' ? '选股' : analysisRoute === 'research' ? '金融研究' : '单股询问'}」，后端实际识别为「{traceRouteLabel(resolvedRoute, resolvedIntent)}」，以实际 Trace 为准。
                     </p>
                   ) : null}
                 </div>
@@ -3944,10 +4005,16 @@ const AgentTracePage: React.FC = () => {
                 />
               ) : null}
 
-              <Tabs className="mt-4 gap-3 overflow-x-auto whitespace-nowrap sm:gap-5" ariaLabel="Trace 视图" items={tabItems} value={activeTab} onChange={setActiveTab} />
+              <Tabs className="mt-4 gap-3 overflow-x-auto whitespace-nowrap sm:gap-5" ariaLabel="Trace 视图" items={tabItems} value={isResearch && (activeTab === "report" || activeTab === "score") ? "verdict" : activeTab} onChange={setActiveTab} />
 
               <div className="pt-5">
-                <div role="tabpanel" aria-label="结论" className={panelClass('verdict')}>
+                {isResearch && activeTab !== 'chain' && activeTab !== 'observability' && (
+                  <div role="tabpanel" aria-label="回答">
+                    <ResearchChart data={asRecord(reportQuality?.chart)} />
+                    {result.content ? finalReportContent : <p>{statusMessage}</p>}
+                  </div>
+                )}
+                {!isResearch && <div role="tabpanel" aria-label="结论" className={panelClass('verdict')}>
                   <TraceVerdictPanel
                     result={result}
                     traceStatus={traceStatus}
@@ -3963,14 +4030,25 @@ const AgentTracePage: React.FC = () => {
                       setActiveTab(tab);
                     }}
                   />
-                </div>
+                </div>}
 
                 {needsDetails && <div role="status" className="py-4 text-sm text-secondary-text">
                   {detailsFailure === detailsId ? <>读取详细记录失败。
                     <button type="button" className="text-primary" onClick={() => setDetailsRetry(n => n + 1)}>重试</button>
                   </> : '正在读取本轮详细记录…'}
                 </div>}
-                {!detailsId && <div role="tabpanel" aria-label="链路" className={panelClass('chain')}>
+                {isResearch && activeTab === 'chain' && !detailsId && (
+                  <div role="tabpanel" aria-label="研究过程" className="space-y-4">
+                    <ol className="list-decimal space-y-2 pl-5 text-sm">
+                      {toStringList(result.planner?.checks).map(check => <li key={check}>{check}</li>)}
+                    </ol>
+                    {result.tool_calls.length > 0
+                      ? <L2Detail toolCalls={result.tool_calls} selectedIndex={selectedToolIndex} onSelect={setSelectedToolIndex} selectedTool={selectedTool} />
+                      : <p className="text-sm text-secondary-text">{running ? statusMessage : '本轮没有调用外部数据工具。'}</p>}
+                    {toStringList(reportQuality?.final_issues).map(issue => <p key={issue}>{issue}</p>)}
+                  </div>
+                )}
+                {!isResearch && !detailsId && <div role="tabpanel" aria-label="链路" className={panelClass('chain')}>
                   <div className="grid gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
                     <TraceStepNav steps={navSteps} activeKey={activeStep} onSelect={setActiveStep} />
                     <section className="min-w-0 rounded-xl border border-border bg-card p-5">
@@ -3992,7 +4070,7 @@ const AgentTracePage: React.FC = () => {
                   </div>
                 </div>}
 
-                {(!detailsId || activeTab === 'score') && <div role="tabpanel" aria-label="评分" className={panelClass('score')}>
+                {!isResearch && (!detailsId || activeTab === 'score') && <div role="tabpanel" aria-label="评分" className={panelClass('score')}>
                   <div className="rounded-xl border border-border bg-card p-5">
                     <TimelineStep label="S4" title="确定性评分" status={scoreStatus} narrative={scoreNarrative} defaultOpen={true} isLast={true}>
                       <CompositeScoreDetail compositeVerdict={compositeVerdict} />
@@ -4000,7 +4078,7 @@ const AgentTracePage: React.FC = () => {
                   </div>
                 </div>}
 
-                {(!detailsId || activeTab === 'report') && <div role="tabpanel" aria-label="报告" className={panelClass('report')}>
+                {!isResearch && (!detailsId || activeTab === 'report') && <div role="tabpanel" aria-label="报告" className={panelClass('report')}>
                   {finalReportContent}
                 </div>}
 

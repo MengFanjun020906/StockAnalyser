@@ -53,6 +53,8 @@ TOOL_DISPLAY_NAMES: Dict[str, str] = {
     "calculate_ma":               "计算均线系统",
     "get_volume_analysis":        "分析量能变化",
     "analyze_pattern":            "识别K线形态",
+    "research_news": "检索公开资料",
+    "research_returns": "计算区间收益与上涨天数",
     "get_market_indices":         "获取市场指数",
     "get_sector_rankings":        "分析行业板块",
     "get_skill_backtest_summary": "获取技能回测概览",
@@ -301,6 +303,7 @@ def _build_trace_context(
     actor: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     context = dict(request.context or {})
+    context.pop("research_plan", None)
     for symbol in (request.stock_code, context.get("stock_code")):
         conflict = _trace_target_conflict(request.message, symbol)
         if conflict:
@@ -331,7 +334,7 @@ def _build_trace_context(
         )
     memory_session_id = resume_session_id or _normalize_trace_session_id(request.session_id)
     if memory_session_id:
-        session_memory = _load_trace_session_memory(memory_session_id)
+        session_memory = _load_trace_session_memory(memory_session_id, actor=actor)
         if session_memory:
             context["trace_session_memory"] = session_memory
     explicit_stock_code = (
@@ -383,12 +386,28 @@ def _build_trace_context(
     context.setdefault("report_language", getattr(config, "report_language", "zh"))
     intent_resolution = _resolve_trace_report_intent(request=request, stock_code=stock_code)
     context["_trace_intent_resolution"] = intent_resolution
+    from src.agent.trace_research import plan, wants_research
+    research = request.analysis_mode == "planning_execute" and wants_research(
+        request.message, explicit=intent_resolution.get("requested_intent"),
+        intent=intent_resolution["intent"], symbol=stock_code or request.stock_name,
+        selection=intent_resolution.get("explicit_watchlist_request"),
+        multiple=len(_trace_message_symbols(request.message)) > 1,
+        portfolio=request.inject_portfolio_context or request.account_id is not None,
+    )
+    if research:
+        intent_resolution["intent"] = "qa"
+        context["research_plan"] = plan(request.message)
+        if not request.stock_code and not request.stock_name and len(_trace_message_symbols(request.message)) > 1:
+            stock_code = ""
+            context.pop("stock_code", None)
+            target_resolution.update(status="not_applicable", symbol=None)
     if intent_resolution["intent"] == "watchlist_scan" and not stock_code:
         target_resolution["status"] = "not_applicable"
 
     should_inject = (
         (request.inject_portfolio_context or request.account_id is not None)
         and request.analysis_mode == "planning_execute"
+        and (not research or bool(re.search(r"持仓|组合|账户", request.message)))
     )
     if should_inject and "agent_user_context" not in context:
         try:
@@ -469,6 +488,10 @@ def _build_trace_context(
     elif target_resolution.get("status") == "not_requested":
         target_resolution["status"] = "not_applicable"
 
+    if research:
+        _apply_trace_report_overrides(context["agent_user_context"], report_intent="qa")
+        return context
+
     if request.candidate_discovery_mode is not None:
         context["candidate_discovery_mode"] = request.candidate_discovery_mode
 
@@ -527,6 +550,8 @@ def _trace_composite_symbol(context: Dict[str, Any]) -> str:
 
 def _prefetch_trace_composite_verdict(context: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Build single-stock scoring evidence before the LLM starts reasoning."""
+    if context.get("research_plan"):
+        return None
     symbol = _trace_composite_symbol(context)
     if not symbol:
         target_resolution = context.get("_trace_target_resolution")
@@ -667,6 +692,9 @@ def _build_minimal_trace_agent_user_context(
 
 
 def _resolve_trace_report_intent(*, request: AgentTraceRunRequest, stock_code: str) -> TraceIntentResolution:
+    if request.report_intent == "qa":
+        return {"intent": "qa", "requested_intent": "qa", "source": "explicit",
+                "stock_code_present": bool(stock_code), "explicit_watchlist_request": False}
     llm_intent, classifier_meta = _classify_trace_report_intent_with_mimo(request.message)
     requested_intent = request.report_intent if request.report_intent != "auto" else None
     explicit_watchlist_request = _message_explicitly_requests_watchlist_scan(request.message)
@@ -759,6 +787,7 @@ def _classify_trace_report_intent_with_mimo(message: str) -> tuple[Optional[Repo
                         "event_impact、risk_review、qa 之一。"
                         "只有用户明确要求从市场中挑选/筛选/推荐/配置股票、构建候选池、"
                         "或询问下周/近期可以买什么股票时，才输出 watchlist_scan。"
+                        "行业、宏观、数据统计、事件关联排名、企业对比、知识解释均用 qa。"
                         "普通解释、复盘、账户风险、持仓诊断、单票分析、工具排障、文档和实现问题，"
                         "都不要输出 watchlist_scan，也不要触发候选池。"
                     ),
@@ -863,6 +892,7 @@ def _build_trace_context_summary(context: Dict[str, Any]) -> Dict[str, Any]:
     payload = _serialize_agent_user_context(context.get("agent_user_context"))
     summary: Dict[str, Any] = {
         "context_error": context.get("_trace_context_error"),
+        "research_plan": context.get("research_plan"),
         "intent_resolution": context.get("_trace_intent_resolution"),
         "target_resolution": context.get("_trace_target_resolution"),
         "stock_code": context.get("stock_code"),
@@ -959,6 +989,8 @@ def _build_agent_runtime_config(config: Any) -> Dict[str, Any]:
 
 
 def _build_planner_trace(context: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    if context.get("research_plan"):
+        return context["research_plan"]
     agent_user_context = context.get("agent_user_context")
     if agent_user_context is None:
         return None
@@ -1068,7 +1100,7 @@ def _trace_session_round_index(session_id: str, artifact_dir: Path) -> int:
     return len(matches) or 1
 
 
-def _load_trace_session_memory(session_id: str) -> Optional[Dict[str, Any]]:
+def _load_trace_session_memory(session_id: str, actor=None) -> Optional[Dict[str, Any]]:
     """Load the most recent rule-extracted memory for a trace session."""
     normalized = _normalize_trace_session_id(session_id)
     safe_session = _safe_trace_session_suffix(normalized)
@@ -1083,6 +1115,8 @@ def _load_trace_session_memory(session_id: str) -> Optional[Dict[str, Any]]:
         reverse=True,
     )
     for path in matches:
+        if actor is not None and not _trace_visible_to(path, actor):
+            continue
         payload = _read_trace_json_file(path / "session_memory.json", None)
         if isinstance(payload, dict):
             return payload
@@ -1287,6 +1321,7 @@ def _trace_history_item_from_artifact(session_id: str, path: Path, *, overview: 
     summary = _read_trace_json_file(path / "summary.json", {}) or {}
     request_payload = _read_trace_json_file(path / "request.json", {}) or {}
     context_payload = _read_trace_json_file(path / "context.json", {}) or {}
+    research = bool((context_payload.get("context_summary") or {}).get("research_plan"))
     target_conflict = _trace_payload_conflict(request_payload, context_payload)
     planner = _read_trace_json_file(path / "planner.json", None)
     tool_calls = _normalize_tool_calls_status(_read_trace_json_file(path / "tool_calls.json", []) or [])
@@ -1342,7 +1377,7 @@ def _trace_history_item_from_artifact(session_id: str, path: Path, *, overview: 
         final_content = (source if source.exists() else path / "final.md").read_text(encoding="utf-8")
     except Exception:
         final_content = ""
-    if str(request_payload.get("analysis_mode") or "planning_execute") == "planning_execute":
+    if not research and str(request_payload.get("analysis_mode") or "planning_execute") == "planning_execute":
         from src.agent.report_presentation import normalize_planning_execute_final_content
 
         final_content = normalize_planning_execute_final_content(final_content)
@@ -1364,7 +1399,7 @@ def _trace_history_item_from_artifact(session_id: str, path: Path, *, overview: 
         _read_trace_json_file(path / "debate.json", None)
     )
     report_quality = _read_trace_json_file(path / "report_quality.json", summary.get("report_quality"))
-    if isinstance(report_quality, dict):
+    if not research and isinstance(report_quality, dict):
         from src.agent.report_presentation import planning_report_quality_issues
 
         request_language = str(request_payload.get("report_language") or "zh")
@@ -1403,12 +1438,12 @@ def _trace_history_item_from_artifact(session_id: str, path: Path, *, overview: 
             primary_report_raw = str(debug_outputs.get("primary_report_raw") or "").strip()
             if primary_report_raw:
                 final_content = primary_report_raw
-    if str(request_payload.get("analysis_mode") or "planning_execute") == "planning_execute":
+    if not research and str(request_payload.get("analysis_mode") or "planning_execute") == "planning_execute":
         from src.agent.report_presentation import normalize_planning_execute_final_content
 
         final_content = normalize_planning_execute_final_content(final_content)
-    final_content = _refresh_trace_debate_presentation(final_content, debate)
-    final_content = _refresh_trace_price_plan_presentation(
+    final_content = _refresh_trace_debate_presentation(final_content, debate) if not research else final_content
+    final_content = final_content if research else _refresh_trace_price_plan_presentation(
         final_content,
         risk_gate_payload=risk_gate,
         debate_payload=debate,
@@ -1435,7 +1470,7 @@ def _trace_history_item_from_artifact(session_id: str, path: Path, *, overview: 
         summary.get("context_summary")
         or (context_payload.get("context_summary") if isinstance(context_payload, dict) else None)
     )
-    reader_content = render_reader_report(final_content, debate, request_payload.get("stock_name"),
+    reader_content = final_content if research else render_reader_report(final_content, debate, request_payload.get("stock_name"),
                                           request_payload.get("report_language", "zh"))
     result = {
         "success": bool(summary.get("success")) and not target_conflict,
@@ -1850,6 +1885,12 @@ def _planner_to_todo_md(
         _append_execute_status_to_todo(lines, [], tool_calls or [])
         return "\n".join(lines) + "\n"
 
+    if planner.get("research"):
+        lines = ["# 金融研究", "", *["- " + check for check in planner.get("checks", [])]]
+        for call in tool_calls or []:
+            label = TOOL_DISPLAY_NAMES.get(call["tool"], call["tool"])
+            lines.append(f"- {label}（{'已返回' if call.get('success') else '未取得数据'}）")
+        return "\n".join(lines) + "\n"
     tool_plan = planner.get("tool_execution_plan") or []
     risk_checks = planner.get("risk_checks") or []
     target_position = (context_summary or {}).get("target_position") if isinstance(context_summary, dict) else None
@@ -3758,7 +3799,7 @@ class TraceArtifactWriter:
         payload["report_quality"] = report_quality
         composite_verdict = None
         risk_gate = None
-        if context is not None:
+        if context is not None and not context.get("research_plan"):
             try:
                 composite_verdict = _build_trace_composite_verdict_payload(
                     result=result,
@@ -3806,7 +3847,7 @@ class TraceArtifactWriter:
         payload["judge_sanity"] = judge_sanity
         _write_trace_json(self.path / "summary.json", payload)
         final_content = getattr(result, "content", final_content) if result is not None else final_content
-        reader_content = render_reader_report(
+        reader_content = final_content if (context or {}).get("research_plan") else render_reader_report(
             final_content, getattr(result, "debate", None), getattr(request, "stock_name", None),
             (context or {}).get("report_language", "zh"),
         )
@@ -3900,6 +3941,8 @@ def _ingest_trace_to_graphiti(
         title = request.stock_name or context.get("stock_name") or request.message[:80]
         report = getattr(context.get("agent_user_context"), "report", None)
         trace_type = "stock_selection" if getattr(report, "intent", None) == "watchlist_scan" else "single_stock_analysis"
+        if context.get("research_plan"):
+            trace_type = "financial_research"
         normalized_tool_calls = _normalize_tool_calls_status(
             getattr(result, "tool_calls_log", []) if result is not None else []
         )
@@ -4021,6 +4064,8 @@ def _capture_signal_lifecycle(
     composite_payload: Optional[Dict[str, Any]] = None,
     risk_gate_payload: Optional[Dict[str, Any]] = None,
 ) -> None:
+    if (context or {}).get("research_plan"):
+        return
     try:
         from src.services.signal_lifecycle_service import SignalLifecycleService
 
@@ -4146,6 +4191,8 @@ def _ensure_single_stock_price_plan(
 
 
 def _prepare_signal_lifecycle_context(*, message: str, context: Dict[str, Any]) -> None:
+    if (context or {}).get("research_plan"):
+        return
     try:
         from src.services.signal_lifecycle_service import SignalLifecycleService
 
@@ -4159,6 +4206,14 @@ def _prepare_signal_lifecycle_context(*, message: str, context: Dict[str, Any]) 
             context["active_entry_signals"] = active
     except Exception as exc:
         logger.warning("Signal lifecycle reconciliation skipped: %s", exc, exc_info=True)
+
+
+def _execute_trace(config, skills, *, message, session_id, progress_callback, context):
+    executor = _build_executor(config, skills or None)
+    if context.get("research_plan"):
+        from src.agent.trace_research import run_research
+        return run_research(executor, message, context, progress_callback)
+    return executor.chat(message=message, session_id=session_id, progress_callback=progress_callback, context=context)
 
 
 @router.post("/trace/run", response_model=AgentTraceRunResponse)
@@ -4220,14 +4275,13 @@ async def run_agent_trace(
     )
 
     def run_sync():
-        executor = _build_executor(config, skills or None)
         with llm_runtime_scope(user_runtime), llm_telemetry_scope(
             trace_id=session_id,
             artifact_dir=str(artifact_writer.path),
             user_id=actor.get("id"),
             username=actor.get("username"),
         ):
-            result = executor.chat(
+            result = _execute_trace(config, skills,
                 message=request.message,
                 session_id=session_id,
                 progress_callback=progress_callback,
@@ -4270,7 +4324,7 @@ async def run_agent_trace(
     judge_sanity = _read_trace_json_file(artifact_writer.path / "judge_sanity.json", None) or _build_judge_sanity_summary(getattr(result, "stock_selection", None))
     dimension_evidence = _read_trace_json_file(artifact_writer.path / "dimensions.json", None)
 
-    reader_content = render_reader_report(result.content, getattr(result, "debate", None), request.stock_name,
+    reader_content = result.content if context.get("research_plan") else render_reader_report(result.content, getattr(result, "debate", None), request.stock_name,
                                           context.get("report_language", "zh"))
     return AgentTraceRunResponse(
         success=result.success,
@@ -4401,14 +4455,13 @@ async def stream_agent_trace(
                 "context_summary": _build_trace_context_summary(context),
                 "runtime_config": _build_agent_runtime_config(config),
             })
-            executor = _build_executor(config, skills or None)
             with llm_runtime_scope(user_runtime), llm_telemetry_scope(
                 trace_id=session_id,
                 artifact_dir=str(artifact_writer.path),
                 user_id=actor.get("id"),
                 username=actor.get("username"),
             ):
-                result = executor.chat(
+                result = _execute_trace(config, skills,
                     message=request.message,
                     session_id=session_id,
                     progress_callback=progress_callback,
@@ -4429,7 +4482,7 @@ async def stream_agent_trace(
             llm_telemetry = _read_trace_json_file(artifact_writer.path / "llm_telemetry.json", None) or _build_llm_telemetry_summary(artifact_writer.path)
             judge_sanity = _read_trace_json_file(artifact_writer.path / "judge_sanity.json", None) or _build_judge_sanity_summary(getattr(result, "stock_selection", None))
             dimension_evidence = _read_trace_json_file(artifact_writer.path / "dimensions.json", None)
-            reader_content = render_reader_report(result.content, getattr(result, "debate", None), request.stock_name,
+            reader_content = result.content if context.get("research_plan") else render_reader_report(result.content, getattr(result, "debate", None), request.stock_name,
                                                   context.get("report_language", "zh"))
             put_event({
                 "type": "done",

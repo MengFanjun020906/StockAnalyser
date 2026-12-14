@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [新功能] Agent Trace 支持金融研究，按问题调用公开资料、行情和财务工具，展示回答、核对过程和证据缺口，研究结果不生成交易信号。
+- [修复] 编辑历史问题后重新识别分析意图，读取上一轮记忆时校验记录归属。
 - [改进] Agent Trace 历史列表按页读取会话摘要，优先加载结论和完整报告，切到链路或可观测时再读取对应轮次的详细记录。
 
 - [修复] 单股报告在最终展示后独立核对经营分析、争议、裁决和三种复查情景，保留正文已有的量价小数，提示未展示的研究内容。

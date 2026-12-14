@@ -60,6 +60,45 @@ describe('AgentTracePage', () => {
     mocks.listTraceThreads.mockResolvedValue({ threads: [] });
   });
 
+  it('opens research answers directly and shows their checks without trade controls', async () => {
+    mocks.getAccounts.mockResolvedValue({ accounts: [] });
+    const planner = { intent: 'qa', research: true, checks: ['核实样本区间'] };
+    mocks.traceStream.mockResolvedValue(makeStreamResponse([
+      { type: 'planner_ready', planner },
+      { type: 'research_phase', message: '对照原问题复核回答' },
+      { type: 'done', success: true, content: '两日合计上涨百分之十。', planner, tool_calls: [],
+        report_quality: { source: 'research', status: 'ok', chart: { code: '600519', return_pct: 10,
+          closes: [{ date: '2026-01-05', close: 10 }, { date: '2026-01-06', close: 11 }] } } },
+    ]));
+    renderPage();
+    fireEvent.click(await screen.findByText('金融研究'));
+    fireEvent.change(screen.getByLabelText('分析问题'), { target: { value: '统计600519的区间涨幅' } });
+    fireEvent.click(screen.getByRole('button', { name: /^运行$/ }));
+    expect(await screen.findByRole('tabpanel', { name: '回答' })).toHaveTextContent('两日合计上涨百分之十。');
+    expect(mocks.traceStream).toHaveBeenCalledWith(expect.objectContaining({ report_intent: 'qa', candidate_discovery_mode: undefined }));
+    expect(screen.getByRole('img', { name: '区间收盘价走势' })).toBeInTheDocument();
+    expect(screen.queryByText('执行首选')).not.toBeInTheDocument();
+    expect(screen.queryByText('评分')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('研究过程'));
+    expect(screen.getByText('核实样本区间')).toBeInTheDocument();
+  });
+
+  it('reclassifies a new question after an old selection report is opened', async () => {
+    mocks.getAccounts.mockResolvedValue({ accounts: [] });
+    mocks.getTraceSession.mockResolvedValue({ message: '明天买什么股票', stockCode: '', status: 'success',
+      result: { success: true, session_id: 'trace-old', planner: { intent: 'watchlist_scan' },
+        content: '昨日选股', tool_calls: [], events: [] } });
+    mocks.traceStream.mockResolvedValue(makeStreamResponse([
+      { type: 'done', success: true, planner: { intent: 'qa', research: true }, content: '市盈率解释', tool_calls: [] },
+    ]));
+    renderPage('/agent-trace/trace-old');
+    await screen.findByText('昨日选股');
+    fireEvent.change(screen.getByLabelText('分析问题'), { target: { value: '什么是市盈率？' } });
+    fireEvent.click(screen.getByRole('button', { name: /^运行$/ }));
+    expect(await screen.findByText('市盈率解释')).toBeInTheDocument();
+    expect(mocks.traceStream).toHaveBeenCalledWith(expect.objectContaining({ report_intent: undefined }));
+  });
+
   it('runs a trace and renders planner, events, tools, and final output', async () => {
     vi.spyOn(crypto, 'randomUUID').mockReturnValue('12345678-1234-1234-1234-123456789abc');
     mocks.getAccounts.mockResolvedValue({
