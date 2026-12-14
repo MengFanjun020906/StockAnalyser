@@ -75,6 +75,8 @@ vi.mock('../../utils/constants', async () => {
 vi.mock('../../components/settings', () => ({
   AuthSettingsCard: () => <div>认证与登录保护</div>,
   ChangePasswordCard: () => <div>修改密码</div>,
+  ModelSettingsCard: () => <div>我的模型配置</div>,
+  UserManagementCard: () => <div>用户与邀请码</div>,
   IntelligentImport: ({ onMerged }: { onMerged: (value: string) => void }) => (
     <button type="button" onClick={() => onMerged('SZ000001,SZ000002')}>
       merge stock list
@@ -352,6 +354,7 @@ describe('SettingsPage', () => {
     useAuthMock.mockReturnValue({
       authEnabled: true,
       passwordChangeable: true,
+      user: { id: 1, username: 'admin', role: 'admin', isActive: true },
       refreshStatus,
     });
     useSystemConfigMock.mockReturnValue(buildSystemConfigState());

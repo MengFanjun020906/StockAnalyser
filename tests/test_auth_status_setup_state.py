@@ -13,6 +13,9 @@ from starlette.requests import Request
 
 import src.auth as auth
 from api.v1.endpoints.auth import AuthSettingsRequest, auth_status, auth_update_settings
+from src.config import Config
+from src.services import user_service
+from src.storage import DatabaseManager
 
 
 def _reset_auth_globals() -> None:
@@ -21,7 +24,8 @@ def _reset_auth_globals() -> None:
     auth._session_secret = None
     auth._password_hash_salt = None
     auth._password_hash_stored = None
-    auth._rate_limit = {}
+    auth.reset_rate_limit_state()
+    user_service.reset_bootstrap_state()
 
 
 def _make_request(*, cookies: dict[str, str] | None = None) -> Request:
@@ -58,12 +62,19 @@ class AuthStatusSetupStateTestCase(unittest.TestCase):
 
         self.env_path = self.data_dir / ".env"
         self.env_path.write_text("ADMIN_AUTH_ENABLED=false\n", encoding="utf-8")
-        self._env_patcher = patch.dict(os.environ, {"ENV_FILE": str(self.env_path)})
+        self._env_patcher = patch.dict(
+            os.environ,
+            {"ENV_FILE": str(self.env_path), "DATABASE_PATH": str(self.data_dir / "test.db")},
+        )
         self._env_patcher.start()
+        Config.reset_instance()
+        DatabaseManager.reset_instance()
 
     def tearDown(self) -> None:
         self._env_patcher.stop()
         self._data_dir_patcher.stop()
+        DatabaseManager.reset_instance()
+        Config.reset_instance()
         _reset_auth_globals()
         self.temp_dir.cleanup()
 

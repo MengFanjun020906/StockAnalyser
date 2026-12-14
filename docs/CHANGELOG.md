@@ -9,6 +9,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [新功能] Agent Trace 支持金融研究，按问题调用公开资料、行情和财务工具，展示回答、核对过程和证据缺口，研究结果不生成交易信号。
+- [修复] 编辑历史问题后重新识别分析意图，读取上一轮记忆时校验记录归属。
+- [改进] `docker/build.sh` 默认构建 server、analyzer、sentinel 三个服务，避免只更新 Web 服务导致定时分析与哨兵继续运行旧代码。
+- [改进] Agent Trace 历史列表按页读取会话摘要，优先加载结论和完整报告，切到链路或可观测时再读取对应轮次的详细记录。
+
+- [修复] 单股报告在最终展示后独立核对经营分析、争议、裁决和三种复查情景，保留正文已有的量价小数，提示未展示的研究内容。
+- [修复] 单股反方输出截断时限次重试，评审失败时保留带来源的主方经营分析并标明未复核，隐藏模拟裁决和内部数据，编号报告的走势提前展示。
+- [新功能] 单股研究新增报告日量价图、经营逻辑与分歧验证情景，提示估值口径、评分来源和小样本限制。
+- [改进] 中文研究报告统一整理入场、持仓和选股正文，突出裁决依据和复查条件，区分观察区间与可执行计划。新报告另存整理前原文，裁决重试保留双方观点。
+
+- [修复] 报告完整度降级链路加固：修复稿被 `max_tokens` 截断时改用精简版二次修复；降级时保留模型原始正文到 `raw_report.md` 并回填「原始结论」；标题识别容忍 `##标题` 无空格写法。
+- [改进] 新增 `docker/build.sh` 固定镜像构建参数，部署文档不再默认 `--no-cache`，日常重建可复用 apt / pip / npm 依赖层缓存。
+- [新功能] Agent Trace 支持真删除：新增 `DELETE /api/v1/agent/trace/runs/{run_id}`，按归属校验后删除服务端 artifact 目录并写入 `trace.run.delete` 审计；研究工作台的「清空记录」与会话行/多轮行删除按钮改为永久删除，删除后刷新不再恢复。
+- [改进] 每日模拟盘新增独立的 C 首选回踩和 E 首选动态账本，按计划止损风险限制仓位，并在日报比较四账本共同区间收益。
+- [改进] 增加真实首选股的 25 组入场退出组合回放，记录限价、逐笔模拟成交及剔除最佳日期后的收益，不接入账户下单。
+- [改进] 选股报告将普通观察名单移到正文，首选优先展示并提示两日复核。新增只读历史报告回放，区分首选、观察股、原始候选池与中证全指的同期表现。
+- [改进] 入场回放增加按个股趋势切换与严格收复确认，支持按日期分配独立样本、跨期配对比较及剔除最佳信号日的压力测试。
+- [改进] 确定性价格报告细分待评审原因，新增只读 A 股入场回放，支持固定抽样、并行回放、趋势目标与入场上限联动对照，保持正式定价与模拟盘权限不变。
+- [修复] 确定性价格回测对跳空跌破止损按更低的开盘价计滑点，一字跌停导致的待卖止损延续到首个可成交日。
+- [修复] 模拟盘决策台账在统计数据为空时不再触发 TypeScript 构建错误（TS18047），前端构建恢复正常。
+- [新功能] 多用户 P1 用户级模型配置：新增 `/api/v1/user/model-settings`（GET/PUT/DELETE）与「设置 → AI 模型 → 我的模型配置」卡片，用户可用自己的模型与 API Key 运行分析；Key 使用 Fernet 加密入库，接口只返回末 4 位掩码。
+- [改进] Agent 分析链路按用户注入 LLM 运行时（contextvar）：普通用户未配置 Key 时返回 403，不再回退消耗服务端全局 Key；管理员回退由 `ADMIN_ALLOW_GLOBAL_KEY_FALLBACK` 控制。
+- [改进] 分析记录按用户隔离：Trace/报告落盘写入 `owner.json`，列表、详情与 `resume_from_session_id` 均校验归属，管理员可查看全部。
+- [改进] 新增用户级分析并发与每日配额（`USER_ANALYSIS_CONCURRENCY` 默认 2、`USER_DAILY_ANALYSIS_LIMIT` 默认 50），超限返回 429，并写入 `analysis.trace.run` 审计。
+- [改进] `llm_usage` 增加 `user_id` 列（SQLite / PostgreSQL 自动迁移），普通用户查询用量汇总只统计本人触发调用。
+- [改进] 系统配置接口改为管理员写权限：非管理员读取全局配置时敏感字段由服务端掩码，保存、校验、渠道测试与桌面端导入导出仅管理员可用。
+- [新功能] 管理员「用户与邀请码」设置卡片：账号启停、邀请码签发（明文仅显示一次）与吊销。
+- [文档] `DEPLOY.md` / `DEPLOY_EN.md` / `docs/full-guide.md` 补充用户 Key 隔离、并发与每日配额、分析记录归属说明。
+- [新功能] 多用户账号体系 P0：新增 `app_users` / `app_invites` / `user_model_settings` / `security_audit_log` 表，登录页支持用户名 + 一次性邀请码自助注册（`ALLOW_REGISTRATION` 默认关闭，等用户级隔离上线后再开启）；管理员新增 `/api/v1/admin/users`、`/api/v1/admin/invites` 接口，旧版 `.admin_password_hash` 自动迁移为 `admin` 账号且原密码继续有效。
+- [改进] 会话 Cookie 改为 `user_id.epoch.nonce.ts.signature`：退出登录、禁用账号、修改密码通过递增 `session_epoch` 立即失效该用户的全部会话，不再全局轮换 session secret 误伤其他用户。
+- [改进] 认证安全基线：PBKDF2 迭代提升到 210k 且哈希串携带迭代次数（登录时自动升级旧哈希），密码最短 10 位，登录按 IP + 用户名双维度限流，连续失败 5 次锁定 15 分钟，越权管理接口统一返回 404，安全审计写入 `security_audit_log` 并保留 90 天。
+- [新功能] 新增 `src/security/secrets_store.py`：用户 API Key 使用 Fernet 加密入库，密钥优先取 `APP_SECRET_KEY`，否则生成 `data/.app_secret_key`（0600）；接口与日志只输出掩码。
+- [文档] `docs/deployment/DEPLOY.md` / `DEPLOY_EN.md` 补充多用户初始化、`APP_SECRET_KEY`、`ALLOW_REGISTRATION` 与邀请码签发示例。
+- [改进] 消息面优先展示标题、影响和来源，切换消息不重载列表；信号预览收起评分拆解，候选池移除重复统计并保留异常提示及移动端入选理由。
+- [改进] Web「链路追踪」更名为「研究工作台」，保留原链接；优化窄屏历史、研究示例、风控前后判断、证据跳转、候选池降级提示和模拟盘布局，图表页面按需加载。
+- [修复] 区分历史读取与实时分析，防止过期响应覆盖所选报告；新会话清除上次问题和股票代码，模拟盘决策统计缺失时仍可阅读明细。
+- [修复] Docker 健康检查改为真实探测 `${API_PORT}/api/health`，API 异常时容器不再被误标为 healthy；`analyzer` / `sentinel` 未监听 HTTP，compose 中显式禁用健康检查。
+- [改进] Docker Compose 安全默认值：API、Neo4j、Ollama、PostgreSQL 的宿主机端口统一绑定 `127.0.0.1`，公网访问走 Caddy/Nginx 反代；新增 `API_BIND_HOST`、`ANALYZER_MEMORY_LIMIT`、`SERVER_MEMORY_LIMIT`、`SENTINEL_MEMORY_LIMIT`、`NEO4J_HEAP_*`、`NEO4J_PAGECACHE`、`GRAPHITI_EMBEDDING_API_BASE_URL`（远程 embedding，便于 4G 机器不跑本地 Ollama）等可配置项。
+- [改进] Docker Compose 补齐本机能力目录挂载：`vendor/Sequoia-X`（读写，日更写入候选行情库）、`vendor/alphasift`、`vendor/Kronos`、`vendor/openInvest`（只读），避免容器内选股/新闻能力静默降级。
+- [改进] 收紧 `.dockerignore`：排除 `.env`、`data/`、`logs/`、`reports/`、`.cache/`、SQLite 文件、前端依赖与其他无关第三方目录，减小构建上下文并避免密钥/真实数据进入镜像。
+- [chore] `.gitignore` 增加 `*.pem`、`*.key`、`*.p12`、`*.pfx`，防止 SSH/证书私钥误提交。
+- [新功能] 新增 `scripts/backup_data.sh`：用 `sqlite3 .backup` 在线备份 `data/*.db`、模拟盘账本与 `.env`，支持 `--with-reports`、保留期清理和 `--restore --force` 恢复，避免直接拷贝 WAL 文件导致不一致。
+- [文档] 部署文档默认改为「反向代理 + `ADMIN_AUTH_ENABLED=true`」访问方式，补充第三方子模块/数据迁移清单、4G 资源限制、备份恢复与不再直接开放 8000 的说明。
+- [新功能] 新增 `scripts/migrate_sqlite_to_postgres.py`：按 ORM metadata 在 PostgreSQL 建表、把 VARCHAR 列放宽为 TEXT（SQLite 不校验长度）、用 `COPY` 流式导入并重置序列，支持 `--dry-run`、`--max-rows`、`--copy-all`，可重复执行用于 SQLite 主库迁移到 PostgreSQL 主库。
+- [改进] Dockerfile 新增 `DEBIAN_MIRROR`、`PIP_INDEX_URL` 构建参数：国内服务器可用腾讯云 apt 镜像与清华 PyPI 源构建，默认仍走官方源，不影响 CI。
+
+- [新功能] 新增模拟盘只读展示页 `/paper-trading`：A/B 账本切换、总资产/今日收益/累计收益/超额收益/最大回撤/仓位、净值 vs 基准、持仓、成交与决策台账，30s/60s 轮询并显式标注盘中估值与结算状态。
+- [新功能] 新增只读接口 `GET /api/v1/paper-trading/{books,overview,positions,nav,trades,decisions}` 与 `GET /api/v1/market/indices/dashboard`（上证指数/深证成指/创业板指实时 + 分时 + 日 K，服务端短 TTL 缓存，数据源失败降级）。
+- [新功能] 新增 `POST /api/v1/paper-trading/settle` 与页面「立即执行首次结算」按钮：账本未初始化时可在页面一键跑一次入账 + 收盘结算（同日幂等、并发返回 409），无需 SSH 手动执行脚本。
+- [改进] Graphiti outbox 增加积压防护：worker 每次执行前把创建时间早于 `GRAPHITI_OUTBOX_MAX_BACKLOG_AGE_DAYS`（默认 7 天）的 pending/retry 事件直接标记 `dead`，不再为停机期间积压的旧新闻调用 LLM；超时类失败只重试 `GRAPHITI_OUTBOX_TIMEOUT_MAX_ATTEMPTS`（默认 2）次，避免同一条超大 prompt 反复计费。
+- [修复] `main.py --schedule` 新增 `daily_bar_sync` 后台任务：每 30 分钟按交易日历检查最近 5 个已完成交易日，用 Tushare `daily(trade_date=...)` 把主库 `stock_daily` 缺口补齐（`INSERT OR IGNORE`，完整日不调 API）。此前全市场日线只靠手工跑 `scripts/daily_run.sh` step 1b，漏跑一天就会让当晚模拟盘结算全部 `no_bar`。
+- [修复] `sync_main_db_daily` 支持显式传入 `candidate_dates`：调度侧用交易日历枚举会话，不再依赖 Sequoia 库里的日期（Sequoia 自己漏跑的日子会导致主库同样缺口被跳过）。
+- [新功能] 定时任务写入 Agent Trace 产物：新增 `src/agent/trace_artifacts.py` 统一 trace 目录命名，每日自动选股以 `trace-daily-selection-YYYY-MM-DD` 会话产出 `request.json` / `summary.json` / `final.md` / `events.ndjson` / `stock_selection.json`，因此自动运行也会出现在 Web「链路追踪」列表，且 `stock_selection.json` 会被模拟盘自动 ingest。
+- [改进] API 层 trace 目录命名改为复用 `src/agent/trace_artifacts.py`（`trace_root` / `session_dir_name` / `safe_session_suffix`），避免调度侧与 UI 侧产物布局漂移。
+- [修复] 模拟盘空账本不再一直空白：无持仓、无有效计划时仍写入纯现金净值行（`equity = cash`、`positions_count = 0`），只在「有持仓或计划但缺收盘价」时返回 `no_bar`。
+- [修复] 每日自动选股报告无论推送是否成功都会落盘到 `reports/daily_selection_YYYYMMDD.md`，返回值新增 `report_path`；推送失败时日志升级为 WARNING 并给出文件路径，避免通知渠道异常导致报告彻底丢失。
+- [文档] launchd 常驻调度补充 `spawn failed / 78: EX_CONFIG` 排障：TCC 保护过的 `logs/launchd-schedule.*.log` 会让 launchd 无法 spawn，删除后由 launchd 重建即可。
+- [新功能] 模拟盘新增风控参数并在展示页可配：`AGENT_PAPER_TRADING_POSITION_CAP_PCT`（单票仓位硬上限）与 `AGENT_PAPER_TRADING_MAX_DRAWDOWN_PCT`（组合回撤阈值，触发后停止开仓并忽略止损继续持有，止盈照常）；新增 `GET/PUT /api/v1/paper-trading/risk-config` 写服务器 `.env` 并重载配置，后台结算任务每 tick 重新读配置。
+- [修复] 模拟盘 `/settle` 返回文案改为按账本真实状态生成：两本都缺少日线或都被拒绝回写时返回「未完成结算」，单本成功返回「部分结算完成」，不再把失败包装成「已完成结算」；并新增 30 秒频率限制（重复提交返回 429）。
+- [修复] 模拟盘持仓 `weight_pct` 分母由「持仓市值合计」改为「总资产（现金 + 持仓市值）」，与顶部「仓位」指标同口径；持仓接口同时返回 `settled_market_value` / `settled_equity`，盘中估值与结算市值两套口径不再混用。
+- [修复] `PUT /api/v1/paper-trading/risk-config` 字段改为可选，只更新提交项；页面只发送变化参数，避免只改回撤时把单票上限静默清零；空请求返回 400。
+- [修复] 模拟盘接口 `book` 参数只接受 `A` / `B`，非法值返回 400，不再静默回落到 A；`nav` / `decisions` 新增 `limit` 校验（1–2000），`decisions.stats` 仍按全量计算。
+- [修复] 指数图表数据源补齐多级降级：实时新增腾讯兜底，日 K 新增 Tushare `index_daily` 与本地 `benchmark_*.csv` 兜底，分时新增新浪 `CN_MinlineService` 兜底，单一数据源不可用时不再出现空图。
+- [修复] 模拟盘展示页「今日收益」改名为「区间收益」并展示比较基准日（`较 YYYY-MM-DD 结算`），避免跨节假日被误解为当日盈亏；持仓表增加结算市值副标注。
+
+- [新功能] 支持通过 `DATABASE_URL` 接入 PostgreSQL：新增 `psycopg[binary]` 驱动依赖，`docker/docker-compose.yml` 增加 `postgres` profile（PostgreSQL 16、健康检查、`postgres_data` 数据卷），并同步 `.env.example` 与 `docs/deployment/DEPLOY.md`；未配置时继续使用 SQLite，本地与 CI 行为不变。
+- [修复] `scripts/sync_main_db_daily.py` 主库日更适配 `DATABASE_URL`：SQLite 下继续 `INSERT OR IGNORE`，PostgreSQL 下使用 `ON CONFLICT (code, date) DO NOTHING`，避免 PG 部署时全市场日线写入错误的本地 SQLite 文件；`daily_run.sh` 在 PG 模式下不再输出误导性的 SQLite 统计。
 - [修复] 修复 backend-gate 中 `get_chip_distribution` 与 debate 用例的隐式环境依赖：显式 mock Tushare 运行时健康度和真实价格计划生成，避免全量测试顺序不同导致 CI 偶发失败。
 
 - [文档] README 回测快照同步为最新入场执行回测口径：统计起点 2026-11-01、五套策略单笔平均收益与满仓连乘诊断值、计划校验/去重规则和分钟线优先的数据来源。

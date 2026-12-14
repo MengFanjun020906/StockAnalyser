@@ -35,6 +35,7 @@ from src.backtest.factor_eval.data import load_benchmark_series, normalize_bench
 from src.config import get_config
 from src.storage import DatabaseManager, StockDaily
 
+from . import featured
 from .artifacts import (
     SOURCE_SELECTION,
     ArtifactRecord,
@@ -61,7 +62,7 @@ logger = logging.getLogger(__name__)
 
 BOOK_A = "A"
 BOOK_B = "B"
-BOOKS = (BOOK_A, BOOK_B)
+BOOKS = (BOOK_A, BOOK_B, *featured.FEATURED_BOOKS)
 
 DEFAULT_BENCHMARK = "000985.CSI"
 
@@ -167,25 +168,42 @@ def run_paper_session(
         has_session_bar = db_session.execute(
             select(StockDaily.code).where(StockDaily.date == session_date).limit(1)
         ).first()
-        if has_session_bar is None:
-            return {"status": STATUS_NO_BAR, "book": book, "as_of": session_date.isoformat()}
-
         previous_nav = store.latest_nav_before(session_date)
         previous_date = date.fromisoformat(previous_nav["as_of"]) if previous_nav else None
         positions = _carry_positions(store, previous_date)
         cash = float(previous_nav["cash"]) if previous_nav else initial_cash
         equity_ref = float(previous_nav["equity"]) if previous_nav else initial_cash
 
+        shadow = book in featured.FEATURED_BOOKS
+        picks = {}
+        if shadow:
+            if has_session_bar is None:
+                return {"status": STATUS_NO_BAR, "book": book, "as_of": session_date.isoformat()}
+            previous = next((day for day in reversed(_calendar(db_session)) if day < session_date), None)
+            picks = featured.signals(trace_root(config), previous, session_date)
         store.expire_plans(session_date)
         active_plans = store.active_plans(session_date)
-        wanted = set(positions) | {plan["symbol"] for plan in active_plans}
-        session_bars = _load_bars(db_session, session_date, sorted(wanted))
-        if not session_bars:
+        wanted = set(picks) | set(positions) | {plan["symbol"] for plan in active_plans}
+
+        # A book with nothing to price still gets a cash-only NAV row: otherwise
+        # an empty book never appears on the dashboard until its first trade.
+        if wanted and has_session_bar is None:
             return {"status": STATUS_NO_BAR, "book": book, "as_of": session_date.isoformat()}
 
+        session_bars = _load_bars(db_session, session_date, sorted(wanted)) if wanted else {}
+        if not session_bars and wanted:
+            return {"status": STATUS_NO_BAR, "book": book, "as_of": session_date.isoformat()}
+
+        if shadow:
+            active_plans = featured.plans(db_session, picks, session_bars, previous, session_date, book)
+        opening_cash = cash
         # Same-day rerun replaces, never appends: clear this session first.
         store.delete_day(session_date)
 
+        risk_guard = _risk_guard(config, store, session_date)
+
+        if shadow:
+            risk_guard["hold_through_stop_loss"] = False
         trades: List[Dict[str, Any]] = []
         cash, trades, exited_symbols = _apply_sells(
             store=store,
@@ -194,23 +212,39 @@ def run_paper_session(
             bars=session_bars,
             cash=cash,
             trades=trades,
+            hold_through_stop_loss=bool(risk_guard["hold_through_stop_loss"]),
         )
 
-        cash, trades = _apply_buys(
-            book=book,
-            store=store,
-            session_date=session_date,
-            positions=positions,
-            plans=active_plans,
-            bars=session_bars,
-            cash=cash,
-            equity_ref=equity_ref,
-            trades=trades,
-            max_positions=int(getattr(config, "agent_paper_trading_max_positions", 5)),
-            fallback_pct=float(getattr(config, "agent_paper_trading_max_position_pct", 20.0)),
-            fill_mode=_fill_mode(config),
-            blocked_symbols=exited_symbols,
-        )
+        if risk_guard["stop_opening"]:
+            logger.info(
+                "[PaperTrading] %s 回撤守卫触发（%s%% <= -%s%%），%s 停止开仓",
+                book,
+                risk_guard["drawdown_pct"],
+                risk_guard["threshold_pct"],
+                session_date,
+            )
+        else:
+            reserved = max(0.0, cash - opening_cash) if shadow else 0.0
+            cash -= reserved
+            cash, trades = _apply_buys(
+                book=book,
+                store=store,
+                session_date=session_date,
+                positions=positions,
+                plans=active_plans,
+                bars=session_bars,
+                cash=cash,
+                equity_ref=equity_ref,
+                trades=trades,
+                max_positions=int(getattr(config, "agent_paper_trading_max_positions", 5)),
+                fallback_pct=float(getattr(config, "agent_paper_trading_max_position_pct", 20.0)),
+                position_cap_pct=float(
+                    getattr(config, "agent_paper_trading_position_cap_pct", 0.0) or 0.0
+                ),
+                fill_mode=_fill_mode(config),
+                blocked_symbols=exited_symbols,
+            )
+            cash += reserved
 
         for position in positions.values():
             bar = session_bars.get(position["symbol"])
@@ -228,6 +262,15 @@ def run_paper_session(
         benchmark_nav = _benchmark_nav(store, initial_cash, benchmark_close)
 
         store.save_trades(session_date, trades)
+        if shadow:
+            filled = {trade["symbol"] for trade in trades if trade["side"] == "buy"}
+            triggered = {plan["symbol"] for plan in active_plans}
+            store.record_ingest({
+                "source": "featured_session", "run_id": session_date.isoformat(),
+                "decision_date": session_date.isoformat(), "ingested_at": datetime.now().isoformat(),
+                "payload": {"picks": picks, "triggered": sorted(triggered), "filled": sorted(filled),
+                            "stop_opening": risk_guard["stop_opening"]},
+            })
         store.save_positions(session_date, positions.values())
         store.save_nav(
             session_date,
@@ -255,6 +298,7 @@ def run_paper_session(
         "trades": len(trades),
         "benchmark_close": benchmark_close,
         "benchmark_nav": benchmark_nav,
+        "risk_guard": risk_guard,
     }
     if write_report:
         result["report"] = build_paper_report(config=config, books=[book])
@@ -274,6 +318,9 @@ def ingest_artifacts(
 ) -> Dict[str, Any]:
     """Parse new artifacts once and book them into every store."""
     manager = db or DatabaseManager.get_instance()
+    stores = {key: store for key, store in stores.items() if key not in featured.FEATURED_BOOKS}
+    if not stores:
+        return {"ingested": 0, "skipped": 0, "records": []}
     known: set[tuple[str, str]] = set()
     for store in stores.values():
         known |= store.ingested_run_ids()
@@ -496,11 +543,27 @@ def build_paper_report(
             "nav_curve": nav,
             "decisions": decisions,
         }
+        if book in featured.FEATURED_BOOKS:
+            payload["books"][book]["featured_sessions"] = [
+                {"day": row["decision_date"], **row["payload"]}
+                for row in store.ingests() if row["source"] == "featured_session"
+            ]
         if latest:
             payload["as_of"] = latest["as_of"]
         _write_book_files(output_dir, book, nav, decisions)
 
     payload["comparison"] = _compare_books(payload["books"])
+    curves = {key: item["nav_curve"] for key, item in payload["books"].items()}
+    if all(curves.get(key) for key in BOOKS):
+        common = sorted(set.intersection(*({row["as_of"] for row in curves[key]} for key in BOOKS)))
+        if common:
+            returns = {}
+            for key in BOOKS:
+                before = [row for row in curves[key] if row["as_of"] < common[0]]
+                base = before[-1]["equity"] if before else payload["books"][key]["initial_cash"]
+                equity = next(row["equity"] for row in curves[key] if row["as_of"] == common[-1])
+                returns[key] = round(equity / base - 1, 6) if base else None
+            payload["comparison"]["common_window"] = {"start": common[0], "end": common[-1], "returns": returns}
     _write_report_file(output_dir, payload)
     payload["output_dir"] = str(output_dir)
     return payload
@@ -636,6 +699,50 @@ def _fill_mode(config: Any) -> str:
     return mode if mode in ("touch", "close") else "touch"
 
 
+def _risk_guard(config: Any, store: PaperTradingStore, session_date: date) -> Dict[str, Any]:
+    """Portfolio drawdown guard, evaluated on settled history before this session.
+
+    When the settled equity sits more than ``max_drawdown_pct`` below its peak the
+    book stops opening new positions and holds through stop-loss exits.
+    """
+
+    threshold = float(getattr(config, "agent_paper_trading_max_drawdown_pct", 0.0) or 0.0)
+    guard: Dict[str, Any] = {
+        "enabled": threshold > 0,
+        "threshold_pct": threshold,
+        "drawdown_pct": None,
+        "peak_equity": None,
+        "triggered": False,
+        "stop_opening": False,
+        "hold_through_stop_loss": False,
+    }
+    if threshold <= 0:
+        return guard
+
+    equities = [
+        float(row["equity"])
+        for row in store.nav_curve()
+        if str(row.get("as_of")) < session_date.isoformat() and row.get("equity") is not None
+    ]
+    if not equities:
+        return guard
+
+    peak = max(equities)
+    last = equities[-1]
+    drawdown = (last - peak) / peak * 100.0 if peak > 0 else 0.0
+    triggered = drawdown <= -threshold
+    guard.update(
+        {
+            "drawdown_pct": round(drawdown, 2),
+            "peak_equity": round(peak, 2),
+            "triggered": triggered,
+            "stop_opening": triggered,
+            "hold_through_stop_loss": triggered,
+        }
+    )
+    return guard
+
+
 def _carry_positions(store: PaperTradingStore, previous_date: Optional[date]) -> Dict[str, Dict[str, Any]]:
     if previous_date is None:
         return {}
@@ -656,6 +763,7 @@ def _apply_sells(
     bars: Dict[str, Bar],
     cash: float,
     trades: List[Dict[str, Any]],
+    hold_through_stop_loss: bool = False,
 ) -> tuple[float, List[Dict[str, Any]], set]:
     exited: set = set()
     for symbol in sorted(list(positions)):
@@ -665,7 +773,15 @@ def _apply_sells(
             continue
         if is_limit_locked(bar, symbol, "down"):
             continue
-        for instruction in exit_instructions(position, bar):
+        if store.book in featured.FEATURED_BOOKS:
+            if bar.low <= 0 or bar.close <= 0 or bar.high == bar.low:
+                continue
+            instructions = [featured.exit_order(position, bar)]
+        else:
+            instructions = exit_instructions(position, bar)
+        for instruction in instructions:
+            if hold_through_stop_loss and instruction.reason == "stop_loss":
+                continue
             quantity = instruction.quantity
             if quantity <= 0:
                 continue
@@ -711,9 +827,15 @@ def _apply_buys(
     trades: List[Dict[str, Any]],
     max_positions: int,
     fallback_pct: float,
+    position_cap_pct: float,
     fill_mode: str,
     blocked_symbols: set,
 ) -> tuple[float, List[Dict[str, Any]]]:
+    shadow = book in featured.FEATURED_BOOKS
+    if shadow:
+        max_positions = min(3, max_positions)
+        if max_positions <= 0:
+            return cash, trades
     for plan in plans:
         symbol = str(plan.get("symbol") or "")
         if not symbol or symbol in positions or symbol in blocked_symbols:
@@ -727,7 +849,7 @@ def _apply_buys(
             continue
         if is_limit_locked(bar, symbol, "up"):
             continue
-        levels = PlanLevels(
+        levels = None if shadow else PlanLevels(
             symbol=symbol,
             plan_id=str(plan.get("plan_id") or ""),
             scenario_id=str(plan.get("scenario_id") or ""),
@@ -739,22 +861,28 @@ def _apply_buys(
             target_1_exit_ratio=float(plan.get("target_1_exit_ratio") or 0.5),
             valid_until=plan.get("valid_until"),
         )
-        price = entry_fill_price(bar, levels, mode=fill_mode)
+        price = plan["entry_high"] if shadow else entry_fill_price(bar, levels, mode=fill_mode)
         if price is None:
             continue
 
         budget_pct = _size_pct(book, plan, fallback_pct)
+        if position_cap_pct > 0:
+            budget_pct = min(budget_pct, position_cap_pct)
+        if shadow:
+            budget_pct = min(15.0, fallback_pct, budget_pct)
         budget = max(0.0, equity_ref * budget_pct / 100.0)
         quantity = affordable_quantity(
             cash=cash, budget=budget, price=price, trade_date=session_date
         )
+        if shadow:
+            quantity = featured.risk_size(quantity, price, plan["stop_loss"], equity_ref, session_date, symbol)
         if quantity <= 0:
             continue
 
         notional = price * quantity
         fees = buy_fees(notional, session_date)
         cash -= notional + fees
-        close_in_zone = levels.entry_low <= bar.close <= levels.entry_high
+        close_in_zone = None if shadow else levels.entry_low <= bar.close <= levels.entry_high
         decision_id = _decision_id(session_date, symbol, plan.get("run_id"), plan.get("source"))
         trades.append(
             {
@@ -779,10 +907,10 @@ def _apply_buys(
             "available_quantity": 0,  # T+1: bought today cannot be sold today
             "avg_price": round((notional + fees) / quantity, 4),
             "last_price": bar.close,
-            "stop_loss": levels.stop_loss,
-            "target_1": levels.target_1,
-            "target_2": levels.target_2,
-            "target_1_exit_ratio": levels.target_1_exit_ratio,
+            "stop_loss": plan["stop_loss"] if shadow else levels.stop_loss,
+            "target_1": None if shadow else levels.target_1,
+            "target_2": None if shadow else levels.target_2,
+            "target_1_exit_ratio": 1.0 if shadow else levels.target_1_exit_ratio,
             "target_1_done": 0,
             "decision_id": decision_id,
         }
@@ -804,6 +932,8 @@ def _apply_buys(
 
 
 def _book_allows(book: str, plan: Dict[str, Any]) -> bool:
+    if book in featured.FEATURED_BOOKS:
+        return plan.get("source") == "featured_" + book
     if book == BOOK_A:
         # Strict chain: the AI must have said "open".
         return str(plan.get("ai_action") or "") == "open"

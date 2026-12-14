@@ -11,6 +11,7 @@ import {
   Route,
   Settings2,
   SlidersHorizontal,
+  Wallet,
 } from 'lucide-react';
 
 export type NavItem = {
@@ -31,7 +32,7 @@ export const NAV_GROUPS: NavGroup[] = [
     key: 'research',
     label: '研究',
     items: [
-      { key: 'agent-trace', label: '链路追踪', to: '/agent-trace', icon: Route },
+      { key: 'agent-trace', label: '研究工作台', to: '/agent-trace', icon: Route },
       { key: 'news-signals', label: '消息信号', to: '/news-signals', icon: Newspaper },
       { key: 'signal-preview', label: '信号预览', to: '/signal-preview', icon: Activity },
       { key: 'candidate-pool', label: '候选池', to: '/candidate-pool', icon: LayoutGrid },
@@ -43,6 +44,7 @@ export const NAV_GROUPS: NavGroup[] = [
     label: '交易',
     items: [
       { key: 'portfolio', label: '组合持仓', to: '/portfolio', icon: BriefcaseBusiness },
+      { key: 'paper-trading', label: '模拟盘', to: '/paper-trading', icon: Wallet },
       { key: 'backtest', label: '回测中心', to: '/backtest', icon: BarChart3 },
       { key: 'entry-backtests', label: '入场回测', to: '/agent-entry-execution-backtests', icon: Crosshair },
       { key: 'kronos', label: 'K 线预测', to: '/kronos', icon: ChartCandlestick },

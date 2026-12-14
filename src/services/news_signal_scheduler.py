@@ -140,15 +140,26 @@ def build_news_signal_background_tasks(config: Any) -> List[Dict[str, Any]]:
             10,
             min(int(getattr(config, "graphiti_outbox_job_timeout_seconds", 120) or 120), 600),
         )
+        max_backlog_age_days = max(
+            0.5,
+            min(float(getattr(config, "graphiti_outbox_max_backlog_age_days", 7.0) or 7.0), 90.0),
+        )
+        timeout_max_attempts = max(
+            1,
+            min(int(getattr(config, "graphiti_outbox_timeout_max_attempts", 2) or 2), 20),
+        )
 
         def graphiti_outbox_task() -> None:
             result = GraphitiOutboxWorker(
                 max_attempts=max_attempts,
                 retry_base_seconds=retry_base_seconds,
                 job_timeout_seconds=job_timeout_seconds,
+                max_backlog_age_days=max_backlog_age_days,
+                timeout_max_attempts=timeout_max_attempts,
             ).run_once(limit=batch_size)
             logger.info(
-                "[GraphitiOutbox] claimed=%s succeeded=%s failed=%s dead=%s",
+                "[GraphitiOutbox] expired=%s claimed=%s succeeded=%s failed=%s dead=%s",
+                result.get("expired", 0),
                 result.get("claimed", 0),
                 result.get("succeeded", 0),
                 result.get("failed", 0),

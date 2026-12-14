@@ -2,7 +2,11 @@
 
 如果你已经把项目部署到云服务器，但不知道在浏览器里输入什么地址才能打开 Web 管理界面，这篇教程就是为你准备的。
 
-> 其实就两步：让服务监听外网，再在浏览器里输入地址。
+> ⚠️ **安全优先**：本系统包含持仓、模型配置和通知能力，不要把 8000 直接暴露到公网。
+> 推荐做法是「Caddy/Nginx 反代 443 + `ADMIN_AUTH_ENABLED=true`」；
+> 没有域名时用 SSH 隧道 `ssh -L 8000:127.0.0.1:8000 user@服务器IP`。
+> 本文的"放行 8000"只适用于临时调试，并应把安全组来源限制为你自己的出口 IP。
+> 生产部署请优先阅读 [DEPLOY.md](./DEPLOY.md) 的 3.1 访问安全。
 
 ---
 
@@ -88,19 +92,23 @@ WEBUI_PORT=8888
 
 ```bash
 # 同时启动定时分析 + Web 界面（推荐）
-docker-compose -f ./docker/docker-compose.yml up -d
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d
 
 # 或者只启动 Web 界面服务
-docker-compose -f ./docker/docker-compose.yml up -d server
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d server
 ```
 
 启动后查看状态：
 
 ```bash
-docker-compose -f ./docker/docker-compose.yml ps
+docker compose --env-file .env -f ./docker/docker-compose.yml ps
 ```
 
 看到 `server` 服务状态为 `running` 就说明 Web 界面已经在运行了。
+
+> 注意：compose 默认把宿主机端口绑定在 `127.0.0.1`，直接用 `http://公网IP:8000`
+> 访问不到是正常的。生产环境走 Caddy/Nginx 反代；本机调试用 SSH 隧道：
+> `ssh -L 8000:127.0.0.1:8000 user@服务器IP`，然后访问 `http://127.0.0.1:8000`。
 
 ### 修改端口（可选）
 
@@ -113,31 +121,18 @@ API_PORT=8888
 然后重新启动容器：
 
 ```bash
-docker-compose -f ./docker/docker-compose.yml down
-docker-compose -f ./docker/docker-compose.yml up -d
+docker compose --env-file .env -f ./docker/docker-compose.yml down
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d
 ```
 
 ---
 
 ## 如何在浏览器里打开界面
 
-服务启动后，在浏览器地址栏输入：
+生产环境（推荐）：通过 `https://你的域名` 访问反向代理入口。
 
-```
-http://你的服务器公网IP:8000
-```
-
-例如，如果你的服务器 IP 是 `1.2.3.4`，就输入：
-
-```
-http://1.2.3.4:8000
-```
-
-如果你的域名已经解析到这台服务器，也可以直接用域名访问：
-
-```
-http://your-domain.com:8000
-```
+临时调试：使用 SSH 隧道后访问 `http://127.0.0.1:8000`；或在确认安全的前提下，
+临时设置 `API_BIND_HOST=0.0.0.0` 并在安全组只放行自己的出口 IP。
 
 > **在哪里查公网 IP？** 登录你的云服务器控制台（阿里云/腾讯云/AWS 等），在实例列表里可以看到「公网 IP」或「弹性 IP」。
 
@@ -160,7 +155,7 @@ WebUI 现在会在“系统设置”页展示只读的“版本信息”卡片�
 
 如果 `apps/dsa-web/package.json` 里的版本号仍是占位值 `0.0.0`，页面会自动回退展示本次前端构建生成的 `构建标识`，避免你误把占位版本当成真实发布版本。
 
-当你重新执行 `docker-compose -f ./docker/docker-compose.yml up -d --build`，或者单独重新执行前端 `npm run build` 后，可以刷新浏览器并进入“系统设置”，优先确认“构建时间”是否已经变化；若变化，通常就说明当前加载的静态资源已经切换到最新构建。
+当你重新执行 `docker compose --env-file .env -f ./docker/docker-compose.yml up -d --build`，或者单独重新执行前端 `npm run build` 后，可以刷新浏览器并进入“系统设置”，优先确认“构建时间”是否已经变化；若变化，通常就说明当前加载的静态资源已经切换到最新构建。
 
 如果你想确认“我现在到底部署的是哪个正式版本”，优先用下面这些方式：
 
@@ -193,14 +188,22 @@ npm run build
 
 ### 1. 安全组 / 防火墙没有放行端口
 
-这是最常见的原因。云服务器默认只开放 22（SSH）端口，需要手动放行 8000（或你改的端口）。
+这是最常见的原因。云服务器默认只开放 22（SSH）端口。
 
-**操作方法**（以阿里云为例）：
-1. 登录阿里云控制台 → 云服务器 ECS → 找到你的实例
-2. 点击「安全组」→「配置规则」→「添加安全组规则」
-3. 方向选「入方向」，端口范围填 `8000/8000`，授权对象填 `0.0.0.0/0`，点击「确定」
+**生产环境**：只放行 80/443（反向代理入口），不要放行 8000；Docker Compose 默认也只把
+8000 绑定在 `127.0.0.1`，公网本来就访问不到，需要走 Caddy/Nginx。
 
-腾讯云、AWS 等云厂商操作类似，找到「安全组」或「防火墙规则」，新增一条允许 TCP 8000 端口的入站规则即可。
+**临时调试**（无域名、仅自己访问）：
+
+1. 登录云控制台 → 找到实例 → 「安全组」/「防火墙」
+2. 新增入方向规则：端口 `8000`，授权对象填**你自己的公网出口 IP/32**，不要填 `0.0.0.0/0`
+3. 调试结束后删除该规则
+
+更推荐直接不开放端口，用 SSH 隧道：
+```bash
+ssh -L 8000:127.0.0.1:8000 user@服务器IP
+# 本机浏览器打开 http://127.0.0.1:8000
+```
 
 ### 2. 服务器系统防火墙拦截了
 
@@ -241,9 +244,9 @@ sudo firewall-cmd --reload
 **Docker 用户**：
 
 ```bash
-docker-compose -f ./docker/docker-compose.yml down
-docker-compose -f ./docker/docker-compose.yml build --no-cache
-docker-compose -f ./docker/docker-compose.yml up -d
+docker compose --env-file .env -f ./docker/docker-compose.yml down
+docker compose --env-file .env -f ./docker/docker-compose.yml build --no-cache
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d
 ```
 
 重建完成后，用 `Ctrl+Shift+R` 强制刷新浏览器缓存，再访问页面。

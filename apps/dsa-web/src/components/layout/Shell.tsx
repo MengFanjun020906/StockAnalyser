@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { Menu } from 'lucide-react';
 import { useLocation, Outlet } from 'react-router-dom';
 import { Drawer } from '../common/Drawer';
@@ -22,6 +22,11 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
   const [mobileOpenPath, setMobileOpenPath] = useState<string | null>(null);
   const location = useLocation();
   const currentLabel = findCurrentLabel(location.pathname);
+  useEffect(() => {
+    const originalTitle = document.title;
+    document.title = currentLabel === 'StockAnalyser' ? currentLabel : `${currentLabel} · StockAnalyser`;
+    return () => { document.title = originalTitle; };
+  }, [currentLabel]);
   const mobileOpen = mobileOpenPath === location.pathname;
   const setMobileOpen = (open: boolean) => setMobileOpenPath(open ? location.pathname : null);
 
@@ -46,7 +51,7 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
     <div className="min-h-screen bg-background text-foreground">
       <div className="flex min-h-screen">
         <aside
-          className="sticky top-0 hidden h-screen w-[228px] shrink-0 flex-col border-r border-border bg-[hsl(40_24%_94%)] px-2.5 py-3 lg:flex"
+          className="sticky top-0 hidden h-screen w-[204px] shrink-0 flex-col border-r border-border bg-card px-3 py-4 lg:flex xl:w-[218px]"
           aria-label="桌面侧边导航"
         >
           <SidebarNav onNavigate={() => setMobileOpen(false)} />
@@ -65,8 +70,10 @@ export const Shell: React.FC<ShellProps> = ({ children }) => {
             <span className="text-[13px] font-medium text-foreground">{currentLabel}</span>
           </header>
 
-          <main className="min-h-0 min-w-0 flex-1 touch-pan-y">
-            {children ?? <Outlet />}
+          <main className="min-h-0 min-w-0 flex-1">
+            <Suspense fallback={<div role="status" className="p-6 text-sm text-muted-text">正在加载页面…</div>}>
+              {children ?? <Outlet />}
+            </Suspense>
           </main>
         </div>
       </div>

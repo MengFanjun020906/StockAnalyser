@@ -1,7 +1,7 @@
 import type React from 'react';
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { createParsedApiError, getParsedApiError, type ParsedApiError } from '../api/error';
-import { authApi } from '../api/auth';
+import { authApi, type AuthUser } from '../api/auth';
 
 type AuthContextValue = {
   authEnabled: boolean;
@@ -9,9 +9,21 @@ type AuthContextValue = {
   passwordSet: boolean;
   passwordChangeable: boolean;
   setupState: 'enabled' | 'password_retained' | 'no_password';
+  registrationEnabled: boolean;
+  user: AuthUser | null;
   isLoading: boolean;
   loadError: ParsedApiError | null;
-  login: (password: string, passwordConfirm?: string) => Promise<{ success: boolean; error?: ParsedApiError }>;
+  login: (
+    username: string,
+    password: string,
+    passwordConfirm?: string
+  ) => Promise<{ success: boolean; error?: ParsedApiError }>;
+  register: (
+    username: string,
+    password: string,
+    passwordConfirm: string,
+    inviteCode: string
+  ) => Promise<{ success: boolean; error?: ParsedApiError }>;
   changePassword: (
     currentPassword: string,
     newPassword: string,
@@ -43,6 +55,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [passwordSet, setPasswordSet] = useState(false);
   const [passwordChangeable, setPasswordChangeable] = useState(false);
   const [setupState, setSetupState] = useState<'enabled' | 'password_retained' | 'no_password'>('no_password');
+  const [registrationEnabled, setRegistrationEnabled] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<ParsedApiError | null>(null);
 
@@ -56,12 +70,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setPasswordSet(status.passwordSet ?? false);
       setPasswordChangeable(status.passwordChangeable ?? false);
       setSetupState(status.setupState);
+      setRegistrationEnabled(status.registrationEnabled ?? false);
+      setUser(status.user ?? null);
     } catch (err) {
       setLoadError(getParsedApiError(err));
       setAuthEnabled(false);
       setLoggedIn(false);
       setPasswordSet(false);
       setPasswordChangeable(false);
+      setRegistrationEnabled(false);
+      setUser(null);
       setSetupState('no_password');
     } finally {
       setIsLoading(false);
@@ -74,11 +92,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(
     async (
+      username: string,
       password: string,
       passwordConfirm?: string
     ): Promise<{ success: boolean; error?: ParsedApiError }> => {
       try {
-        await authApi.login(password, passwordConfirm);
+        await authApi.login(username, password, passwordConfirm);
+        await fetchStatus();
+        return { success: true };
+      } catch (err: unknown) {
+        return { success: false, error: extractLoginError(err) };
+      }
+    },
+    [fetchStatus]
+  );
+
+  const register = useCallback(
+    async (
+      username: string,
+      password: string,
+      passwordConfirm: string,
+      inviteCode: string
+    ): Promise<{ success: boolean; error?: ParsedApiError }> => {
+      try {
+        await authApi.register(username, password, passwordConfirm, inviteCode);
         await fetchStatus();
         return { success: true };
       } catch (err: unknown) {
@@ -96,12 +133,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     ): Promise<{ success: boolean; error?: ParsedApiError }> => {
       try {
         await authApi.changePassword(currentPassword, newPassword, newPasswordConfirm);
+        // 改密后 session epoch 递增，当前会话已失效，需要刷新状态回到登录页
+        await fetchStatus();
         return { success: true };
       } catch (err: unknown) {
         return { success: false, error: getParsedApiError(err) };
       }
     },
-    []
+    [fetchStatus]
   );
 
   const logout = useCallback(async () => {
@@ -127,9 +166,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         passwordSet,
         passwordChangeable,
         setupState,
+        registrationEnabled,
+        user,
         isLoading,
         loadError,
         login,
+        register,
         changePassword,
         logout,
         refreshStatus: fetchStatus,

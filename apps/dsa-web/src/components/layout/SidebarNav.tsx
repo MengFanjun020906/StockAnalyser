@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  BarChart3,
   LogOut,
 } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
@@ -22,16 +21,14 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ onNavigate }) => {
   return (
     <div className="flex h-full w-full min-w-0 flex-col">
       <div className="flex items-center gap-2.5 px-2 pb-1 pt-1">
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-          <BarChart3 className="h-4 w-4" />
-        </div>
+        <img src="/stock-analyser.svg" width="36" height="36" alt="" />
         <div className="min-w-0">
-          <p className="truncate text-[13px] font-semibold leading-tight text-foreground">StockAnalyser</p>
-          <p className="truncate text-[11px] leading-tight text-muted-text">研究工作台</p>
+          <p className="truncate text-[15px] font-semibold leading-tight tracking-tight text-foreground">StockAnalyser</p>
+          <p className="truncate text-[11px] leading-tight text-muted-text">股票研究与复盘</p>
         </div>
       </div>
 
-      <nav className="mt-5 flex flex-1 flex-col gap-5 overflow-y-auto pb-4" aria-label="主导航">
+      <nav className="mt-6 flex flex-1 flex-col gap-6 overflow-y-auto pb-4" aria-label="主导航">
         {NAV_GROUPS.map((group) => (
           <div key={group.key}>
             <p className="mb-1 px-2 text-[11px] font-medium tracking-[0.08em] text-muted-text">{group.label}</p>
@@ -44,10 +41,10 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ onNavigate }) => {
                   aria-label={label}
                   className={({ isActive }) =>
                     cn(
-                      'group flex h-8 items-center gap-2.5 rounded-md px-2 text-[13px] transition-colors',
+                      'group flex h-11 items-center gap-3 rounded-lg px-3 text-sm transition-colors lg:h-9',
                       isActive
-                        ? 'bg-card font-medium text-foreground shadow-[var(--shadow-soft-card)] ring-1 ring-border'
-                        : 'text-secondary-text hover:bg-card/70 hover:text-foreground',
+                        ? 'bg-primary-soft font-semibold text-primary-text'
+                        : 'text-secondary-text hover:bg-muted hover:text-foreground',
                     )
                   }
                 >

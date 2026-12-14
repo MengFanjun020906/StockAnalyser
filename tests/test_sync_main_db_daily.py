@@ -4,12 +4,23 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import date, datetime
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
 from sqlalchemy import create_engine
+from sqlalchemy.dialects import postgresql
 
-from scripts.sync_main_db_daily import resolve_candidate_dates, sync_main_db_daily
+from scripts.sync_main_db_daily import (
+    _build_pg_daily_insert,
+    _mask_db_url,
+    _open_main_db,
+    _resolve_adj_path,
+    resolve_candidate_dates,
+    sync_main_db_daily,
+)
 from src.storage import StockDaily
 
 
@@ -224,3 +235,52 @@ def test_candidate_dates_include_target_even_when_sequoia_lags(tmp_path):
     _create_sequoia_db(seq, ["2026-11-20", "2026-11-23"])
     dates = resolve_candidate_dates(seq, lookback_sessions=5, target_date="2026-11-24")
     assert dates == ["2026-11-20", "2026-11-23", "2026-11-24"]
+
+
+def test_postgres_daily_insert_uses_on_conflict_do_nothing():
+    now = datetime(2026, 11, 21, 15, 30, 0)
+    payload = [{
+        "code": "600000",
+        "date": date(2026, 11, 21),
+        "open": 1.0,
+        "high": 1.0,
+        "low": 1.0,
+        "close": 1.0,
+        "volume": 1.0,
+        "amount": 1.0,
+        "pct_chg": 0.0,
+        "data_source": "t",
+        "created_at": now,
+        "updated_at": now,
+    }]
+    stmt = _build_pg_daily_insert(StockDaily.__table__, payload)
+    sql = str(stmt.compile(dialect=postgresql.dialect()))
+    assert "ON CONFLICT (code, date) DO NOTHING" in sql
+
+
+def test_open_main_db_uses_postgres_when_database_url_is_set():
+    config = SimpleNamespace(
+        get_db_url=lambda: "postgresql+psycopg://user:secret@db:5432/app",
+        database_path="./data/stock_analysis.db",
+    )
+    with patch("src.config.get_config", return_value=config), patch(
+        "scripts.sync_main_db_daily._PostgresMainDb"
+    ) as postgres_cls:
+        _open_main_db(None)
+
+    postgres_cls.assert_called_once_with("postgresql+psycopg://user:secret@db:5432/app")
+
+
+def test_mask_db_url_hides_password():
+    masked = _mask_db_url("postgresql+psycopg://user:secret@db:5432/app")
+    assert "secret" not in masked
+    assert "user" in masked
+
+
+def test_resolve_adj_path_falls_back_to_data_dir_without_explicit_paths():
+    config = SimpleNamespace(database_path="./data/stock_analysis.db")
+    with patch("src.config.get_config", return_value=config):
+        path = _resolve_adj_path(main_db=None, adj_db=None)
+
+    assert path.name == "adj_factors.db"
+    assert path.parent.name == "data"

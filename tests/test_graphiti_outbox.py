@@ -204,6 +204,111 @@ def test_outbox_worker_removes_suppressed_card_episode() -> None:
             _cleanup_db()
 
 
+def test_outbox_expires_backlog_older_than_max_age() -> None:
+    with tempfile.TemporaryDirectory() as temp_dir:
+        db = _setup_db(Path(temp_dir))
+        try:
+            outbox = GraphitiOutboxRepository(db)
+            outbox.enqueue(
+                event_type="news_signal_card_episode",
+                aggregate_id="card:stale",
+                payload={"card_id": "card:stale"},
+            )
+            outbox.enqueue(
+                event_type="news_signal_card_episode",
+                aggregate_id="card:fresh",
+                payload={"card_id": "card:fresh"},
+            )
+            with db.get_session() as session:
+                session.query(GraphitiOutbox).filter(
+                    GraphitiOutbox.aggregate_id == "card:stale"
+                ).update({"created_at": datetime(2026, 11, 20)})
+                session.commit()
+
+            expired = outbox.expire_stale_backlog(max_age_days=7)
+
+            assert expired == 1
+            counts = outbox.metrics()["status_counts"]
+            assert counts["dead"] == 1
+            assert counts["pending"] == 1
+            stale = db.get_session().query(GraphitiOutbox).filter(
+                GraphitiOutbox.aggregate_id == "card:stale"
+            ).one()
+            assert "stale_backlog_cleanup" in stale.last_error
+        finally:
+            _cleanup_db()
+
+
+def test_outbox_worker_reports_expired_backlog_without_llm_calls() -> None:
+    with tempfile.TemporaryDirectory() as temp_dir:
+        db = _setup_db(Path(temp_dir))
+        try:
+            outbox = GraphitiOutboxRepository(db)
+            outbox.enqueue(
+                event_type="news_signal_card_episode",
+                aggregate_id="card:stale",
+                payload={"card_id": "card:stale"},
+            )
+            with db.get_session() as session:
+                session.query(GraphitiOutbox).filter(
+                    GraphitiOutbox.aggregate_id == "card:stale"
+                ).update({"created_at": datetime(2026, 11, 20)})
+                session.commit()
+            graphiti = MagicMock()
+
+            result = GraphitiOutboxWorker(
+                outbox_repo=outbox,
+                graphiti=graphiti,
+                max_backlog_age_days=7,
+            ).run_once(limit=10)
+
+            assert result["expired"] == 1
+            assert result["claimed"] == 0
+            graphiti.ingest_news_signal_card_sync.assert_not_called()
+        finally:
+            _cleanup_db()
+
+
+def test_outbox_timeouts_dead_letter_before_full_retry_budget() -> None:
+    with tempfile.TemporaryDirectory() as temp_dir:
+        db = _setup_db(Path(temp_dir))
+        try:
+            news_repo = NewsSignalRepository(db)
+            saved = news_repo.upsert_cards([_card()])[0]
+            outbox = GraphitiOutboxRepository(db)
+            outbox.enqueue(
+                event_type="news_signal_card_episode",
+                aggregate_id=saved["card_id"],
+                payload={"card_id": saved["card_id"]},
+            )
+            graphiti = MagicMock()
+            graphiti.ingest_news_signal_card_sync.side_effect = TimeoutError("read timeout")
+            worker = GraphitiOutboxWorker(
+                outbox_repo=outbox,
+                news_repo=news_repo,
+                graphiti=graphiti,
+                max_attempts=5,
+                timeout_max_attempts=2,
+                retry_base_seconds=1,
+            )
+
+            first = worker.run_once(limit=10)
+            # Exponential backoff would keep the retry invisible; make it due now.
+            with db.get_session() as session:
+                session.query(GraphitiOutbox).update({"available_at": datetime(2026, 1, 1)})
+                session.commit()
+            second = worker.run_once(limit=10)
+            third = worker.run_once(limit=10)
+
+            assert first["details"][0]["status"] == "retry"
+            assert second["details"][0]["status"] == "dead"
+            assert third["claimed"] == 0
+            assert outbox.metrics()["status_counts"]["dead"] == 1
+            assert graphiti.ingest_news_signal_card_sync.call_count == 2
+        finally:
+            _cleanup_db()
+
+
 def test_outbox_claims_delete_before_older_episode_write() -> None:
     with tempfile.TemporaryDirectory() as temp_dir:
         db = _setup_db(Path(temp_dir))
@@ -249,6 +354,7 @@ def test_outbox_claims_newest_card_episode_before_older_backlog() -> None:
                 session.query(GraphitiOutbox).filter(
                     GraphitiOutbox.aggregate_id == "card:new"
                 ).update({"created_at": datetime(2026, 12, 3)})
+                session.commit()
 
             claimed = outbox.claim_batch(limit=1)
 

@@ -227,15 +227,28 @@ log ">>> [1b/4] 同步主库全市场日线 + 复权因子  (tushare bulk daily,
 if [ "$DRY_RUN" = true ]; then
     warn "dry-run: 跳过"
 else
-    info "目标 DB : $MAIN_DB"
-    info "当前状态: $(main_db_stat "$MAIN_DB")"
+    if [ -n "${DATABASE_URL:-}" ]; then
+        info "目标 DB : PostgreSQL (DATABASE_URL)"
+        info "当前状态: 由 SQLAlchemy 读取，跳过 SQLite 统计"
+    else
+        info "目标 DB : $MAIN_DB"
+        info "当前状态: $(main_db_stat "$MAIN_DB")"
+    fi
     T1B=$SECONDS
     # 单日失败/上游未发布只告警，不阻断后续主分析步骤。
     if "$PYTHON" scripts/sync_main_db_daily.py; then
         ok "主库日线同步完成  (耗时: $(elapsed $((SECONDS - T1B))))"
-        info "同步后: $(main_db_stat "$MAIN_DB")"
+        if [ -n "${DATABASE_URL:-}" ]; then
+            info "同步后: PostgreSQL（请用 pg 侧 SQL 复核）"
+        else
+            info "同步后: $(main_db_stat "$MAIN_DB")"
+        fi
     else
-        warn "主库日线同步部分失败，已有 $(main_db_stat "$MAIN_DB") 仍可用；下次日更会自动重试"
+        if [ -n "${DATABASE_URL:-}" ]; then
+            warn "主库日线同步部分失败（PostgreSQL），下次日更会自动重试"
+        else
+            warn "主库日线同步部分失败，已有 $(main_db_stat "$MAIN_DB") 仍可用；下次日更会自动重试"
+        fi
     fi
 fi
 

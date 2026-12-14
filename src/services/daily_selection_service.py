@@ -81,11 +81,22 @@ def run_daily_stock_selection(
         str(getattr(config, "agent_daily_selection_task", "") or "").strip()
         or DEFAULT_DAILY_SELECTION_TASK
     )
-    session_id = f"daily-selection-{moment.date().isoformat()}"
+    # ``trace-`` keeps the run listable by the Web 链路追踪 page.
+    session_id = f"trace-daily-selection-{moment.date().isoformat()}"
     context = {
         "session_id": session_id,
         "agent_user_context": _build_context(task).model_dump(),
     }
+
+    from src.agent.trace_artifacts import ScheduledTraceWriter
+
+    trace = ScheduledTraceWriter(
+        session_id=session_id,
+        message=task,
+        config=config,
+        source="daily_selection",
+    )
+    trace.start()
 
     try:
         from src.agent.factory import build_agent_executor
@@ -94,10 +105,12 @@ def run_daily_stock_selection(
         result = executor.chat(message=task, session_id=session_id, context=context)
     except Exception as exc:
         logger.warning("[DailySelection] 选股执行异常: %s", exc, exc_info=True)
+        trace.finish(success=False, error=f"{type(exc).__name__}: {exc}")
         return {
             "status": "failed",
             "date": moment.date().isoformat(),
             "session_id": session_id,
+            "trace_dir": str(trace.path) if trace.path else "",
             "error": f"{type(exc).__name__}: {exc}",
         }
 
@@ -107,12 +120,23 @@ def run_daily_stock_selection(
     if not success:
         error = str(getattr(result, "error", "") or "selection returned no report")
         logger.warning("[DailySelection] 选股未产出报告: %s", error)
+        trace.finish(
+            success=False,
+            content=markdown or f"# 每日自动选股失败\n\n{error}",
+            stock_selection=selection if isinstance(selection, dict) else None,
+            error=error,
+            provider=str(getattr(result, "provider", "") or ""),
+            model=str(getattr(result, "model", "") or ""),
+            total_steps=int(getattr(result, "total_steps", 0) or 0),
+            total_tokens=int(getattr(result, "total_tokens", 0) or 0),
+        )
         if notify is not False and bool(getattr(config, "agent_daily_selection_notify", True)):
             _send_notification(notifier, f"每日自动选股失败：{error[:300]}")
         return {
             "status": "failed",
             "date": moment.date().isoformat(),
             "session_id": session_id,
+            "trace_dir": str(trace.path) if trace.path else "",
             "error": error,
         }
 
@@ -123,19 +147,63 @@ def run_daily_stock_selection(
             f"# 每日自动选股（{moment.date().isoformat()}）\n\n{markdown}",
         )
 
+    # The scheduled run has no chat surface, so persist the report locally:
+    # a broken notification channel must not make the daily report disappear.
+    report_path = _save_report(markdown, moment.date())
+    trace.finish(
+        success=True,
+        content=markdown,
+        stock_selection=selection if isinstance(selection, dict) else None,
+        provider=str(getattr(result, "provider", "") or ""),
+        model=str(getattr(result, "model", "") or ""),
+        total_steps=int(getattr(result, "total_steps", 0) or 0),
+        total_tokens=int(getattr(result, "total_tokens", 0) or 0),
+    )
+
     logger.info(
-        "[DailySelection] 完成 date=%s chars=%s notified=%s",
+        "[DailySelection] 完成 date=%s chars=%s notified=%s report=%s trace=%s",
         moment.date().isoformat(),
         len(markdown),
         notified,
+        report_path or "未落盘",
+        trace.path or "未落盘",
     )
+    if not notified and notify is not False and bool(
+        getattr(config, "agent_daily_selection_notify", True)
+    ):
+        logger.warning(
+            "[DailySelection] 报告未推送成功，已保存到 %s（请检查飞书/通知渠道配置）",
+            report_path or "reports/",
+        )
     return {
         "status": "ok",
         "date": moment.date().isoformat(),
         "session_id": session_id,
         "chars": len(markdown),
         "notified": notified,
+        "report_path": report_path,
+        "trace_dir": str(trace.path) if trace.path else "",
     }
+
+
+def _report_dir():
+    from pathlib import Path
+
+    return Path(__file__).resolve().parents[2] / "reports"
+
+
+def _save_report(markdown: str, day: Any) -> str:
+    """Persist the daily selection report under ``reports/``; never raise."""
+
+    try:
+        target_dir = _report_dir()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        path = target_dir / f"daily_selection_{day.strftime('%Y%m%d')}.md"
+        path.write_text(markdown, encoding="utf-8")
+        return str(path)
+    except Exception as exc:  # pragma: no cover - report persistence must not break the scheduler
+        logger.warning("[DailySelection] 报告落盘失败: %s", exc, exc_info=True)
+        return ""
 
 
 def _send_notification(notifier: Any, content: str) -> bool:

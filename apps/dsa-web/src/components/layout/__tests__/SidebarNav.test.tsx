@@ -37,14 +37,14 @@ describe('SidebarNav', () => {
     }
   });
 
-  it('renders the developer trace navigation item', () => {
+  it('links the research workspace to the existing trace route', () => {
     render(
       <MemoryRouter initialEntries={['/agent-trace']}>
         <SidebarNav />
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole('link', { name: '链路追踪' })).toHaveAttribute('href', '/agent-trace');
+    expect(screen.getByRole('link', { name: '研究工作台' })).toHaveAttribute('href', '/agent-trace');
   });
 
   it('renders the verdict review navigation item in the research group', () => {

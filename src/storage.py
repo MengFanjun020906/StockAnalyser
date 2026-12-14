@@ -1787,6 +1787,7 @@ class LLMUsage(Base):
     call_type = Column(String(32), nullable=False, index=True)
     model = Column(String(128), nullable=False)
     stock_code = Column(String(16), nullable=True)
+    user_id = Column(Integer, nullable=True, index=True)  # 触发本次调用的登录用户（未登录为 NULL）
     prompt_tokens = Column(Integer, nullable=False, default=0)
     completion_tokens = Column(Integer, nullable=False, default=0)
     total_tokens = Column(Integer, nullable=False, default=0)
@@ -1831,6 +1832,127 @@ class MarketRegimeState(Base):
             "pending_count": self.pending_count,
             "payload": payload,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class AppUser(Base):
+    """Web 登录账号（多用户模式）。"""
+
+    __tablename__ = 'app_users'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    # 统一小写存储，避免大小写绕过唯一约束
+    username = Column(String(64), nullable=False, index=True)
+    # 格式：pbkdf2_sha256$<iterations>$<salt_b64>$<hash_b64>
+    password_hash = Column(String(255), nullable=False)
+    role = Column(String(16), nullable=False, default='user', index=True)  # admin/user
+    is_active = Column(Boolean, nullable=False, default=True, index=True)
+    # 递增后该用户已签发的所有会话立即失效（退出登录/改密）
+    session_epoch = Column(Integer, nullable=False, default=0)
+    failed_login_count = Column(Integer, nullable=False, default=0)
+    locked_until = Column(DateTime, nullable=True)
+    last_login_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.now, index=True)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint('username', name='uix_app_users_username'),
+    )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            'id': self.id,
+            'username': self.username,
+            'role': self.role,
+            'is_active': bool(self.is_active),
+            'session_epoch': int(self.session_epoch or 0),
+            'last_login_at': self.last_login_at.isoformat() if self.last_login_at else None,
+            'created_at': self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class AppInvite(Base):
+    """一次性邀请码。仅存 SHA-256 摘要，明文只在创建时返回一次。"""
+
+    __tablename__ = 'app_invites'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    code_hash = Column(String(128), nullable=False, unique=True)
+    code_hint = Column(String(16), nullable=True)
+    created_by = Column(Integer, nullable=True)
+    max_uses = Column(Integer, nullable=False, default=1)
+    used_count = Column(Integer, nullable=False, default=0)
+    expires_at = Column(DateTime, nullable=True, index=True)
+    revoked_at = Column(DateTime, nullable=True)
+    note = Column(String(128), nullable=True)
+    created_at = Column(DateTime, default=datetime.now, index=True)
+
+    def to_dict(self) -> Dict[str, Any]:
+        now = datetime.now()
+        remaining = max(0, (self.max_uses or 1) - (self.used_count or 0))
+        usable = (
+            self.revoked_at is None
+            and remaining > 0
+            and (self.expires_at is None or self.expires_at > now)
+        )
+        return {
+            'id': self.id,
+            'codeHint': self.code_hint,
+            'maxUses': self.max_uses,
+            'usedCount': self.used_count,
+            'remainingUses': remaining,
+            'expiresAt': self.expires_at.isoformat() if self.expires_at else None,
+            'revokedAt': self.revoked_at.isoformat() if self.revoked_at else None,
+            'note': self.note,
+            'createdAt': self.created_at.isoformat() if self.created_at else None,
+            'usable': usable,
+        }
+
+
+class UserModelSetting(Base):
+    """用户级模型配置（API Key 加密存储）。"""
+
+    __tablename__ = 'user_model_settings'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    provider = Column(String(32), nullable=True)
+    model = Column(String(128), nullable=True)
+    api_base_url = Column(String(255), nullable=True)
+    api_key_cipher = Column(Text, nullable=True)
+    key_hint = Column(String(32), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint('user_id', name='uix_user_model_settings_user'),
+    )
+
+
+class SecurityAuditLog(Base):
+    """安全审计日志（登录、注册、Key 变更、邀请码、用户禁用、分析触发）。"""
+
+    __tablename__ = 'security_audit_log'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=True, index=True)
+    username = Column(String(64), nullable=True, index=True)
+    action = Column(String(48), nullable=False, index=True)
+    ip = Column(String(64), nullable=True)
+    user_agent = Column(String(255), nullable=True)
+    detail = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now, index=True)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            'id': self.id,
+            'userId': self.user_id,
+            'username': self.username,
+            'action': self.action,
+            'ip': self.ip,
+            'userAgent': self.user_agent,
+            'detail': self.detail,
+            'createdAt': self.created_at.isoformat() if self.created_at else None,
         }
 
 
@@ -1964,6 +2086,7 @@ class DatabaseManager:
         return bool(database) and database.lower() != ":memory:"
 
     def _run_schema_migrations(self) -> None:
+        self._migrate_llm_usage_user_id()
         if not self._is_sqlite_engine:
             return
         self._migrate_raw_news_episode_quality()
@@ -1976,6 +2099,27 @@ class DatabaseManager:
         self._migrate_seed_pool_snapshot_unique_key()
         self._migrate_trade_plan_schema()
         self._migrate_backtest_run_schema()
+
+    def _migrate_llm_usage_user_id(self) -> None:
+        """Add llm_usage.user_id for databases created before multi-user mode."""
+        try:
+            with self._engine.begin() as conn:
+                if self._is_sqlite_engine:
+                    self._add_sqlite_column_if_missing(
+                        conn,
+                        'llm_usage',
+                        'user_id',
+                        "ALTER TABLE llm_usage ADD COLUMN user_id INTEGER",
+                    )
+                else:
+                    conn.exec_driver_sql(
+                        "ALTER TABLE llm_usage ADD COLUMN IF NOT EXISTS user_id INTEGER"
+                    )
+                conn.exec_driver_sql(
+                    "CREATE INDEX IF NOT EXISTS ix_llm_usage_user_id ON llm_usage (user_id)"
+                )
+        except Exception as exc:
+            logger.warning("llm_usage.user_id 迁移跳过: %s", exc)
 
     def _migrate_backtest_run_schema(self) -> None:
         """Add portfolio-backtest columns for databases created before P3."""
@@ -3961,12 +4105,14 @@ class DatabaseManager:
         completion_tokens: int,
         total_tokens: int,
         stock_code: Optional[str] = None,
+        user_id: Optional[int] = None,
     ) -> None:
         """Append one LLM call record to llm_usage."""
         row = LLMUsage(
             call_type=call_type,
             model=model or "unknown",
             stock_code=stock_code,
+            user_id=user_id,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
@@ -4051,8 +4197,11 @@ class DatabaseManager:
         self,
         from_dt: datetime,
         to_dt: datetime,
+        user_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Return aggregated token usage between from_dt and to_dt.
+
+        ``user_id`` 非空时只统计该用户触发的调用（普通用户视角）。
 
         Returns a dict with keys:
           total_calls, total_tokens,
@@ -4064,6 +4213,8 @@ class DatabaseManager:
                 LLMUsage.called_at >= from_dt,
                 LLMUsage.called_at <= to_dt,
             )
+            if user_id is not None:
+                base_filter = and_(base_filter, LLMUsage.user_id == int(user_id))
 
             # Overall totals
             totals = session.execute(
@@ -4125,6 +4276,15 @@ def persist_llm_usage(
 ) -> None:
     """Fire-and-forget: write one LLM call record to llm_usage. Never raises."""
     try:
+        user_id = None
+        try:
+            from src.agent.llm_telemetry import get_llm_telemetry_context
+
+            raw_user_id = get_llm_telemetry_context().get("user_id")
+            if raw_user_id not in (None, ""):
+                user_id = int(raw_user_id)
+        except Exception:
+            user_id = None
         db = DatabaseManager.get_instance()
         db.record_llm_usage(
             call_type=call_type,
@@ -4133,6 +4293,7 @@ def persist_llm_usage(
             completion_tokens=usage.get("completion_tokens", 0) or 0,
             total_tokens=usage.get("total_tokens", 0) or 0,
             stock_code=stock_code,
+            user_id=user_id,
         )
     except Exception as exc:
         logging.getLogger(__name__).warning("[LLM usage] failed to persist usage record: %s", exc)

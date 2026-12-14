@@ -496,5 +496,40 @@ class ConfigEnvCompatibilityTestCase(unittest.TestCase):
         self.assertEqual(emails, ["user@example.com"])
 
 
+    @patch("src.config.setup_env")
+    @patch.object(Config, "_parse_litellm_yaml", return_value=[])
+    def test_database_url_overrides_sqlite_path_and_normalizes_psycopg_driver(
+        self, _mock_parse_yaml, _mock_setup_env
+    ):
+        with patch.dict(
+            os.environ,
+            {"DATABASE_URL": "postgresql://user:pass@db:5432/app"},
+            clear=True,
+        ):
+            config = Config._load_from_env()
+
+        self.assertEqual(
+            config.get_db_url(),
+            "postgresql+psycopg://user:pass@db:5432/app",
+        )
+
+    @patch("src.config.setup_env")
+    @patch.object(Config, "_parse_litellm_yaml", return_value=[])
+    def test_get_db_url_falls_back_to_sqlite_when_database_url_is_empty(
+        self, _mock_parse_yaml, _mock_setup_env
+    ):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "nested" / "stock_analysis.db"
+            with patch.dict(
+                os.environ,
+                {"DATABASE_PATH": str(db_path), "DATABASE_URL": ""},
+                clear=True,
+            ):
+                config = Config._load_from_env()
+
+            self.assertEqual(config.get_db_url(), f"sqlite:///{db_path}")
+            self.assertTrue(db_path.parent.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

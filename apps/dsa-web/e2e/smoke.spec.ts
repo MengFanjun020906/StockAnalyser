@@ -10,7 +10,7 @@ async function login(page: Page) {
 
   const passwordInput = page.locator('#password');
   const submitButton = page.getByRole('button', { name: /授权进入工作台|完成设置并登录/ });
-  const traceLink = page.getByRole('link', { name: '链路追踪' });
+  const traceLink = page.getByRole('link', { name: '研究工作台' });
 
   const isAlreadyAuthenticated =
     page.url().includes('/agent-trace') ||
@@ -58,7 +58,7 @@ test.describe('web smoke', () => {
     await login(page);
 
     await expect(page).toHaveURL(/\/agent-trace$/);
-    await expect(page.getByRole('link', { name: '链路追踪' })).toBeVisible();
+    await expect(page.getByRole('link', { name: '研究工作台' })).toBeVisible();
     await expect(page.getByRole('link', { name: '信号预览' })).toBeVisible();
     await expect(page.getByRole('link', { name: '后验复盘' })).toBeVisible();
     await expect(page.getByRole('link', { name: '首页' })).toHaveCount(0);

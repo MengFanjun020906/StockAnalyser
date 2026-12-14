@@ -100,6 +100,8 @@ def test_build_news_signal_background_tasks_registers_graphiti_outbox_worker() -
         max_attempts=4,
         retry_base_seconds=20,
         job_timeout_seconds=90,
+        max_backlog_age_days=7.0,
+        timeout_max_attempts=2,
     )
     worker.run_once.assert_called_once_with(limit=12)
 

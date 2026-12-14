@@ -53,6 +53,7 @@ export interface AgentTraceToolCall {
 }
 
 export interface AgentTraceRunResponse {
+  details_run_id?: string;
   success: boolean;
   session_id: string;
   content: string;
@@ -131,7 +132,7 @@ export const agentApi = {
     return response.data;
   },
   async getTraceSession(sessionId: string): Promise<AgentTraceHistoryItemResponse> {
-    const response = await apiClient.get<AgentTraceHistoryItemResponse>(`/api/v1/agent/trace/sessions/${encodeURIComponent(sessionId)}`);
+    const response = await apiClient.get<AgentTraceHistoryItemResponse>(`/api/v1/agent/trace/sessions/${encodeURIComponent(sessionId)}`, { params: { overview: true } });
     return response.data;
   },
   async listTraceSessions(limit = 30): Promise<{ sessions: AgentTraceHistoryItemResponse[] }> {
@@ -146,8 +147,15 @@ export const agentApi = {
     });
     return response.data;
   },
-  async getTraceRun(runId: string): Promise<AgentTraceHistoryItemResponse> {
+  async getTraceRun(runId: string, overview = true): Promise<AgentTraceHistoryItemResponse> {
     const response = await apiClient.get<AgentTraceHistoryItemResponse>(
+      `/api/v1/agent/trace/runs/${encodeURIComponent(runId)}`,
+      { params: { overview } },
+    );
+    return response.data;
+  },
+  async deleteTraceRun(runId: string): Promise<{ ok: boolean; run_id: string; session_id: string }> {
+    const response = await apiClient.delete<{ ok: boolean; run_id: string; session_id: string }>(
       `/api/v1/agent/trace/runs/${encodeURIComponent(runId)}`,
     );
     return response.data;

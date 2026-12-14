@@ -1,14 +1,69 @@
 import json
+import os
 import time
 from types import SimpleNamespace
+
+from api.v1.endpoints import agent as agent_module
 
 from api.v1.endpoints.agent import (
     AgentTraceRunRequest,
     TraceArtifactWriter,
     _build_judge_sanity_summary,
     _build_llm_telemetry_summary,
+    _infer_stock_code_from_message,
     _trace_history_item_from_artifact,
+    _trace_message_symbols,
 )
+
+
+def test_history_overview_preserves_report_and_defers_diagnostics(tmp_path, monkeypatch):
+    path = tmp_path / "20261201-100000-trace-demo"
+    path.mkdir()
+    (path / "summary.json").write_text('{"success":true}')
+    (path / "stock_selection.json").write_text('{"enabled":true,"candidates":["example"]}')
+    (path / "final.md").write_text("研究结论正文", encoding="utf-8")
+    (path / "events.ndjson").write_text('{"type":"done"}\n')
+    full = _trace_history_item_from_artifact("trace-demo", path)["result"]
+    assert full["events"] and full["stock_selection"]["candidates"]
+    monkeypatch.setattr(agent_module, "_read_trace_events", lambda *_: 1 / 0)
+    overview = _trace_history_item_from_artifact("trace-demo", path, overview=True)["result"]
+    assert overview["details_run_id"] == path.name
+    assert not overview["events"] and "candidates" not in overview["stock_selection"]
+    assert overview["content"] == full["content"] and "研究结论正文" in overview["content"]
+
+
+def test_thread_page_only_reads_visible_recent_summaries(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_module, "_trace_artifact_root", lambda: tmp_path)
+    for i in range(5):
+        path = tmp_path / f"20261201-10000{i}-trace-{i}"
+        path.mkdir()
+        (path / "owner.json").write_text(json.dumps({"user_id": 1 if i else 2}))
+        os.utime(path, (100 - i, 100 - i))
+    reads = []
+    original = agent_module._trace_run_summary
+
+    def record(path):
+        reads.append(path.name)
+        return original(path)
+
+    monkeypatch.setattr(agent_module, "_trace_run_summary", record)
+    page = agent_module._trace_thread_index({"id": 1}, 2, 30)
+    assert [item["session_id"] for item in page["threads"]] == ["trace-1", "trace-2"]
+    assert len(reads) == 2
+
+
+def test_trace_message_symbols_ignore_market_concept_abbreviations():
+    message = "Deepseek IPO概念关联股票，按优先级列出前10"
+
+    assert _trace_message_symbols(message) == []
+    assert _infer_stock_code_from_message(message) == ""
+
+
+def test_trace_message_symbols_keep_real_tickers_alongside_concepts():
+    message = "对比 IPO 和 AAPL、600519 的走势"
+
+    assert _trace_message_symbols(message) == ["AAPL", "600519"]
+    assert _infer_stock_code_from_message(message) == "600519"
 
 
 def test_trace_read_hides_internal_json_and_recovers_forecast_fundamentals(tmp_path):

@@ -38,8 +38,8 @@ describe('LoginPage', () => {
 
     render(<LoginPage />);
 
-    fireEvent.change(screen.getByLabelText('管理员密码'), { target: { value: 'passwd6' } });
-    fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: 'passwd7' } });
+    fireEvent.change(screen.getByLabelText('管理员密码'), { target: { value: 'passwd12345' } });
+    fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: 'passwd12346' } });
     fireEvent.click(screen.getByRole('button', { name: '完成设置并登录' }));
 
     expect(await screen.findByText('两次输入的密码不一致')).toBeInTheDocument();
@@ -62,6 +62,36 @@ describe('LoginPage', () => {
 
     await waitFor(() => expect(navigate).toHaveBeenCalledWith('/settings', { replace: true }));
     expect(screen.getByLabelText('登录密码')).toHaveAttribute('data-appearance', 'login');
+  });
+
+  it('registers a new account with an invite code', async () => {
+    const register = vi.fn().mockResolvedValue({ success: true });
+    useAuthMock.mockReturnValue({
+      login: vi.fn(),
+      register,
+      passwordSet: true,
+      setupState: 'enabled',
+      registrationEnabled: true,
+    });
+
+    render(<LoginPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: '没有账号？使用邀请码注册' }));
+    fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'alice' } });
+    fireEvent.change(screen.getByLabelText('邀请码'), { target: { value: 'ABCD-EFGH-IJKL-MNOP' } });
+    fireEvent.change(screen.getByLabelText('登录密码'), { target: { value: 'alicepass123' } });
+    fireEvent.change(screen.getByLabelText('确认密码'), { target: { value: 'alicepass123' } });
+    fireEvent.click(screen.getByRole('button', { name: '注册并登录' }));
+
+    await waitFor(() =>
+      expect(register).toHaveBeenCalledWith(
+        'alice',
+        'alicepass123',
+        'alicepass123',
+        'ABCD-EFGH-IJKL-MNOP'
+      )
+    );
+    expect(navigate).toHaveBeenCalledWith('/settings', { replace: true });
   });
 
   it('does not override login theme tokens inline so light mode can take effect', () => {

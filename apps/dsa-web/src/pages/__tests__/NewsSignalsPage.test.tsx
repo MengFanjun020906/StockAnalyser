@@ -114,10 +114,33 @@ describe('NewsSignalsPage', () => {
     });
   });
 
+  it('changes the selected story without reloading the feed or metrics', async () => {
+    const feed = makeListResponse();
+    const next = { ...feed.items[0], cardId: 'second', summaryShort: '【第二条消息】正文内容' };
+    mocks.list.mockResolvedValue({ ...feed, items: [...feed.items, next] });
+    mocks.get.mockResolvedValueOnce(feed.items[0]).mockResolvedValueOnce(next);
+    render(<NewsSignalsPage />);
+    await screen.findByRole('heading', { name: '央行开展逆回购操作' });
+    fireEvent.click(screen.getByRole('button', { name: /第二条消息/ }));
+    expect(await screen.findByText('正文内容')).toBeInTheDocument();
+    expect(mocks.list).toHaveBeenCalledTimes(1);
+    expect(mocks.metrics).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('当日数据质量与反馈').closest('details')).not.toHaveAttribute('open');
+  });
+
+  it('keeps the story readable when the graph fails', async () => {
+    mocks.graph.mockRejectedValue(new Error('graph unavailable'));
+    render(<NewsSignalsPage />);
+    expect(await screen.findByRole('heading', { name: '央行开展逆回购操作' })).toBeInTheDocument();
+    expect(screen.getByText('关联图谱暂不可用')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
+  });
+
   it('rebuilds cards without Graphiti sync and exposes a separate graph sync button', async () => {
     render(<NewsSignalsPage />);
 
     expect(await screen.findByText('消息面')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('数据维护'));
 
     fireEvent.click(screen.getByRole('button', { name: '重建卡片' }));
     await waitFor(() => {

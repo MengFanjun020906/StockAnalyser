@@ -934,12 +934,15 @@ def main() -> int:
             from src.services.sector_flow_shadow_scheduler import build_sector_flow_shadow_background_tasks
             from src.services.decision_outcome_service import build_decision_outcome_background_tasks
             from src.services.paper_trading_scheduler import build_paper_trading_background_tasks
+            from src.services.daily_bar_sync_service import build_daily_bar_sync_background_tasks
 
             background_tasks.extend(build_news_signal_background_tasks(config))
             background_tasks.extend(build_position_watch_background_tasks(config))
             background_tasks.extend(build_sector_flow_shadow_background_tasks(config))
             background_tasks.extend(build_decision_outcome_background_tasks(config))
             background_tasks.extend(build_paper_trading_background_tasks(config))
+            # Whole-market daily bars must land before the 18:00 paper settlement.
+            background_tasks.extend(build_daily_bar_sync_background_tasks(config))
             if getattr(config, 'agent_event_monitor_enabled', False):
                 from src.agent.events import build_event_monitor_from_config, run_event_monitor_once
 

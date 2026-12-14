@@ -6,6 +6,7 @@
 python-dotenv>=1.0.0        # 环境变量配置管理
 tenacity>=8.2.0             # 重试机制（指数退避）
 sqlalchemy>=2.0.0           # ORM数据库操作
+psycopg[binary]>=3.1.18     # PostgreSQL 驱动（DATABASE_URL=postgresql+psycopg://）
 schedule>=1.2.0             # 定时任务调度
 exchange-calendars>=4.5.0   # 交易日历（A股/港股/美股，Issue #373）
 
@@ -69,3 +70,4 @@ jinja2>=3.1.0               # Jinja2 template engine for report rendering
 fastapi>=0.109.0            # 现代 Python Web 框架
 uvicorn[standard]>=0.27.0   # ASGI 服务器
 python-multipart>=0.0.6     # FastAPI File/Form upload support
+cryptography>=42.0.0        # 用户 API Key 的 Fernet 加密存储（多用户模式）

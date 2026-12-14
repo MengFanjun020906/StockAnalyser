@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Unit tests for src.auth module."""
 
+import base64
 import hashlib
 import os
 import secrets
@@ -11,6 +12,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import src.auth as auth
+from src.config import Config
+from src.services import user_service
+from src.storage import DatabaseManager
 
 
 def _reset_auth_globals() -> None:
@@ -19,7 +23,8 @@ def _reset_auth_globals() -> None:
     auth._session_secret = None
     auth._password_hash_salt = None
     auth._password_hash_stored = None
-    auth._rate_limit = {}
+    auth.reset_rate_limit_state()
+    user_service.reset_bootstrap_state()
 
 
 class AuthValidationTestCase(unittest.TestCase):
@@ -33,10 +38,11 @@ class AuthValidationTestCase(unittest.TestCase):
         self.assertIsNotNone(auth._validate_password("   "))
 
     def test_validate_password_too_short(self) -> None:
-        self.assertIsNotNone(auth._validate_password("12345"))
+        self.assertIsNotNone(auth._validate_password("123456"))
+        self.assertIsNotNone(auth._validate_password("123456789"))
 
     def test_validate_password_valid(self) -> None:
-        self.assertIsNone(auth._validate_password("123456"))
+        self.assertIsNone(auth._validate_password("1234567890"))
         self.assertIsNone(auth._validate_password("password123"))
 
 
@@ -91,11 +97,13 @@ class AuthSessionTestCase(unittest.TestCase):
 
     def test_create_session_returns_signed_payload(self) -> None:
         def run():
-            tok = auth.create_session()
+            tok = auth.create_session(7, 2)
             self.assertTrue(tok, "session token should be non-empty")
             parts = tok.split(".")
-            self.assertEqual(len(parts), 3, "format: nonce.ts.signature")
-            nonce, ts, sig = parts
+            self.assertEqual(len(parts), 5, "format: user_id.epoch.nonce.ts.signature")
+            user_id, epoch, nonce, ts, sig = parts
+            self.assertEqual(user_id, "7")
+            self.assertEqual(epoch, "2")
             self.assertTrue(nonce)
             self.assertTrue(ts.isdigit())
             self.assertTrue(sig)
@@ -105,8 +113,9 @@ class AuthSessionTestCase(unittest.TestCase):
 
     def test_verify_session_valid_token(self) -> None:
         def run():
-            tok = auth.create_session()
+            tok = auth.create_session(3, 1)
             self.assertTrue(auth.verify_session(tok))
+            self.assertEqual(auth.get_session_claims(tok), (3, 1))
 
         self._patch_env_and_run(test_fn=run)
 
@@ -115,7 +124,7 @@ class AuthSessionTestCase(unittest.TestCase):
             past = time.time() - 48 * 3600
             with patch.object(auth, "time") as mock_time:
                 mock_time.time.return_value = past
-                tok = auth.create_session()
+                tok = auth.create_session(1, 0)
             self.assertFalse(auth.verify_session(tok), "48h-old token should be expired")
 
         self._patch_env_and_run(test_fn=run)
@@ -149,7 +158,7 @@ class AuthSessionTestCase(unittest.TestCase):
             secret_path.write_bytes(b"x")
             secret_path.chmod(0o600)
 
-            tok = auth.create_session()
+            tok = auth.create_session(1, 0)
             self.assertTrue(tok)
 
             new_secret = secret_path.read_bytes()
@@ -191,6 +200,20 @@ class AuthSetPasswordTestCase(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.data_dir = Path(self.temp_dir.name)
         self.addCleanup(self.temp_dir.cleanup)
+        self._old_database_path = os.environ.get("DATABASE_PATH")
+        os.environ["DATABASE_PATH"] = str(self.data_dir / "test.db")
+        Config.reset_instance()
+        DatabaseManager.reset_instance()
+        user_service.reset_bootstrap_state()
+        self.addCleanup(self._cleanup_database)
+
+    def _cleanup_database(self) -> None:
+        DatabaseManager.reset_instance()
+        Config.reset_instance()
+        if self._old_database_path is None:
+            os.environ.pop("DATABASE_PATH", None)
+        else:
+            os.environ["DATABASE_PATH"] = self._old_database_path
 
     def _run_with_patch(self, fn):
         with patch.object(auth, "_is_auth_enabled_from_env", return_value=True):
@@ -202,7 +225,6 @@ class AuthSetPasswordTestCase(unittest.TestCase):
         def run():
             err = auth.set_initial_password("password123")
             self.assertIsNone(err)
-            self.assertIsNotNone(auth._password_hash_stored)
             self.assertTrue(auth.is_password_set())
             self.assertTrue(auth.verify_password("password123"))
 
@@ -241,7 +263,7 @@ class AuthSetPasswordTestCase(unittest.TestCase):
 
     def test_refresh_auth_state_clears_session_secret_cache(self) -> None:
         def run():
-            first_secret = auth.create_session()
+            first_secret = auth.create_session(1, 0)
             self.assertTrue(first_secret)
             self.assertIsNotNone(auth._session_secret)
 
@@ -279,11 +301,36 @@ class AuthSetPasswordTestCase(unittest.TestCase):
 
     def test_overwrite_password_cli_style(self) -> None:
         def run():
-            auth.set_initial_password("original")
-            err = auth.overwrite_password("resetpass")
+            auth.set_initial_password("originalpass")
+            err = auth.overwrite_password("resetpass123")
             self.assertIsNone(err)
-            self.assertFalse(auth.verify_password("original"))
-            self.assertTrue(auth.verify_password("resetpass"))
+            self.assertFalse(auth.verify_password("originalpass"))
+            self.assertTrue(auth.verify_password("resetpass123"))
+
+        self._run_with_patch(run)
+
+    def test_legacy_credential_file_is_migrated_to_admin_user(self) -> None:
+        """旧版 .admin_password_hash 应迁移成 admin 账号，原密码仍可登录。"""
+        def run():
+            legacy_password = "legacypass123"
+            salt = secrets.token_bytes(32)
+            derived = hashlib.pbkdf2_hmac(
+                "sha256",
+                legacy_password.encode("utf-8"),
+                salt=salt,
+                iterations=auth.LEGACY_PBKDF2_ITERATIONS,
+            )
+            credential = (
+                f"{base64.standard_b64encode(salt).decode('ascii')}:"
+                f"{base64.standard_b64encode(derived).decode('ascii')}"
+            )
+            (self.data_dir / ".admin_password_hash").write_text(credential, encoding="utf-8")
+
+            user_service.reset_bootstrap_state()
+            user = user_service.authenticate("admin", legacy_password)
+            self.assertEqual(user["role"], "admin")
+            self.assertFalse((self.data_dir / ".admin_password_hash").exists())
+            self.assertTrue((self.data_dir / ".admin_password_hash.migrated").exists())
 
         self._run_with_patch(run)
 

@@ -1,5 +1,6 @@
 import React from 'react';
-import { AlertTriangle, ArrowRight, CheckCircle2, ShieldAlert, Target } from 'lucide-react';
+import { AlertTriangle, ArrowRight, ShieldAlert, Target } from 'lucide-react';
+import { traceActionLabel as actionLabel } from '../../utils/traceAction';
 import type { AgentTraceRunResponse } from '../../api/agent';
 import { cn } from '../../utils/cn';
 
@@ -9,17 +10,15 @@ type VerdictJumpTarget = 'chain' | 'score' | 'report' | 'observability';
 type TraceVerdictPanelProps = {
   result: AgentTraceRunResponse;
   traceStatus: TraceStatus;
-  planner: Record<string, unknown> | null;
   debate: Record<string, unknown> | null;
   compositeVerdict: Record<string, unknown> | null;
   riskPayload: Record<string, unknown> | null;
   l1Narrative: string;
-  decisionNarrative: string;
   riskNarrative: string;
   failedToolCount: number;
   routeLabel?: string;
   /** Lets evidence rows jump to the matching page tab. */
-  onOpenTab?: (tab: VerdictJumpTarget) => void;
+  onOpenTab?: (tab: VerdictJumpTarget, step?: string) => void;
 };
 
 const asRecord = (value: unknown): Record<string, unknown> | null => (
@@ -31,34 +30,13 @@ const toStringList = (value: unknown): string[] => (
 );
 
 const toFiniteNumber = (value: unknown): number | null => {
+  if (value == null || typeof value === 'boolean' || String(value).trim() === '') return null;
   const num = Number(value);
   return Number.isFinite(num) ? num : null;
 };
 
-const formatCount = (value: unknown): string => {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return '--';
-  return num.toLocaleString(undefined, { maximumFractionDigits: 0 });
-};
-
-const ACTION_LABELS: Record<string, string> = {
-  buy: '买入',
-  add: '加仓',
-  hold: '持有',
-  reduce: '减仓',
-  sell: '卖出',
-  wait: '等待',
-  monitor: '观察',
-  reject: '回避',
-  avoid: '回避',
-  insufficient: '证据不足',
-  insufficient_data: '证据不足',
-};
-
-const actionLabel = (value: string): string => {
-  if (!value) return '--';
-  const key = value.trim().toLowerCase();
-  return ACTION_LABELS[key] ? ACTION_LABELS[key] + ' · ' + value : value;
+const GATE_LABELS: Record<string, string> = {
+  passed: '风控通过', blocked: '风控阻断', downgraded: '风控已降级', failed: '风控校验失败',
 };
 
 const STATUS_STYLES: Record<string, string> = {
@@ -77,18 +55,16 @@ const TONE_TEXT = {
 export const TraceVerdictPanel: React.FC<TraceVerdictPanelProps> = ({
   result,
   traceStatus,
-  planner,
   debate,
   compositeVerdict,
   riskPayload,
   l1Narrative,
-  decisionNarrative,
   riskNarrative,
   failedToolCount,
   routeLabel,
   onOpenTab,
 }) => {
-  const judge = asRecord(debate?.judge_decision) || {};
+  const judge = debate?.success === false ? {} : asRecord(debate?.judge_decision) || {};
   const gate = asRecord(riskPayload?.risk_gate) || {};
   const composite = asRecord(compositeVerdict?.composite_verdict) || {};
   const tradePlan = asRecord(riskPayload?.trade_plan) || {};
@@ -101,7 +77,7 @@ export const TraceVerdictPanel: React.FC<TraceVerdictPanelProps> = ({
   const targetPosition = toFiniteNumber(tradePlan.target_position_pct);
   const fmtPlanNumber = (value: number | null): string => (value != null ? value.toFixed(2) : '--');
 
-  const action = String(judge.final_action || gate.allowed_action || (result.success ? 'done' : '--'));
+  const action = String(gate.allowed_action || judge.final_action || '暂无明确判断');
   const actionKey = action.trim().toLowerCase();
   const actionTone: keyof typeof TONE_TEXT = ['buy', 'add'].includes(actionKey)
     ? 'success'
@@ -114,14 +90,14 @@ export const TraceVerdictPanel: React.FC<TraceVerdictPanelProps> = ({
   const failedChecks = toFiniteNumber(gate.failed_check_count);
   const score = toFiniteNumber(composite.score);
   const scaleMax = toFiniteNumber(composite.scale_max);
-  const statusKey = traceStatus === 'done' && result.success
-    ? 'success'
-    : traceStatus === 'error' || result.success === false
-      ? 'error'
-      : traceStatus === 'running'
-        ? 'running'
-        : 'default';
-  const statusText = traceStatus === 'running' ? '运行中' : traceStatus === 'error' || result.success === false ? '执行失败' : traceStatus === 'done' ? '执行成功' : '待运行';
+  const quality = asRecord(result.report_quality)?.status;
+  const warning = quality === 'target_mismatch' ? '报告标的不一致'
+    : quality === 'fallback' ? '降级报告'
+      : traceStatus === 'error' ? '分析未完成' : '';
+  const originalAction = String(gate.original_action || judge.final_action || '');
+  const summary = originalAction && gate.allowed_action && originalAction !== action
+    ? `风控将原判断「${actionLabel(originalAction)}」调整为「${actionLabel(action)}」。`
+    : String(judge.decision_summary || judge.reason || '');
   const riskItems = [
     ...blockedReasons,
     ...riskControls,
@@ -131,15 +107,9 @@ export const TraceVerdictPanel: React.FC<TraceVerdictPanelProps> = ({
   const ledger: Array<{ key: string; text: string; target: VerdictJumpTarget }> = [
     { key: 'L1', text: l1Narrative, target: 'chain' },
     { key: 'L2', text: '工具 ' + result.tool_calls.length + ' 次，失败 ' + failedToolCount + ' 次', target: 'chain' },
-    { key: 'L4', text: 'Judge ' + actionLabel(action), target: 'chain' },
+    { key: 'L4', text: originalAction ? '研究判断：' + actionLabel(originalAction) : '暂无独立裁决', target: 'chain' },
     { key: 'S4', text: score != null ? '评分 ' + score.toFixed(1) + ' / ' + (scaleMax != null ? scaleMax.toFixed(0) : '--') : '评分尚未生成', target: 'score' },
     { key: 'L5', text: riskNarrative, target: 'chain' },
-  ];
-  const stats = [
-    { label: '步骤', value: formatCount(result.total_steps) },
-    { label: 'Token', value: formatCount(result.total_tokens) },
-    { label: '工具调用', value: String(result.tool_calls.length) },
-    { label: '失败', value: String(failedToolCount), tone: failedToolCount ? 'text-danger' : 'text-success' },
   ];
 
   return (
@@ -149,42 +119,34 @@ export const TraceVerdictPanel: React.FC<TraceVerdictPanelProps> = ({
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="label-uppercase">Judge 动作</span>
-              <span className={cn('inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px]', STATUS_STYLES[statusKey])}>
-                {statusKey === 'success' ? <CheckCircle2 className="h-3 w-3" /> : null}
-                {statusKey === 'error' ? <AlertTriangle className="h-3 w-3" /> : null}
-                {statusText}
-              </span>
+              <span className="text-xs font-medium text-secondary-text">{gate.allowed_action ? '风控后判断' : '研究判断'}</span>
+              {warning ? <span className={cn('rounded-full border px-2 py-0.5 text-xs', STATUS_STYLES.error)}>{warning}</span> : null}
             </div>
             <div className={cn('mt-2 text-2xl font-semibold tracking-tight', TONE_TEXT[actionTone])}>{actionLabel(action)}</div>
-            <p className="mt-2 max-w-3xl text-[13px] leading-6 text-secondary-text">{decisionNarrative}</p>
+            {summary ? <p className="mt-2 max-w-3xl text-sm leading-6 text-secondary-text">{summary}</p> : null}
             <div className="mt-3 flex flex-wrap gap-1.5 text-[11px] text-secondary-text">
               {routeLabel ? <span className="rounded-full border border-border bg-muted px-2 py-0.5">{routeLabel}</span> : null}
-              <span className="rounded-full border border-border bg-muted px-2 py-0.5">风控 {gateStatus}</span>
-              {planner?.intent ? (
-                <span className="rounded-full border border-border bg-muted px-2 py-0.5">意图 {String(planner.intent)}</span>
-              ) : null}
+              <span className={cn('rounded-full border px-2 py-0.5', gateStatus === 'passed' ? STATUS_STYLES.success : gateStatus === '--' ? STATUS_STYLES.default : STATUS_STYLES.running)}>
+                {GATE_LABELS[gateStatus] ?? (gateStatus === '--' ? '暂无风控结果' : `风控：${gateStatus}`)}
+              </span>
             </div>
           </div>
           {score != null ? (
             <button
               type="button"
               onClick={() => onOpenTab?.('score')}
-              className="shrink-0 rounded-lg border border-border bg-background px-4 py-3 text-right transition-colors hover:border-foreground/20"
+              className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-border bg-background px-4 py-3 text-right transition-colors hover:border-primary/50 sm:flex-col sm:items-end"
             >
               <div className="font-mono text-3xl font-semibold tabular-nums text-foreground">{score.toFixed(1)}</div>
-              <div className="mt-0.5 text-[11px] text-muted-text">S4 / {scaleMax != null ? scaleMax.toFixed(0) : '--'}</div>
+              <div className="text-xs text-muted-text">综合评分{scaleMax != null ? ` / ${scaleMax.toFixed(0)}` : ''}</div>
             </button>
           ) : null}
         </div>
-        <dl className="mt-5 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border sm:grid-cols-4">
-          {stats.map((stat) => (
-            <div key={stat.label} className="bg-card px-3 py-2.5">
-              <dt className="text-[11px] text-muted-text">{stat.label}</dt>
-              <dd className={cn('mt-0.5 font-mono text-sm tabular-nums text-foreground', stat.tone)}>{stat.value}</dd>
-            </div>
-          ))}
-        </dl>
+        {result.content && onOpenTab ? (
+          <button type="button" onClick={() => onOpenTab('report')} className="mt-4 inline-flex items-center gap-2 text-[13px] font-medium text-primary-text hover:underline">
+            阅读完整报告 <ArrowRight className="h-4 w-4" />
+          </button>
+        ) : null}
       </section>
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -236,7 +198,7 @@ export const TraceVerdictPanel: React.FC<TraceVerdictPanelProps> = ({
                 <span>{item}</span>
               </div>
             )) : (
-              <p className="text-xs text-muted-text">未发现硬阻断，仍需结合仓位约束。</p>
+              <p className="text-xs text-muted-text">{gateStatus === 'passed' ? '未发现硬阻断，仍需结合仓位约束。' : '暂无详细风险说明，请核对风控结果与原始证据。'}</p>
             )}
           </div>
         </section>
@@ -250,7 +212,7 @@ export const TraceVerdictPanel: React.FC<TraceVerdictPanelProps> = ({
             <li key={row.key}>
               <button
                 type="button"
-                onClick={() => onOpenTab?.(row.target)}
+                onClick={() => onOpenTab?.(row.target, row.target === 'chain' ? row.key : undefined)}
                 className="group flex w-full items-start gap-3 px-5 py-2.5 text-left transition-colors hover:bg-foreground/[0.025]"
               >
                 <span className="mt-0.5 w-6 shrink-0 font-mono text-[11px] font-medium text-primary-text">{row.key}</span>

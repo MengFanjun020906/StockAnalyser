@@ -40,7 +40,7 @@
   --popover-foreground: 45 10% 14%;
   --elevated: 0 0% 100%;
   --muted: 40 24% 94%;             /* #F4F1EA */
-  --muted-foreground: 42 7% 46%;
+  --muted-foreground: 42 6% 40%;
   --hover: 40 26% 94%;
   --secondary: 40 24% 94%;
   --secondary-foreground: 45 10% 18%;
@@ -48,8 +48,8 @@
   --accent-foreground: 45 10% 18%;
 
   /* ---------- Text ---------- */
-  --secondary-text: 42 7% 38%;
-  --muted-text: 42 7% 52%;
+  --secondary-text: 42 6% 32%;
+  --muted-text: 42 5% 41%;
 
   /* ---------- Lines ---------- */
   --border: 40 16% 87%;            /* #E6E2D8 */
@@ -57,10 +57,10 @@
   --ring: 18 60% 58%;
 
   /* ---------- Brand: terracotta ---------- */
-  --primary: 18 60% 58%;           /* #D4785B */
+  --primary: 17 62% 42%;
   --primary-foreground: 40 40% 99%;
   --primary-soft: 24 70% 95%;      /* #FBEEE7 */
-  --primary-text: 16 55% 44%;      /* #AE5334 — for text on light */
+  --primary-text: 16 60% 38%;
 
   /* ---------- Status ---------- */
   --destructive: 8 58% 46%;        /* #B84A36 */

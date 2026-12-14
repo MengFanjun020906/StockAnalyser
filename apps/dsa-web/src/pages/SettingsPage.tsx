@@ -9,11 +9,13 @@ import {
   ChangePasswordCard,
   IntelligentImport,
   LLMChannelEditor,
+  ModelSettingsCard,
   SettingsCategoryNav,
   SettingsAlert,
   SettingsField,
   SettingsLoading,
   SettingsSectionCard,
+  UserManagementCard,
 } from '../components/settings';
 import { WEB_BUILD_INFO } from '../utils/constants';
 import { getCategoryDescriptionZh } from '../utils/systemConfigI18n';
@@ -139,7 +141,7 @@ function formatDesktopEnvFilename() {
 }
 
 const SettingsPage: React.FC = () => {
-  const { passwordChangeable } = useAuth();
+  const { passwordChangeable, user, authEnabled } = useAuth();
   const [desktopActionError, setDesktopActionError] = useState<ParsedApiError | null>(null);
   const [desktopActionSuccess, setDesktopActionSuccess] = useState<string>('');
   const [isExportingEnv, setIsExportingEnv] = useState(false);
@@ -485,6 +487,7 @@ const SettingsPage: React.FC = () => {
 
             <section className="min-w-0 space-y-5">
               {activeCategory === 'system' ? <AuthSettingsCard /> : null}
+              {activeCategory === 'system' && user?.role === 'admin' ? <UserManagementCard /> : null}
               {activeCategory === 'system' ? (
                 <SettingsSectionCard
                   title="版本信息"
@@ -616,7 +619,7 @@ const SettingsPage: React.FC = () => {
                   />
                 </SettingsSectionCard>
               ) : null}
-              {activeCategory === 'ai_model' ? (
+              {activeCategory === 'ai_model' && (!authEnabled || user?.role === 'admin') ? (
                 <SettingsSectionCard
                   title="AI 模型接入"
                   description="统一管理模型渠道、基础地址、API Key、主模型与备选模型。"
@@ -632,10 +635,11 @@ const SettingsPage: React.FC = () => {
                   />
                 </SettingsSectionCard>
               ) : null}
+              {activeCategory === 'ai_model' ? <ModelSettingsCard /> : null}
               {activeCategory === 'system' && passwordChangeable ? (
                 <ChangePasswordCard />
               ) : null}
-              {activeItems.length ? (
+              {(!authEnabled || user?.role === 'admin') && activeItems.length ? (
                 <SettingsSectionCard
                   title="配置项"
                   description={getCategoryDescriptionZh(activeCategory as SystemConfigCategory, '') || '维护当前分类的系统配置。'}
@@ -653,7 +657,7 @@ const SettingsPage: React.FC = () => {
                     ))}
                   </div>
                 </SettingsSectionCard>
-              ) : (
+              ) : authEnabled && user?.role !== 'admin' ? null : (
                 <EmptyState
                   title="当前分类下暂无配置项"
                   description="当前分类没有可编辑字段，可切换左侧分类继续查看。"

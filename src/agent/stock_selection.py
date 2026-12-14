@@ -921,12 +921,17 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
     execution_recommendations = [
         item
         for item in displayed_recommendations
-        if _execution_mode(item) in {"immediate_open", "conditional_open"}
+        if _is_observable_item(item) and _execution_mode(item) in {"immediate_open", "conditional_open"}
     ]
+    focus_items = headline_opportunity_items[:1] + execution_recommendations[:1]
+    focus_codes = list(dict.fromkeys(item["code"] for item in focus_items))
     headline_watch_items = _headline_watch_items(
         displayed_recommendations=displayed_recommendations,
-        primary_items=execution_recommendations[:1] + headline_opportunity_items[:1],
+        primary_items=focus_items,
     )
+    displayed_recommendations = [recommendation_by_code[code] for code in focus_codes] + [
+        item for item in displayed_recommendations if item["code"] not in focus_codes
+    ]
     observation_items = [
         item for item in recommendations
         if not item.get("has_deep_dive") and _execution_mode(item) not in {"immediate_open", "conditional_open"} and _is_observable_item(item)
@@ -944,13 +949,14 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
         f"| 裁决 | {_markdown_cell(_plan_verdict_label(judge.get('primary_plan_verdict')))} |",
         f"| 机会首选 | {_markdown_cell(_opportunity_candidate_label(headline_opportunity_items))} |",
         f"| 执行首选 | {_markdown_cell(_execution_candidate_label(execution_recommendations))} |",
-        f"| 可观察标的 | {_markdown_cell(_watch_candidate_labels(headline_watch_items))} |",
         f"| 核心原因 | {_markdown_cell(core_reason)} |",
         f"| 最大约束 | {_markdown_cell(allocation.get('main_constraint') or '-')} |",
         f"| 候选池规模 | {_markdown_cell(discovery_summary.get('source_count') or discovery.get('candidate_count') or candidate_quality.get('candidate_count') or len(candidates))} 只 |",
         "",
     ]
 
+    if focus_codes:
+        lines.extend(["首选仅供短期复核。两个交易日后复查相对强弱，原计划的触发、失效和风控条件仍优先。", ""])
     lines.extend([
         "## 二、推荐排序与入场决策" if execution_recommendations else "## 二、深挖结果与等待/排除决策",
         "",
@@ -963,10 +969,16 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
                 "",
             ])
         for idx, item in enumerate(displayed_recommendations, start=1):
+            if idx == len(focus_codes) + 1 and headline_watch_items:
+                lines.extend([
+                    "**其他跟踪对象（不计入首选）**", "",
+                    "| 项目 | 名单 |", "| --- | --- |",
+                    f"| 可观察标的 | {_markdown_cell(_watch_candidate_labels(headline_watch_items))} |", "",
+                ])
             lines.extend(_render_recommendation_block(idx, item))
     else:
         lines.extend([
-            "本轮没有形成可直接入手的股票。原因是组合配置和 Judge 均指向等待，且深度分析标的缺少明确入场价、止损线或存在反向证据。",
+            "本轮没有可直接入场的股票。组合配置和最终裁决均建议等待，候选股缺少明确入场价、止损线或存在反向证据。",
             "",
         ])
 
@@ -1030,15 +1042,14 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
         "",
         "## 五、风控复查摘要",
         "",
-        "以下内容只保留会影响执行的复查点，完整系统链路保留在 Trace 调试信息中。",
-        "",
         "| 审查项 | 摘要 |",
         "| --- | --- |",
         f"| 辅助审查 | {_markdown_cell(review_note)} |",
         f"| 反方提醒 | {_markdown_cell(_brief_markdown_text(adversarial.get('opposing_summary') or '-', 180))} |",
-        f"| Judge 调整 | {_markdown_cell(_brief_markdown_text(judge.get('decision_summary') or '-', 180))} |",
+        f"| 最终裁决 | {_markdown_cell(_brief_markdown_text(judge.get('decision_summary') or '-', 180))} |",
     ])
     top_risks = adversarial.get("top_risk_points") if isinstance(adversarial.get("top_risk_points"), list) else []
+    top_risks = [risk for risk in top_risks[:3] if risk not in risk_lines]
     if top_risks:
         lines.extend(["", "审查关注风险："])
         lines.extend([f"- {_markdown_cell(_brief_markdown_text(item, 160))}" for item in top_risks[:3]])
@@ -1575,8 +1586,10 @@ def _split_report_appendix(full_markdown: str) -> tuple:
 
 
 def _apply_report_split(result: StockSelectionResult) -> None:
+    from .reader_report import render_reader_report
+
     main, appendix = _split_report_appendix(result.final_markdown)
-    result.final_markdown = main
+    result.final_markdown = render_reader_report(main)
     result.appendix_markdown = appendix
 
 

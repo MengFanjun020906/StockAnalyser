@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, Optional
 
 from src.repositories.graphiti_outbox_repo import GraphitiOutboxRepository
 from src.repositories.news_signal_repo import NewsSignalRepository
 from src.services.graphiti.graph_service import get_graphiti_service
+
+logger = logging.getLogger(__name__)
 
 
 class GraphitiOutboxWorker:
@@ -20,6 +23,8 @@ class GraphitiOutboxWorker:
         max_attempts: int = 5,
         retry_base_seconds: int = 30,
         job_timeout_seconds: int = 120,
+        max_backlog_age_days: float = 7.0,
+        timeout_max_attempts: int = 2,
     ) -> None:
         self.outbox_repo = outbox_repo or GraphitiOutboxRepository()
         self.news_repo = news_repo or NewsSignalRepository()
@@ -27,8 +32,19 @@ class GraphitiOutboxWorker:
         self.max_attempts = max(1, int(max_attempts or 5))
         self.retry_base_seconds = max(1, int(retry_base_seconds or 30))
         self.job_timeout_seconds = max(10, min(int(job_timeout_seconds or 120), 600))
+        self.max_backlog_age_days = max(0.1, float(max_backlog_age_days or 7.0))
+        self.timeout_max_attempts = max(1, int(timeout_max_attempts or 2))
 
     def run_once(self, *, limit: int = 10) -> Dict[str, Any]:
+        expired = self.outbox_repo.expire_stale_backlog(
+            max_age_days=self.max_backlog_age_days
+        )
+        if expired:
+            logger.warning(
+                "[GraphitiOutbox] 丢弃 %s 条超过 %.1f 天的积压事件（不调用 LLM）",
+                expired,
+                self.max_backlog_age_days,
+            )
         jobs = self.outbox_repo.claim_batch(limit=limit)
         succeeded = 0
         failed = 0
@@ -47,6 +63,7 @@ class GraphitiOutboxWorker:
                     error=error_text,
                     max_attempts=self.max_attempts,
                     retry_base_seconds=self.retry_base_seconds,
+                    timeout_max_attempts=self.timeout_max_attempts,
                 )
                 failed += 1
                 dead += int(status == "dead")
@@ -54,6 +71,7 @@ class GraphitiOutboxWorker:
         return {
             "status": "ok" if failed == 0 else ("partial" if succeeded else "failed"),
             "claimed": len(jobs),
+            "expired": expired,
             "succeeded": succeeded,
             "failed": failed,
             "dead": dead,

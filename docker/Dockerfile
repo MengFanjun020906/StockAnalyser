@@ -23,8 +23,21 @@ WORKDIR /app
 ENV TZ=Asia/Shanghai
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
+# 允许构建时切换 Debian / PyPI 镜像（国内服务器构建时传入镜像地址；默认保持官方源）
+ARG DEBIAN_MIRROR=deb.debian.org
+ARG PIP_INDEX_URL=https://pypi.org/simple
+
 # 安装系统依赖（wkhtmltopdf 含 wkhtmltoimage，用于 Markdown 转图片 Issue #289）
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN set -eux; \
+    if [ "$DEBIAN_MIRROR" != "deb.debian.org" ]; then \
+        if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+            sed -i "s|deb.debian.org|$DEBIAN_MIRROR|g" /etc/apt/sources.list.d/debian.sources; \
+        fi; \
+        if [ -f /etc/apt/sources.list ]; then \
+            sed -i "s|deb.debian.org|$DEBIAN_MIRROR|g" /etc/apt/sources.list; \
+        fi; \
+    fi; \
+    apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     curl \
     wkhtmltopdf \
@@ -39,7 +52,7 @@ COPY requirements.txt .
 COPY vendor/graphiti/ ./vendor/graphiti/
 
 # 安装 Python 依赖
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --index-url ${PIP_INDEX_URL} -r requirements.txt
 
 # 复制应用代码
 COPY *.py ./
@@ -69,10 +82,10 @@ EXPOSE 8000
 # 数据卷（持久化数据）
 VOLUME ["/app/data", "/app/logs", "/app/reports"]
 
-# 健康检查（FastAPI 模式）
-HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
-    CMD curl -f http://localhost:8000/api/health || curl -f http://localhost:8000/health \
-    || python -c "import sys; sys.exit(0)"
+# 健康检查（仅适用于 server 服务；analyzer/sentinel 未监听 HTTP，compose 中已禁用）
+# 注意：不能追加兜底成功命令，否则 API 异常时容器仍会被标记为 healthy。
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+    CMD sh -c 'curl -fsS http://127.0.0.1:${API_PORT:-8000}/api/health >/dev/null || exit 1'
 
 # 默认命令（可被覆盖）
 CMD ["python", "main.py", "--schedule"]

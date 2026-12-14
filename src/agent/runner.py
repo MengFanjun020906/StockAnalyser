@@ -771,9 +771,21 @@ def _drop_empty(value: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _structured_trace_result(tool_name: str, result_str: str) -> Any:
+def _structured_trace_result(tool_name: str, result_str: str, *, research: bool = False) -> Any:
     """Return compact structured payloads for tools whose previews drive trace UI."""
-    if tool_name != "discover_watchlist_candidates":
+    if research and tool_name == "get_sector_rankings":
+        try:
+            data = json.loads(result_str)
+            return {"top_sectors": data.get("top_sectors", [])[:20], "ranking_basis": data.get("ranking_basis")}
+        except (AttributeError, TypeError, ValueError):
+            return None
+    if research and tool_name in {"get_tushare_announcements", "get_tushare_financial_indicators"}:
+        try:
+            rows = json.loads(result_str).get("items") or []
+            return {"items": [row for row in rows[:50] if isinstance(row, dict)]}
+        except (AttributeError, TypeError, ValueError):
+            return None
+    if tool_name != "discover_watchlist_candidates" and not (research and tool_name in {"research_news", "research_returns"}):
         return None
     try:
         return json.loads(result_str)
@@ -1391,6 +1403,7 @@ def run_agent_loop(
     max_wall_clock_seconds: Optional[float] = None,
     tool_call_timeout_seconds: Optional[float] = None,
     tool_argument_guard: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
+    research: bool = False,
 ) -> RunLoopResult:
     """Execute the ReAct LLM ↔ tool loop.
 
@@ -1483,9 +1496,10 @@ def run_agent_loop(
             )
             messages.append({
                 "role": "user",
-                "content": _build_finalization_guard_message(tool_calls_log),
+                "content": ("请停止调用工具，按原问题交付回答，明确无法核实的部分。" if research
+                            else _build_finalization_guard_message(tool_calls_log)),
             })
-        elif budget_phase in {"conserve", "critical"} and tool_calls_log:
+        elif not research and budget_phase in {"conserve", "critical"} and tool_calls_log:
             logger.info(
                 "Agent entering %s tool-budget phase at step %d/%d",
                 budget_phase,
@@ -1606,6 +1620,7 @@ def run_agent_loop(
                 non_retriable_tool_results,
                 repeat_tool_results,
                 tool_wait_timeout_seconds=effective_tool_timeout,
+                research=research,
             )
 
             # Append tool results preserving original call order
@@ -1770,6 +1785,7 @@ def _execute_tools(
     non_retriable_tool_results: Optional[Dict[str, str]] = None,
     repeat_tool_results: Optional[Dict[str, str]] = None,
     tool_wait_timeout_seconds: Optional[float] = None,
+    research: bool = False,
 ) -> List[Dict[str, Any]]:
     """Execute one or more tool calls, returning ordered result dicts.
 
@@ -1852,7 +1868,7 @@ def _execute_tools(
             "success": success, "duration": dur, "result_length": len(result_str),
             "cached": cached, "result_preview": _preview_tool_result(result_str),
         }
-        structured_result = _structured_trace_result(tc.name, result_str)
+        structured_result = _structured_trace_result(tc.name, result_str, research=research)
         if structured_result is not None:
             log_entry["result_json"] = structured_result
         if tool_wait_timeout_seconds and tool_wait_timeout_seconds > 0 and not success:
@@ -1893,7 +1909,7 @@ def _execute_tools(
                     "success": success, "duration": dur, "result_length": len(result_str),
                     "cached": cached, "result_preview": _preview_tool_result(result_str),
                 }
-                structured_result = _structured_trace_result(tc_item.name, result_str)
+                structured_result = _structured_trace_result(tc_item.name, result_str, research=research)
                 if structured_result is not None:
                     log_entry["result_json"] = structured_result
                 model_result_str = compact_tool_result_for_model(tc_item.name, result_str)

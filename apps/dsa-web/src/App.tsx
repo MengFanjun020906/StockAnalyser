@@ -1,21 +1,34 @@
 import type React from 'react';
+import { lazy } from 'react';
 import { BrowserRouter as Router, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import BacktestCenterPage from './pages/BacktestCenterPage';
 import SettingsPage from './pages/SettingsPage';
 import LoginPage from './pages/LoginPage';
 import NotFoundPage from './pages/NotFoundPage';
-import PortfolioPage from './pages/PortfolioPage';
 import AgentTracePage from './pages/AgentTracePage';
-import SignalPreviewPage from './pages/SignalPreviewPage';
-import AgentEntryExecutionBacktestsPage from './pages/AgentEntryExecutionBacktestsPage';
 import AgentVerdictReviewsPage from './pages/AgentVerdictReviewsPage';
 import CandidatePoolPage from './pages/CandidatePoolPage';
-import SeedPoolQualityPage from './pages/SeedPoolQualityPage';
 import NewsSignalsPage from './pages/NewsSignalsPage';
-import KronosPage from './pages/KronosPage';
 import { ApiErrorAlert, Shell } from './components/common';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import './App.css';
+
+const ChartLoadError = () => (
+  <div role="alert" className="flex flex-wrap items-center gap-3 p-6 text-sm">
+    页面资源加载失败，请检查网络或刷新页面。
+    <button className="btn-primary" onClick={() => window.location.reload()}>刷新页面</button>
+  </div>
+);
+
+const chartPage = (load: () => Promise<{ default: React.ComponentType }>) =>
+  lazy(() => load().catch(() => ({ default: ChartLoadError })));
+
+const BacktestCenterPage = chartPage(() => import('./pages/BacktestCenterPage'));
+const PortfolioPage = chartPage(() => import('./pages/PortfolioPage'));
+const PaperTradingPage = chartPage(() => import('./pages/PaperTradingPage'));
+const SignalPreviewPage = chartPage(() => import('./pages/SignalPreviewPage'));
+const AgentEntryExecutionBacktestsPage = chartPage(() => import('./pages/AgentEntryExecutionBacktestsPage'));
+const SeedPoolQualityPage = chartPage(() => import('./pages/SeedPoolQualityPage'));
+const KronosPage = chartPage(() => import('./pages/KronosPage'));
 
 const AppContent: React.FC = () => {
   const location = useLocation();
@@ -74,6 +87,7 @@ const AppContent: React.FC = () => {
         <Route path="/news-signals" element={<NewsSignalsPage />} />
         <Route path="/kronos" element={<KronosPage />} />
         <Route path="/portfolio" element={<PortfolioPage />} />
+        <Route path="/paper-trading" element={<PaperTradingPage />} />
         <Route path="/backtest" element={<BacktestCenterPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<NotFoundPage />} />

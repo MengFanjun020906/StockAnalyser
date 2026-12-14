@@ -41,9 +41,9 @@ def _print(payload: dict) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Paper-trading shadow books (A/B)")
+    parser = argparse.ArgumentParser(description="Paper-trading shadow books (A/B/C/E)")
     parser.add_argument("--date", type=_parse_date, default=None, help="结算日（默认最近已完成交易日）")
-    parser.add_argument("--book", default="A,B", help="要结算的账本，逗号分隔（A,B）")
+    parser.add_argument("--book", default="A,B,C,E", help="要结算的账本，逗号分隔（A,B,C,E）")
     parser.add_argument("--trace-dir", default="", help="选股 trace 产物目录（覆盖配置）")
     parser.add_argument("--db-dir", default="", help="影子库目录（覆盖配置）")
     parser.add_argument("--no-ingest", action="store_true", help="只结算已有产物，不扫描新产物")

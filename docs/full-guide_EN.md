@@ -359,15 +359,16 @@ cp .env.example .env
 vim .env  # Fill in API Keys and configuration
 
 # 3. Start container
-docker-compose -f ./docker/docker-compose.yml up -d server     # Web service mode (recommended, provides API & WebUI)
-docker-compose -f ./docker/docker-compose.yml up -d analyzer   # Scheduled task mode
-docker-compose -f ./docker/docker-compose.yml up -d            # Start both modes
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d server     # Web service mode (recommended, provides API & WebUI)
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d analyzer   # Scheduled task mode
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d            # Start both modes
 
 # 4. Access WebUI
-# http://localhost:8000
+# Port 8000 is bound to 127.0.0.1 only; use an SSH tunnel locally, or Caddy/Nginx on a server
+# ssh -L 8000:127.0.0.1:8000 user@server-ip
 
 # 5. View logs
-docker-compose -f ./docker/docker-compose.yml logs -f server
+docker compose --env-file .env -f ./docker/docker-compose.yml logs -f server
 ```
 
 ### Run Official Images Directly
@@ -405,9 +406,9 @@ For pinned deployments or easier rollback, replace `latest` with a concrete vers
 
 | Command | Description | Port |
 |------|------|------|
-| `docker-compose -f ./docker/docker-compose.yml up -d server` | Web service mode, provides API & WebUI | 8000 |
-| `docker-compose -f ./docker/docker-compose.yml up -d analyzer` | Scheduled task mode, daily auto execution | - |
-| `docker-compose -f ./docker/docker-compose.yml up -d` | Start both modes simultaneously | 8000 |
+| `docker compose --env-file .env -f ./docker/docker-compose.yml up -d server` | Web service mode, provides API & WebUI (127.0.0.1 only) | 8000 |
+| `docker compose --env-file .env -f ./docker/docker-compose.yml up -d analyzer` | Scheduled task mode, daily auto execution | - |
+| `docker compose --env-file .env -f ./docker/docker-compose.yml up -d` | Start both modes simultaneously | 8000 |
 
 ### Docker Compose Configuration
 
@@ -477,11 +478,11 @@ docker-compose -f ./docker/docker-compose.yml ps
 docker-compose -f ./docker/docker-compose.yml logs -f server
 
 # Stop services
-docker-compose -f ./docker/docker-compose.yml down
+docker compose --env-file .env -f ./docker/docker-compose.yml down
 
 # Rebuild image (after code update)
-docker-compose -f ./docker/docker-compose.yml build --no-cache
-docker-compose -f ./docker/docker-compose.yml up -d server
+docker compose --env-file .env -f ./docker/docker-compose.yml build --no-cache
+docker compose --env-file .env -f ./docker/docker-compose.yml up -d server
 ```
 
 ### Manual Image Build
@@ -775,6 +776,18 @@ System defaults to AkShare (free), also supports other data sources:
 
 ## Advanced Features
 
+### Web research workspace
+
+The research workspace keeps `/agent-trace` and existing session links. Selecting an example fills the editor without running an analysis. Select a past question to read it, or choose Continue to run it again. Small screens start with history collapsed, independently of the desktop preference. Clearing the local cache does not delete server records.
+
+The verdict shows the action allowed by risk controls when available, separately from the original judgment and execution plan. Open the full report or select an evidence row to inspect the corresponding step. Session IDs, tool calls and token counts are in the observability tab. Check sources and diagnostics when a candidate pool is incomplete or uses fallback data. Scores only rank candidates within that pool.
+
+News Signals uses the Shanghai calendar date. Select a headline to read the summary, industry impact and sources. Expand event paths, related signals and daily diagnostics as needed. Rebuilding cards and syncing the graph are under Data Maintenance. Switching headlines reloads only the detail and graph.
+
+Signal Preview displays the latest daily bar’s close and date, not a live quote. Expand the breakdown below the chart for score components and sources. Failed scans appear at the top. The candidate pool prioritizes the list and warnings; select a stock for evidence or open diagnostics for run details.
+
+Paper trading does not place real orders. Expand the risk settings summary to edit limits; changes take effect at the next settlement. Chart pages load on demand. Refresh the page if assets fail to load after a deployment.
+
 ### Hong Kong Stock Support
 
 Use `hk` prefix for HK stock codes:
@@ -851,6 +864,40 @@ You can tune the behavior in `.env`:
 ---
 
 ## Backtesting
+
+**Daily featured paper books**
+
+With `AGENT_PAPER_TRADING_ENABLED=true` and `main.py --schedule`, the existing 30-minute task settles local bars on weekdays after 18:00 by default. A and B retain their existing policies. C and E use c.db and e.db for the pullback and gap/trend rules below. They read successful wait, monitor or open report picks dated from the prior trading session through the day before settlement. These hypothetical trades include conditional picks without granting order authority. No new selection or LLM call occurs. Missing bars or scheduler downtime can cause missed sessions.
+
+Each new book limits positions to three, each budget to 15% and planned loss to 0.5% of prior equity including estimated costs, subject to tighter user caps. Stops sit 1.5 ATR below entry. T+1 applies. Exit at the next tradable close unless stopped earlier that session. Gaps and locked markets can exceed the risk budget. Drawdown protection freezes entries only for C and E. API book identifiers now include C and E. Run `rtk .venv/bin/python scripts/run_paper_trading.py --report-only` for featured_sessions and comparison.common_window once shared dates exist. Revert code and restart the scheduler to roll back without deleting ledgers.
+
+**Featured execution grid**
+
+After the selection replay, run `rtk .venv/bin/python scripts/featured_execution.py selection-alpha.json > execution.json`. Deduplicated featured picks compare the rebuilt primary plan, next open, a one-session half-ATR pullback, a confirmed 20-day breakout and a trend/gap switch. The switch assumes immediate execution at the observed open. Fixed exits close on holding day 2, 3, 5 or 10 without additional stops. Dynamic exits use a 1.5 ATR trailing stop, 2 ATR target and ten-day timeout from the session after entry. Net returns equally weight opportunity dates with cash at zero. Per-trade returns exclude cash. Offline only.
+
+**Historical selection reports**
+
+Run `rtk .venv/bin/python scripts/selection_alpha_replay.py > selection-alpha.json`. Use `--data` for an alternative directory containing agent_traces, stock_analysis.db, adj_factors.db and factor_eval_cache. This offline replay requires cached 000985.CSI prices. Reports now put opportunity and execution picks first and move ordinary watch names into the body. The two-session review note changes neither order validity nor scheduling or paper trading.
+
+Successful reports with wait, monitor or open decisions are evaluated from the first session open after the trace date to the second, fifth, tenth and twentieth session closes. Picks are deduplicated by entry date and symbol, then weighted equally within and across entry dates. Factor-adjusted stock returns are compared with the index over matching dates. Net excess includes reference costs and slippage. Missing data, one-price endpoints and immature windows are counted. Paired spreads compare groups in the same report before averaging by entry day. The remaining pool comparison requires picks to be in the original pool. Spreads are percentage points, without factor neutralization. Windows can overlap. Results do not measure actual fills or account returns.
+
+**Offline A-share entry comparison**
+
+H uses F when the close exceeds the 20-day average, that average exceeds the 60-day average and it has risen over five sessions. H abstains when all three comparisons reverse and uses C otherwise. I requires H's original reversal confirmation and a close at or above the entry ceiling on the same day.
+
+Pass `--sessions 2026-06-01 2026-06-02 --details` to assign each symbol to one date by hash instead of rolling windows. Skip missing sessions. Save two disjoint batches with different sample offsets and dates, then run `rtk .venv/bin/python scripts/pricing_entry_compare.py early.json late.json`. Repeated symbols and overlapping validation periods are rejected. All nine rules share the same resolved windows. Cash and unfilled signals earn zero. The mean per equal-sized opportunity is measured in basis points. Both absolute return and improvement over A must remain positive before and after independently removing their strongest signal date. Only the highest early mean among qualifying candidates is checked for repeat performance. This is exploratory and never promotes a live rule.
+
+For a wider sample use `rtk .venv/bin/python scripts/pricing_entry_replay.py --sample-size 240 --workers 5 --windows 5 --stride 20 --details`. Six-digit local codes starting with 0, 3 or 6 are ordered by SHA-256. Use `--sample-offset 240 --sample-size 300` on the same database for a disjoint batch. Short histories are counted under skipped. Historical fill percentages exclude unevaluable and UNRESOLVED signals and do not predict future fills. Deterministic backtests apply slippage to the lower open on a gap through the stop. A locked limit-down stop carries to the next tradable open or remains unevaluable at timeout.
+
+F independently tests pullbacks in supportive weeks above a rising ten-day average. The stop sits 0.25 ATR below the three-day low. The prior 20-day high caps the target unless D confirms a breakout, allowing a range extension of up to 2 ATR. Closer resistance still binds. The maximum entry preserves at least 1.20 net reward/risk after costs and respects price, width and stop constraints. G adds E's reclaim confirmation to F.
+
+For unfilled orders whose entire order window stayed above the limit, `net_rr_at_low` measures reference net reward/risk at that window's low. The `below_minimum_at_low` count is a hindsight diagnostic only.
+
+Run `rtk .venv/bin/python scripts/pricing_entry_replay.py --windows 12 --stride 5 --details` against local read-only SQLite. Use `--db` or `--symbols 600519 002475` to override the database or historical plan universe. Omit `--details` for totals. Each symbol gets up to 12 windows spaced five bars apart with 37 forward bars. Review counts cover the entire database separately. New reports distinguish absent, disabled, unfinished and missing dimension verdicts.
+
+A rebuilds the original primary plan from 720 bars without current chip data. B checks all clusters and prefers the nearest eligible support. C and D independently add a closer retest in supportive weeks. C requires a rising 10-day average near the five-day low and a close 0.3–1 ATR above that low. D requires a close up to 1 ATR above the previous 20-day high on at least 1.5 times prior 20-day average volume. These setups substitute trend or volume evidence for multi-family clustering and retain resistance, stop and net reward/risk checks. E adds bullish closes reclaiming the entry ceiling after touch to B's confirmation options. Next-session limit orders, price limits, T+1 and reference costs still apply. No production plans or paper orders are written.
+
+`distinct_touches` counts symbol/date pairs. `missed_after_rally` counts evaluable selected windows with no fill and a fifth-day close up at least 3%. `mean_net_pct` covers closed trades only and is null without them. Windows may overlap and symbol selection is biased. Diagnostics can overlap and C/D diagnostics describe only the extra setup. Results convey neither portfolio performance nor account permission.
 
 The backtesting module automatically validates historical AI analysis records against actual price movements, evaluating the accuracy of analysis recommendations.
 
@@ -1027,6 +1074,26 @@ A: Check if Actions is enabled, and if cron expression is correct (note it's UTC
 - `get_realtime_quote` also returns `market_session`, `query_date`, `quote_trade_date`, `price_label`, `change_pct_label`, and `freshness_note`. On closed or non-trading days, Agent reports must label price as the latest available quote as of the last trading day and label percentage change as the latest trading-day change instead of saying "today's change".
 
 ### Agent Trace Debug View
+
+Automatic routing can send open questions to Financial Research. Both synchronous and streaming requests accept `report_intent=qa` in the default `planning_execute` mode. Explicit stock selection and single-stock tasks retain their specialist flows. Editing a historical question resets its inferred route unless the user chose a mode manually.
+
+Definitions can be answered directly. Other questions use available market, financial, disclosure and public search tools, with at most one follow-up pass and six model steps within existing limits. Research with portfolio positions disables public search. Research skips trade scoring, entry plans and signal writes.
+
+The answer and research process show available findings and evidence gaps. Inspect `report_quality.status` for `incomplete` even when `success=true`. Retrieved links are references, not validation of every claim. Return statistics cover 1 to 240 consecutive observed closing-price intervals and show actual dates. Multi-year event studies require separate sample and calendar evidence.
+
+History opens with the verdict, score, risk checks and full report. Opening the pipeline or observability tab fetches events, tool details and selection data by the exact run ID. Retry a failed read in place without rerunning the analysis. Session and run endpoints accept `overview=true` for this mode and still return full data by default.
+
+Single-stock responses separate draft quality from rendered review coverage. The additional `report_quality.review_status` field reports `complete`, `partial` or `failed`, with gaps in `review_missing`. Coverage does not certify factual accuracy. Each truncated thesis can be retried once. Scenarios may quote decimals already present in the research but cannot issue trade instructions.
+
+Report completeness and independent review are tracked separately. A truncated opposing response gets one concise retry. If it fails, the judge is skipped and evidence-linked company analysis is marked as unreviewed. Historical reports do not invent missing verdicts or scenarios.
+
+Chinese single-stock reviews can include a company thesis linked to available evidence, a disputed assumption and conditions for reassessment. The reader flags recognizable valuation conflicts, unsupported scores and estimates based on fewer than ten effective observations. This threshold does not establish statistical reliability.
+
+For eligible reports, `GET /api/v1/agent/trace/runs/{run_id}/chart` checks run visibility and loads cached candles through the report date. Mismatched prices fall back to the saved scenario bars when available. The chart shows daily or calendar-week bars, volume and non-invalidated zones. Volume comparisons always refer to the report date.
+
+Chinese entry reports explain timing and invalidation, position reviews address exposure and adjustments, and stock selection compares candidates with a separate appendix. Completed reviews explain the disagreement, rationale and review conditions. Observation ranges never authorize a purchase.
+
+Synchronous responses, completed streams, historical views and new `final.md` files share the reader view. When formatting changes the report, `report_source.md` preserves the original for review and reconstruction. Reading history leaves archived files untouched. Trading permissions, scores and signals continue to use the underlying data.
 
 - The Web sidebar "Trace" page is intended for developers who need to inspect Agent execution. It runs an isolated debug request through `POST /api/v1/agent/trace/run`.
 - The Run button uses the `POST /api/v1/agent/trace/stream` SSE endpoint by default. Context, Planner, thinking updates, tool start, tool completion, and final done/error events are appended live so long-running traces are no longer a black-box wait.

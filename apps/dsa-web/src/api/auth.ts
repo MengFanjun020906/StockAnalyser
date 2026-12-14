@@ -1,11 +1,19 @@
 import apiClient from './index';
 
+export type AuthUser = {
+  id: number;
+  username: string;
+  role: 'admin' | 'user';
+};
+
 export type AuthStatusResponse = {
   authEnabled: boolean;
   loggedIn: boolean;
   passwordSet?: boolean;
   passwordChangeable?: boolean;
   setupState: 'enabled' | 'password_retained' | 'no_password';
+  registrationEnabled?: boolean;
+  user?: AuthUser | null;
 };
 
 export const authApi = {
@@ -39,12 +47,29 @@ export const authApi = {
     return data;
   },
 
-  async login(password: string, passwordConfirm?: string): Promise<void> {
-    const body: { password: string; passwordConfirm?: string } = { password };
+  async login(username: string, password: string, passwordConfirm?: string): Promise<void> {
+    const body: { username: string; password: string; passwordConfirm?: string } = {
+      username,
+      password,
+    };
     if (passwordConfirm !== undefined) {
       body.passwordConfirm = passwordConfirm;
     }
     await apiClient.post('/api/v1/auth/login', body);
+  },
+
+  async register(
+    username: string,
+    password: string,
+    passwordConfirm: string,
+    inviteCode: string
+  ): Promise<void> {
+    await apiClient.post('/api/v1/auth/register', {
+      username,
+      password,
+      passwordConfirm,
+      inviteCode,
+    });
   },
 
   async changePassword(

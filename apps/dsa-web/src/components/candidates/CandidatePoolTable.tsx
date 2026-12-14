@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronRight, Target } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import type { CandidateDecisionTone } from './CandidateDecisionTable';
 import { cn } from '../../utils/cn';
 
@@ -76,30 +76,17 @@ const unique = (values: string[]): string[] => Array.from(new Set(values.filter(
 export const CandidatePoolTable: React.FC<CandidatePoolTableProps> = ({ rows, selectedId, onSelect, toolbar }) => {
   return (
     <section className="overflow-hidden rounded-xl border border-border bg-card">
-      <div className="flex flex-col gap-2 border-b border-border px-5 py-4 sm:flex-row sm:items-end sm:justify-between">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <Target className="h-4 w-4 text-primary-text" />
-            <h2 className="text-[15px] font-semibold text-foreground">候选入池榜</h2>
-          </div>
-          <p className="mt-1 max-w-3xl text-[13px] leading-6 text-secondary-text">
-            按动作建议、信号评分和证据质量排序；点击任意一行查看证据、指标与风险。
-          </p>
-        </div>
-        <div className="inline-flex h-7 items-center rounded-full border border-border bg-muted px-2.5 text-xs font-medium tabular-nums text-secondary-text">
-          {rows.length} 只
-        </div>
-      </div>
+      <h2 className="sr-only">候选入池榜</h2>
 
-      {toolbar ? <div className="border-b border-border px-5 py-3">{toolbar}</div> : null}
+      {toolbar ? <div className="border-b border-border px-3 py-3">{toolbar}</div> : null}
 
-      <div className="max-h-[calc(100vh-360px)] overflow-auto">
-        <table className="w-full min-w-[1040px] border-collapse text-left">
+      <div className="max-h-[max(280px,calc(100dvh-280px))] overflow-auto">
+        <table className="w-full border-collapse text-left max-lg:[&_tr>:nth-child(n+4):not(:last-child)]:hidden lg:min-w-[1040px]">
           <thead className="sticky top-0 z-10 bg-background">
             <tr className="border-b border-border text-[11px] uppercase tracking-[0.06em] text-muted-text">
-              <th className="w-[190px] px-4 py-2.5 font-medium">代码 / 名称</th>
-              <th className="w-[104px] px-2 py-2.5 font-medium">动作</th>
-              <th className="w-[122px] px-2 py-2.5 font-medium">评分</th>
+              <th className="px-3 py-2.5 font-medium lg:w-[190px]">代码 / 名称</th>
+              <th className="w-20 px-1 py-2.5 font-medium lg:w-[104px]">动作</th>
+              <th className="w-14 px-1 py-2.5 font-medium lg:w-[122px]">评分</th>
               <th className="w-[210px] px-2 py-2.5 font-medium">来源 / 专家</th>
               <th className="px-2 py-2.5 font-medium">入池理由</th>
               <th className="w-[92px] px-2 py-2.5 font-medium">生命周期</th>
@@ -122,11 +109,12 @@ export const CandidatePoolTable: React.FC<CandidatePoolTableProps> = ({ rows, se
                   )}
                   onClick={() => onSelect(row)}
                 >
-                  <td className="px-4 py-3 align-top">
+                  <td className="px-3 py-3 align-top">
                     <div className="flex flex-col gap-0.5">
                       <span className="font-mono text-[11px] font-medium text-muted-text">{row.code}</span>
-                      <span className="text-sm font-medium text-foreground">{row.name || row.code}</span>
-                      <span className="text-[10px] text-muted-text">{row.market || 'A 股'}</span>
+                      <button type="button" className="text-left text-sm font-medium text-foreground hover:text-primary-text">{row.name || row.code}</button>
+                      <span className="hidden text-[11px] text-muted-text lg:block">{row.market || 'A 股'}</span>
+                      <span className="line-clamp-2 text-xs leading-5 text-secondary-text [overflow-wrap:anywhere] lg:hidden">{row.reason}</span>
                     </div>
                   </td>
                   <td className="px-2 py-3 align-top">
@@ -138,9 +126,9 @@ export const CandidatePoolTable: React.FC<CandidatePoolTableProps> = ({ rows, se
                   <td className="px-2 py-3 align-top">
                     <div className="flex items-baseline gap-1.5">
                       <span className={cn('font-mono text-base font-semibold tabular-nums', scoreColor(row.score))}>{formatScore(row.score)}</span>
-                      <span className="text-[10px] text-muted-text">分</span>
+                      <span className="hidden text-[10px] text-muted-text lg:inline">分</span>
                     </div>
-                    <div className="mt-1 h-1 w-14 overflow-hidden rounded-full bg-muted">
+                    <div className="mt-1 hidden h-1 w-14 overflow-hidden rounded-full bg-muted lg:block">
                       <div className="h-full rounded-full bg-primary/70" style={{ width: scoreWidth(row.score) }} />
                     </div>
                   </td>
@@ -190,10 +178,6 @@ export const CandidatePoolTable: React.FC<CandidatePoolTableProps> = ({ rows, se
             ) : null}
           </tbody>
         </table>
-      </div>
-      <div className="flex items-center justify-between border-t border-border px-5 py-2.5 text-[11px] text-muted-text">
-        <span>评分仅用于候选池内排序，不代表买卖裁决</span>
-        <span>点击行查看证据</span>
       </div>
     </section>
   );

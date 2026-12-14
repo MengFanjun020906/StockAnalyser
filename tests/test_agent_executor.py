@@ -37,7 +37,9 @@ from src.agent.executor import (
     AgentExecutor,
     AgentResult,
     _build_context_tool_argument_guard,
+    _build_deterministic_report_fallback,
     _compact_report_repair_evidence,
+    _ensure_planning_report_quality,
     _normalize_planning_execute_final_content,
     _planning_report_quality_issues,
 )
@@ -2577,6 +2579,7 @@ class TestBuildUserMessage(unittest.TestCase):
         adapter.call_text.side_effect = [
             LLMResponse(content='{"direction":"bullish","action":"wait","summary":"主观点"}', usage={"total_tokens": 3}, provider="openai", model="openai/debate"),
             LLMResponse(content='{"direction":"neutral_bearish","action":"wait","summary":"反方输出被截断', usage={"total_tokens": 4}, provider="openai", model="openai/debate"),
+            LLMResponse(content='{"summary":"重试仍被截断', usage={"total_tokens": 2}, provider="openai", model="openai/debate"),
         ]
         context = AgentUserContext(
             report=ReportContext(
@@ -2596,8 +2599,8 @@ class TestBuildUserMessage(unittest.TestCase):
         self.assertEqual(result.content, primary_report)
         self.assertFalse(result.debate["success"])
         self.assertEqual(result.debate["error"], "llm_json_parse_failed:opposing_thesis")
-        self.assertEqual(adapter.call_text.call_count, 2)
-        self.assertEqual(result.total_tokens, 37)
+        self.assertEqual(adapter.call_text.call_count, 3)
+        self.assertEqual(result.total_tokens, 39)
 
     def test_short_primary_report_is_repaired_before_debate(self):
         registry = ToolRegistry()
@@ -2756,6 +2759,83 @@ class TestAgentResult(unittest.TestCase):
         self.assertEqual(r.total_steps, 0)
         self.assertEqual(r.total_tokens, 0)
         self.assertIsNone(r.error)
+
+
+def test_report_quality_accepts_headings_without_space_after_hashes():
+    report = (
+        "##结论\n\n等待回踩确认后再考虑入场，当前不追高。\n\n"
+        "##多维证据\n\n技术面偏弱，资金面流出，消息面无新增催化，基本面中性。\n\n"
+        "##交易计划\n\n暂不入场，等待放量站上均线后再评估。\n\n"
+        "##策略4 / 缠论确定性评分\n\n使用系统评分卡，临时证据不提升动作强度。\n\n"
+        "##风险与缺失\n\n跌破支撑则失效，仍需补充筹码与资金流数据。"
+    )
+
+    issues = _planning_report_quality_issues(report, report_language="zh", tool_calls=[])
+
+    assert "report_missing_structure" not in issues
+
+
+def test_fallback_keeps_raw_excerpt_when_normalized_original_is_empty():
+    original = "## 基本面补充资料\n\n### 补充\n\n- 该小节会被展示层整段剥离"
+    assert _normalize_planning_execute_final_content(original).strip() == ""
+
+    report = _build_deterministic_report_fallback(
+        original_content=original,
+        tool_calls=[],
+        report_language="zh",
+    )
+
+    assert "## 原始结论" in report
+    assert "该小节会被展示层整段剥离" in report
+    assert "未清洗原文片段" in report
+
+
+class _StubReportAdapter:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def call_text(self, messages, **kwargs):
+        self.calls.append({"messages": messages, "kwargs": kwargs})
+        return self.responses.pop(0)
+
+
+def test_report_quality_retries_concise_when_repair_output_is_truncated():
+    truncated = LLMResponse(
+        content="## 最终结论\n\n等待。",
+        usage={"total_tokens": 10},
+        model="stub/model",
+        finish_reason="length",
+    )
+    concise = LLMResponse(
+        content=(
+            "## 最终结论\n\n等待回踩确认后再考虑入场，当前价格仍在均线下方，不追高也不抢反弹。\n\n"
+            "## 多维证据\n\n技术面偏弱，资金面持续流出，消息面无新增催化，基本面估值处于中位，数据质量一般。\n\n"
+            "## 交易计划\n\n暂不入场，等待放量站上中期均线并确认资金回流后再评估仓位与节奏。\n\n"
+            "## 策略 4 / 缠论确定性评分\n\n以系统评分卡为准，临时周线证据不得提升为正式评分或交易动作。\n\n"
+            "## 风险与缺失\n\n跌破前期支撑则判断失效，仍需补充筹码分布与主力资金流向数据后再复核。"
+        ),
+        usage={"total_tokens": 20},
+        model="stub/model",
+        finish_reason="stop",
+    )
+    adapter = _StubReportAdapter([truncated, concise])
+
+    outcome = _ensure_planning_report_quality(
+        content="这是一段没有 Markdown 标题的散文式分析，长度足够但结构不合格，需要修复。",
+        original_task="分析天通股份",
+        tool_calls=[],
+        llm_adapter=adapter,
+        report_language="zh",
+        timeout_seconds=30,
+        progress_callback=None,
+    )
+
+    assert outcome.status == "repaired"
+    assert outcome.source == "model_retry_concise"
+    assert outcome.repair_finish_reason == "length"
+    assert len(adapter.calls) == 2
+    assert adapter.calls[1]["kwargs"]["max_tokens"] == 3000
 
 
 if __name__ == '__main__':

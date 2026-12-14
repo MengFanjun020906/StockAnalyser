@@ -779,6 +779,8 @@ class Config:
     graphiti_outbox_max_attempts: int = 5
     graphiti_outbox_retry_base_seconds: int = 30
     graphiti_outbox_job_timeout_seconds: int = 120
+    graphiti_outbox_max_backlog_age_days: float = 7.0
+    graphiti_outbox_timeout_max_attempts: int = 2
     graphiti_selection_search_timeout_seconds: float = 12.0
 
     # === Kronos K线形态配置 ===
@@ -852,6 +854,8 @@ class Config:
     agent_paper_trading_output_dir: str = ""  # Report output dir; empty uses <shadow db dir>/report
     agent_paper_trading_initial_cash: float = 100000.0  # One-time virtual funding per book; never topped up
     agent_paper_trading_max_position_pct: float = 20.0  # Fallback per-position budget when neither AI nor engine gives a ratio
+    agent_paper_trading_position_cap_pct: float = 0.0  # Hard per-position cap on top of the plan ratio; 0 disables the cap
+    agent_paper_trading_max_drawdown_pct: float = 0.0  # Portfolio drawdown guard; above it the book stops opening and ignores stop-loss; 0 disables
     agent_paper_trading_max_positions: int = 5  # Concurrent holdings cap per book
     agent_paper_trading_max_ingest_per_run: int = 20  # Max new artifacts parsed per ingest tick
     agent_paper_trading_ingest_lookback_days: int = 7  # Only scan artifacts from the last N days
@@ -988,6 +992,8 @@ class Config:
     prefetch_realtime_quotes: bool = True
 
     # === 数据库配置 ===
+    # DATABASE_URL 非空时优先于 DATABASE_PATH（支持 postgresql+psycopg://...）
+    database_url: str = ""
     database_path: str = "./data/stock_analysis.db"
     sqlite_wal_enabled: bool = True
     sqlite_busy_timeout_ms: int = 5000
@@ -1021,6 +1027,11 @@ class Config:
     debug: bool = False
     http_proxy: Optional[str] = None  # HTTP 代理 (例如: http://127.0.0.1:10809)
     https_proxy: Optional[str] = None # HTTPS 代理
+
+    # === 多用户访问控制 ===
+    user_analysis_concurrency: int = 2  # 单用户同时运行的分析任务上限
+    user_daily_analysis_limit: int = 50  # 单用户每日分析次数上限，0 表示不限制
+    admin_allow_global_key_fallback: bool = True  # 管理员未配置自己的 Key 时是否回退到全局 Key
     
     # === 定时任务配置 ===
     schedule_enabled: bool = False            # 是否启用定时任务
@@ -1777,6 +1788,20 @@ class Config:
                 minimum=10,
                 maximum=600,
             ),
+            graphiti_outbox_max_backlog_age_days=parse_env_float(
+                os.getenv('GRAPHITI_OUTBOX_MAX_BACKLOG_AGE_DAYS'),
+                7.0,
+                field_name='GRAPHITI_OUTBOX_MAX_BACKLOG_AGE_DAYS',
+                minimum=0.5,
+                maximum=90.0,
+            ),
+            graphiti_outbox_timeout_max_attempts=parse_env_int(
+                os.getenv('GRAPHITI_OUTBOX_TIMEOUT_MAX_ATTEMPTS'),
+                2,
+                field_name='GRAPHITI_OUTBOX_TIMEOUT_MAX_ATTEMPTS',
+                minimum=1,
+                maximum=20,
+            ),
             graphiti_selection_search_timeout_seconds=parse_env_float(
                 os.getenv('GRAPHITI_SELECTION_SEARCH_TIMEOUT_SECONDS'),
                 12.0,
@@ -2014,6 +2039,20 @@ class Config:
                 field_name='AGENT_PAPER_TRADING_MAX_POSITIONS',
                 minimum=1,
             ),
+            agent_paper_trading_position_cap_pct=parse_env_float(
+                os.getenv('AGENT_PAPER_TRADING_POSITION_CAP_PCT'),
+                0.0,
+                field_name='AGENT_PAPER_TRADING_POSITION_CAP_PCT',
+                minimum=0.0,
+                maximum=100.0,
+            ),
+            agent_paper_trading_max_drawdown_pct=parse_env_float(
+                os.getenv('AGENT_PAPER_TRADING_MAX_DRAWDOWN_PCT'),
+                0.0,
+                field_name='AGENT_PAPER_TRADING_MAX_DRAWDOWN_PCT',
+                minimum=0.0,
+                maximum=100.0,
+            ),
             agent_paper_trading_max_ingest_per_run=parse_env_int(
                 os.getenv('AGENT_PAPER_TRADING_MAX_INGEST_PER_RUN'),
                 20,
@@ -2212,6 +2251,7 @@ class Config:
             ),
             md2img_engine=cls._parse_md2img_engine(os.getenv('MD2IMG_ENGINE', 'wkhtmltoimage')),
             prefetch_realtime_quotes=os.getenv('PREFETCH_REALTIME_QUOTES', 'true').lower() == 'true',
+            database_url=os.getenv('DATABASE_URL', '').strip(),
             database_path=os.getenv('DATABASE_PATH', './data/stock_analysis.db'),
             sqlite_wal_enabled=os.getenv('SQLITE_WAL_ENABLED', 'true').lower() == 'true',
             sqlite_busy_timeout_ms=parse_env_int(
@@ -2283,6 +2323,22 @@ class Config:
             log_dir=os.getenv('LOG_DIR', './logs'),
             log_level=os.getenv('LOG_LEVEL', 'INFO'),
             max_workers=parse_env_int(os.getenv('MAX_WORKERS'), 3, field_name='MAX_WORKERS', minimum=1),
+            user_analysis_concurrency=parse_env_int(
+                os.getenv('USER_ANALYSIS_CONCURRENCY'),
+                2,
+                field_name='USER_ANALYSIS_CONCURRENCY',
+                minimum=1,
+            ),
+            user_daily_analysis_limit=parse_env_int(
+                os.getenv('USER_DAILY_ANALYSIS_LIMIT'),
+                50,
+                field_name='USER_DAILY_ANALYSIS_LIMIT',
+                minimum=0,
+            ),
+            admin_allow_global_key_fallback=parse_env_bool(
+                os.getenv('ADMIN_ALLOW_GLOBAL_KEY_FALLBACK'),
+                True,
+            ),
             debug=os.getenv('DEBUG', 'false').lower() == 'true',
             config_validate_mode=os.getenv('CONFIG_VALIDATE_MODE', 'warn').lower(),
             http_proxy=os.getenv('HTTP_PROXY'),
@@ -3291,9 +3347,19 @@ class Config:
     def get_db_url(self) -> str:
         """
         获取 SQLAlchemy 数据库连接 URL
-        
-        自动创建数据库目录（如果不存在）
+
+        DATABASE_URL 非空时直接使用（支持 PostgreSQL），否则回退到 SQLite
+        文件路径，并自动创建数据库目录（如果不存在）。
         """
+        database_url = str(self.database_url or "").strip()
+        if database_url:
+            # 兼容常见 PostgreSQL URL 写法，统一使用 psycopg3 驱动。
+            if database_url.startswith("postgres://"):
+                database_url = "postgresql+psycopg://" + database_url[len("postgres://"):]
+            elif database_url.startswith("postgresql://"):
+                database_url = "postgresql+psycopg://" + database_url[len("postgresql://"):]
+            return database_url
+
         db_path = Path(self.database_path)
         db_path.parent.mkdir(parents=True, exist_ok=True)
         return f"sqlite:///{db_path.absolute()}"

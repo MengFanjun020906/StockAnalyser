@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 
-from api.deps import get_database_manager
+from api.deps import get_database_manager, require_actor
 from api.v1.schemas.usage import UsageSummaryResponse
 from src.storage import DatabaseManager
 
@@ -42,13 +43,19 @@ def _date_range(period: str):
 def get_usage_summary(
     period: str = Query("month", description="'today' | 'month' | 'all'"),
     db_manager: DatabaseManager = Depends(get_database_manager),
+    request: Request = None,
 ) -> UsageSummaryResponse:
     if period not in _VALID_PERIODS:
         period = "month"
 
     from_dt, to_dt = _date_range(period)
 
-    data = db_manager.get_llm_usage_summary(from_dt, to_dt)
+    actor = require_actor(request)
+    user_id = None
+    if str(actor.get("role") or "") != "admin" and int(actor.get("id") or 0) > 0:
+        user_id = int(actor["id"])
+
+    data = db_manager.get_llm_usage_summary(from_dt, to_dt, user_id=user_id)
 
     return UsageSummaryResponse(
         period=period,
