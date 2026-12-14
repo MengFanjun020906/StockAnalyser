@@ -776,7 +776,13 @@ def _structured_trace_result(tool_name: str, result_str: str, *, research: bool 
     if research and tool_name == "get_sector_rankings":
         try:
             data = json.loads(result_str)
-            return {"top_sectors": data.get("top_sectors", [])[:20], "ranking_basis": data.get("ranking_basis")}
+            return {
+                "top_sectors": data.get("top_sectors", [])[:20],
+                "bottom_sectors": data.get("bottom_sectors", [])[:20],
+                "ranking_basis": data.get("ranking_basis"),
+                "status": data.get("status"),
+                "data_source": data.get("data_source"),
+            }
         except (AttributeError, TypeError, ValueError):
             return None
     if research and tool_name in {"get_tushare_announcements", "get_tushare_financial_indicators"}:

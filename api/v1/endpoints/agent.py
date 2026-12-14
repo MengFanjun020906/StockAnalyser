@@ -1470,8 +1470,9 @@ def _trace_history_item_from_artifact(session_id: str, path: Path, *, overview: 
         summary.get("context_summary")
         or (context_payload.get("context_summary") if isinstance(context_payload, dict) else None)
     )
-    reader_content = final_content if research else render_reader_report(final_content, debate, request_payload.get("stock_name"),
-                                          request_payload.get("report_language", "zh"))
+    reader_content = final_content if research else render_reader_report(
+        final_content, debate, request_payload.get("stock_name"), request_payload.get("report_language", "zh"),
+    )
     result = {
         "success": bool(summary.get("success")) and not target_conflict,
         "session_id": session_id,
@@ -4281,7 +4282,8 @@ async def run_agent_trace(
             user_id=actor.get("id"),
             username=actor.get("username"),
         ):
-            result = _execute_trace(config, skills,
+            result = _execute_trace(
+                config, skills,
                 message=request.message,
                 session_id=session_id,
                 progress_callback=progress_callback,
@@ -4324,8 +4326,9 @@ async def run_agent_trace(
     judge_sanity = _read_trace_json_file(artifact_writer.path / "judge_sanity.json", None) or _build_judge_sanity_summary(getattr(result, "stock_selection", None))
     dimension_evidence = _read_trace_json_file(artifact_writer.path / "dimensions.json", None)
 
-    reader_content = result.content if context.get("research_plan") else render_reader_report(result.content, getattr(result, "debate", None), request.stock_name,
-                                          context.get("report_language", "zh"))
+    reader_content = result.content if context.get("research_plan") else render_reader_report(
+        result.content, getattr(result, "debate", None), request.stock_name, context.get("report_language", "zh"),
+    )
     return AgentTraceRunResponse(
         success=result.success,
         session_id=session_id,
@@ -4461,7 +4464,8 @@ async def stream_agent_trace(
                 user_id=actor.get("id"),
                 username=actor.get("username"),
             ):
-                result = _execute_trace(config, skills,
+                result = _execute_trace(
+                    config, skills,
                     message=request.message,
                     session_id=session_id,
                     progress_callback=progress_callback,
@@ -4482,8 +4486,9 @@ async def stream_agent_trace(
             llm_telemetry = _read_trace_json_file(artifact_writer.path / "llm_telemetry.json", None) or _build_llm_telemetry_summary(artifact_writer.path)
             judge_sanity = _read_trace_json_file(artifact_writer.path / "judge_sanity.json", None) or _build_judge_sanity_summary(getattr(result, "stock_selection", None))
             dimension_evidence = _read_trace_json_file(artifact_writer.path / "dimensions.json", None)
-            reader_content = result.content if context.get("research_plan") else render_reader_report(result.content, getattr(result, "debate", None), request.stock_name,
-                                                  context.get("report_language", "zh"))
+            reader_content = result.content if context.get("research_plan") else render_reader_report(
+                result.content, getattr(result, "debate", None), request.stock_name, context.get("report_language", "zh"),
+            )
             put_event({
                 "type": "done",
                 "success": result.success,
