@@ -17,6 +17,8 @@ from scripts.sync_main_db_daily import (
     _build_pg_daily_insert,
     _mask_db_url,
     _open_main_db,
+    _PG_DAILY_BATCH_ROWS,
+    _PostgresMainDb,
     _resolve_adj_path,
     resolve_candidate_dates,
     sync_main_db_daily,
@@ -256,6 +258,51 @@ def test_postgres_daily_insert_uses_on_conflict_do_nothing():
     stmt = _build_pg_daily_insert(StockDaily.__table__, payload)
     sql = str(stmt.compile(dialect=postgresql.dialect()))
     assert "ON CONFLICT (code, date) DO NOTHING" in sql
+
+
+def test_postgres_daily_insert_batches_rows_below_parameter_limit():
+    """A full-market day exceeds the 65535 bind-parameter cap, so it must chunk."""
+    writer = object.__new__(_PostgresMainDb)
+    writer._table = StockDaily.__table__
+
+    batch_sizes: list[int] = []
+
+    class _Conn:
+        def execute(self, stmt):
+            batch_sizes.append(len(stmt.compile(dialect=postgresql.dialect()).params))
+            return SimpleNamespace(rowcount=1)
+
+    class _Tx:
+        def __enter__(self):
+            return _Conn()
+
+        def __exit__(self, *exc):
+            return False
+
+    writer._engine = SimpleNamespace(begin=lambda: _Tx())
+
+    row_count = _PG_DAILY_BATCH_ROWS * 2 + 500
+    rows = [
+        {
+            "code": f"{600000 + i}",
+            "date": date(2026, 12, 14),
+            "open": 1.0,
+            "high": 1.0,
+            "low": 1.0,
+            "close": 1.0,
+            "volume": 1.0,
+            "amount": 1.0,
+            "pct_chg": 0.0,
+        }
+        for i in range(row_count)
+    ]
+
+    inserted = writer.insert_daily(rows, "2026-12-14", "2026-12-14 18:00:00.000000")
+
+    assert len(batch_sizes) == 3
+    assert sum(batch_sizes) == row_count * 12
+    assert max(batch_sizes) <= 65535
+    assert inserted == 3
 
 
 def test_open_main_db_uses_postgres_when_database_url_is_set():

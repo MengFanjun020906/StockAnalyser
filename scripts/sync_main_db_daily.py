@@ -210,6 +210,12 @@ def _as_datetime_value(stamp: str) -> Any:
         return datetime.now()
 
 
+# PostgreSQL rejects statements with more than 65535 bind parameters, so a
+# full-market day (5500+ rows x 12 columns) cannot be written as one VALUES
+# list. 2000 rows keeps a batch at 24000 parameters.
+_PG_DAILY_BATCH_ROWS = 2000
+
+
 def _build_pg_daily_insert(table: Any, payload: Sequence[Dict[str, Any]]) -> Any:
     """Build an idempotent PostgreSQL insert; exported for offline tests."""
     from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -299,9 +305,13 @@ class _PostgresMainDb:
             }
             for r in rows
         ]
-        stmt = _build_pg_daily_insert(self._table, payload)
+        inserted = 0
         with self._engine.begin() as conn:
-            return int(conn.execute(stmt).rowcount or 0)
+            for start in range(0, len(payload), _PG_DAILY_BATCH_ROWS):
+                batch = payload[start : start + _PG_DAILY_BATCH_ROWS]
+                stmt = _build_pg_daily_insert(self._table, batch)
+                inserted += int(conn.execute(stmt).rowcount or 0)
+        return inserted
 
     def rollback(self) -> None:
         # Every write runs in its own transaction; nothing stays open here.
