@@ -33,6 +33,14 @@ _TERMS = {
     "technical": "技术面", "capital_flow": "资金面", "fundamental": "基本面", "news_event": "消息面",
     "data_quality": "数据质量", "ROA": "总资产收益率", "TTM": "近十二个月",
     "YoY": "同比", "QoQ": "环比", "ETF": "交易型基金",
+    "PCIe": "高速外设互连", "success": "已获取", "partial": "部分可用", "failed": "失败",
+    "evaluable": "可评估", "ok": "正常", "DATA_QUALITY_LIMITED": "数据质量有限",
+    "observe_or_exit": "观察或退出", "exit_warning": "退出警示", "theme_risk_off": "主题退潮",
+    "vs": "与", "opposing_thesis": "反方观点", "primary_thesis": "主方观点",
+    "judge_decision": "裁决", "llm_json_parse_failed": "未形成有效结果",
+    "get_stock_business_context": "公司业务资料", "search_comprehensive_intel": "综合资讯检索",
+    "fina_indicator": "财务指标", "forecast": "业绩预告",
+    "get_tushare_forecast": "业绩预告", "get_tushare_financial_indicators": "财务指标",
 }
 _ACTIONS = {key: _TERMS[key] for key in (
     "reject", "hold", "buy", "sell", "add", "reduce", "take_profit", "stop_loss", "insufficient_data"
@@ -48,6 +56,14 @@ def _term(match):
 
 
 def _translate(text):
+    text = re.sub(r"tool:(\d+)(?::[A-Za-z_]+)?", r"证据\1", text)
+    text = re.sub(r"(\d{4})H([12])(?![0-9A-Za-z])", lambda m: m[1] + ("年上半年" if m[2] == "1" else "年下半年"), text)
+    text = re.sub(r"(?<![A-Za-z0-9])H([12])(?=预告|财报|营收|收入)", lambda m: "上半年" if m[1] == "1" else "下半年", text)
+    text = text.replace("formalization_reason_codes", "正式评分限制原因")
+    text = text.replace("数据质量有限（DATA_QUALITY_LIMITED）", "数据质量有限")
+    text = re.sub(r"(?<![a-zA-Z])Q([1-4])(?![a-zA-Z0-9])", r"第\1季度", text)
+    text = re.sub(r"\bMA(\d+(?:/\d+)+)", lambda m: "、".join(
+        period + "日均线" for period in m[1].split("/")), text)
     # Keep Markdown links, security symbols and numbers intact.
     text = re.sub(r"(?i)(?<![a-z])MA\s*(\d+)", r"\1日均线", text)
     text = re.sub(r"(?i)(?<![a-z])N/A(?![a-z])", "暂无数据", text)
@@ -69,7 +85,29 @@ def _items(value):
     return [str(x).strip() for x in value if isinstance(x, str) and x.strip() not in ("", "-")] if isinstance(value, list) else []
 
 
-def _review(debate):
+_PATHS = (("improve", "走势修复"), ("range", "分歧延续"), ("weaken", "走势恶化"))
+
+
+def _scenario_lines(paths, evidence_text):
+    if not isinstance(paths, dict):
+        return []
+    # Allow quoted observations (including decimals), never a new trading instruction.
+    numeric = r"(?<![\d.])\d+(?:\.\d+)?(?:[%％元])?(?![\d.])"
+    observed = set(re.findall(numeric, evidence_text))
+    lines = []
+    for key, label in _PATHS:
+        point = paths.get(key)
+        if not isinstance(point, str) or not point.strip() or re.search(
+            r"买入|开仓|加仓|卖出|目标价|止损|止盈|入场|下单|建仓|减仓|仓位|概率|胜率", point
+        ):
+            continue
+        if any(n not in observed for n in re.findall(numeric, point) if re.search(r"[.%％元]", n)):
+            continue
+        lines.append(f"- **{label}**　{point.strip()}")
+    return lines
+
+
+def _review(debate, evidence_text=""):
     if not isinstance(debate, dict) or not debate.get("success") or debate.get("enabled") is False:
         return "", ""
     primary, opposing, judge = (debate.get(k) for k in ("primary_thesis", "opposing_thesis", "judge_decision"))
@@ -113,17 +151,9 @@ def _review(debate):
             if label == "待验证" and re.search("吞掉|抹掉", point):
                 continue
             add(label, point)
-    paths = judge.get("scenarios")
-    if isinstance(paths, dict):
-        scenarios = []
-        for key, label in (("improve", "走势修复"), ("range", "分歧延续"), ("weaken", "走势恶化")):
-            point = paths.get(key)
-            if isinstance(point, str) and point.strip() and not re.search(
-                r"\d+(?:\.\d+)?\s*[%％元]|\d+\.\d+|买入|开仓|加仓|卖出|目标价|止损价", point
-            ):
-                scenarios.append(f"- **{label}**　{point.strip()}")
-        if scenarios:
-            lines.extend(["", "## 未来如何验证", "", *scenarios])
+    scenarios = _scenario_lines(judge.get("scenarios"), evidence_text)
+    if scenarios:
+        lines.extend(["", "## 未来如何验证", "", "下列条件用于复查原判断，不能直接触发交易。", "", *scenarios])
     return action, "\n".join(lines)
 
 
@@ -212,7 +242,11 @@ def _check_evidence(text):
 
 
 def _company_section(debate, body):
-    if not isinstance(debate, dict) or not debate.get("success") or "公司与投资逻辑" in body:
+    if not isinstance(debate, dict) or "公司与投资逻辑" in body:
+        return ""
+    if not debate.get("success") and debate.get("error") not in (
+        "llm_json_parse_failed:opposing_thesis", "llm_json_parse_failed:judge_decision"
+    ):
         return ""
     primary = debate.get("primary_thesis")
     case = primary.get("business_case") if isinstance(primary, dict) else None
@@ -221,7 +255,24 @@ def _company_section(debate, body):
     items = [f"- **{label}**　{case[key]}" for key, label in (
         ("business", "经营基础"), ("driver", "预期与兑现"), ("test", "下一项验证")
     ) if case.get(key)]
-    return "## 公司与投资逻辑\n\n" + "\n".join(items) if items else ""
+    heading = "公司与投资逻辑" if debate.get("success") else "公司与投资逻辑（主方观点，未经完整复核）"
+    return f"## {heading}\n\n" + "\n".join(items) if items else ""
+
+
+def _single_stock_body(body):
+    # The writer runs before the independent review. Never publish its simulated verdict.
+    body = re.sub(r"(?ms)^```json[ \t]*\n(?=\s*\{).*?^```[ \t]*$", "", body)
+    sections = re.split(r"(?m)(?=^## )", body)
+    kept = []
+    for part in sections:
+        heading = part.partition("\n")[0]
+        if heading.startswith("## ") and re.search(
+            r"(?:Planning|分析计划)\s*摘要|反方审查.*(?:Judge|裁判|裁决)|(?:Judge|裁判)\s*裁决", heading, re.I
+        ):
+            continue
+        part = re.sub(r"^## [一二三四五六七八九十]+、", "## ", part)
+        kept.append(part.replace("Execute 证据摘要", "关键证据"))
+    return "\n".join(kept)
 
 
 def render_reader_report(content, debate=None, stock_name=None, language="zh"):
@@ -232,14 +283,16 @@ def render_reader_report(content, debate=None, stock_name=None, language="zh"):
     if not re.search(r"[\u4e00-\u9fff]", original):
         return content
     body, _, plan = content.partition(_PRICE)
-    if plan and "当前状态：" not in plan:
+    if plan and "当前状态：" not in plan and not (isinstance(debate, dict) and debate.get("enabled")):
         return content
     if not plan and "\n## 确定性价格计划" in body:
         body, _, rest = body.partition("\n## 确定性价格计划")
         plan = "## 确定性价格计划" + rest
-    action, review = _review(debate)
+    action, review = _review(debate, _single_stock_body(body.partition(_DEBATE)[0]))
     if review and _DEBATE in body:
         body = body.partition(_DEBATE)[0]
+    if plan or (isinstance(debate, dict) and debate.get("intent") in ("entry_analysis", "position_review")):
+        body = _single_stock_body(body)
     status = re.search(r"^- 当前状态：(.+)", plan, re.M)
     identity = re.search(r"^- 标的与基准日：(.+)", plan, re.M)
     header = []
@@ -264,6 +317,19 @@ def render_reader_report(content, debate=None, stock_name=None, language="zh"):
                 review = review.replace(reason[0] + "\n", "")
         body = re.sub(r"(?m)^## 最终结论[ \t]*$", "## 初步分析", body)
         body = body.replace("当前建议：", "初步建议：")
+    if isinstance(debate, dict) and debate.get("enabled") and debate.get("success") is False:
+        explanation = {
+            "llm_json_parse_failed:opposing_thesis": "反方观点未完整生成，裁判未运行。",
+            "llm_json_parse_failed:primary_thesis": "主方观点未完整生成。",
+            "llm_json_parse_failed:judge_decision": "双方已提交观点，裁判未能生成有效裁决。",
+        }.get(debate.get("error"), "本次独立评审未完成。")
+        header.append("> **评审未完成**　" + explanation + "以下为初步研究，尚无正式裁决和情景验证。")
+        body = body.replace("## 入场决策表格", "## 初步判断").replace("## 分层建仓计划", "## 复查情景（未经裁决）")
+    if status and "仅观察" in status[1]:
+        body = re.sub(r"(?m)^\|[^\n]*\|\s*OPEN\b[^\n]*$", "", body)
+        if "## 未来如何验证" in review:
+            review = review.replace("下列条件用于复查原判断，不能直接触发交易。", "下列条件仅供复查。原假设失效后须重新评估，不自动转为开仓。")
+        review = review.replace("应转为条件开仓", "需重新评估入场条件")
     if plan:
         body = re.sub(r"(?m)^- (?:入场|退出|止损|仓位)：N/A\s*$", "", body)
         if status and "仅观察" in status[1]:
@@ -283,3 +349,24 @@ def render_reader_report(content, debate=None, stock_name=None, language="zh"):
         parts = header + [company, review, body.strip(), _price_section(plan)]
     report = _localize(re.sub(r"\n{3,}", "\n\n", "\n\n".join(p for p in parts if p)).strip())
     return _check_evidence(report) if review or plan else report
+
+
+def reader_quality(quality, debate, report):
+    """Check the delivered text independently of model completion and draft quality."""
+    if not isinstance(debate, dict) or debate.get("intent") not in ("entry_analysis", "position_review"):
+        return quality
+    if not debate.get("enabled") or not report or not re.search(r"[\u4e00-\u9fff]", report):
+        return quality
+    completed = bool(debate.get("success") and "## 双方分歧与裁决" in report and "**裁决**" in report)
+    missing = []
+    if "公司与投资逻辑" not in report:
+        missing.append("经营逻辑")
+    if not completed:
+        missing.append("独立裁决")
+    if not completed or "**核心问题**" not in report:
+        missing.append("核心分歧")
+    for _, label in _PATHS:
+        if not completed or f"**{label}**" not in report:
+            missing.append(label)
+    return {**(quality or {}), "review_status": "failed" if not completed else "partial" if missing else "complete",
+            "review_missing": missing}

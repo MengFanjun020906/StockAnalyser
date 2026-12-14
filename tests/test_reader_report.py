@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.agent.debate import _build_judge_retry_prompt, _compact_judge_context
-from src.agent.reader_report import render_reader_report
+from src.agent.reader_report import reader_quality, render_reader_report
 
 
 REPORT = """样本公司
@@ -137,3 +137,35 @@ def test_chart_visibility(tmp_path, monkeypatch):
     with pytest.raises(HTTPException) as error:
         agent.get_agent_trace_chart(run_id)
     assert error.value.status_code == 404
+
+
+def test_partial_business_case_does_not_impersonate_judge(debate):
+    debate.update(enabled=True, success=False, error="llm_json_parse_failed:opposing_thesis", judge_decision={})
+    debate["primary_thesis"]["business_case"] = {"business": "主营租赁", "refs": ["ref"]}
+    source = ("## 一、Planning 摘要\n|步骤|过程|\n## 二、Execute 证据摘要\n证据保留\n"
+              "## 八、反方审查与 Judge 裁决（可审计摘要）\n| Judge 裁决 | 模拟判词 |\n"
+              "## 九、风险提醒\n保留风险\n```json\n{\"intent\":\"entry_analysis\"}\n```\n")
+    report = render_reader_report(source, debate)
+    assert "裁判未运行" in report and "未经完整复核" in report and "主营租赁" in report
+    assert "证据保留" in report and "保留风险" in report
+    assert "模拟判词" not in report and "intent" not in report and "步骤" not in report
+    assert reader_quality({"status": "ok"}, debate, report)["review_status"] == "failed"
+
+
+def test_validate_rendered_scenarios_against_original_observations(debate):
+    debate["enabled"] = True
+    debate["primary_thesis"]["business_case"] = {"business": "经营基础", "refs": ["r"]}
+    judge = debate["judge_decision"]
+    judge["dispute"] = "收盘能否企稳"
+    judge["scenarios"] = {"improve": "收复9.91，量能达1.2倍", "range": "在8.44至9.91之间震荡",
+                          "weaken": "跌破8.44后复核"}
+    source = REPORT.replace("MA10仍有支撑", "MA10为9.91，前低8.44，成交量为均量1.2倍")
+    report = render_reader_report(source, debate)
+    assert "## 未来如何验证" in report
+    assert reader_quality({}, debate, report)["review_status"] == "complete"
+    judge["scenarios"].update(range="在8.44买入", weaken="跌破7.02后复核")
+    report = render_reader_report(source, debate)
+    quality = reader_quality({"status": "ok"}, debate, report)
+    assert quality["review_status"] == "partial"
+    assert quality["review_missing"] == ["分歧延续", "走势恶化"]
+    assert "7.02" not in report and "8.44买入" not in report

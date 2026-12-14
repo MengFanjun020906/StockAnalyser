@@ -1075,6 +1075,12 @@ A: Check if Actions is enabled, and if cron expression is correct (note it's UTC
 
 ### Agent Trace Debug View
 
+History opens with the verdict, score, risk checks and full report. Opening the pipeline or observability tab fetches events, tool details and selection data by the exact run ID. Retry a failed read in place without rerunning the analysis. Session and run endpoints accept `overview=true` for this mode and still return full data by default.
+
+Single-stock responses separate draft quality from rendered review coverage. The additional `report_quality.review_status` field reports `complete`, `partial` or `failed`, with gaps in `review_missing`. Coverage does not certify factual accuracy. Each truncated thesis can be retried once. Scenarios may quote decimals already present in the research but cannot issue trade instructions.
+
+Report completeness and independent review are tracked separately. A truncated opposing response gets one concise retry. If it fails, the judge is skipped and evidence-linked company analysis is marked as unreviewed. Historical reports do not invent missing verdicts or scenarios.
+
 Chinese single-stock reviews can include a company thesis linked to available evidence, a disputed assumption and conditions for reassessment. The reader flags recognizable valuation conflicts, unsupported scores and estimates based on fewer than ten effective observations. This threshold does not establish statistical reliability.
 
 For eligible reports, `GET /api/v1/agent/trace/runs/{run_id}/chart` checks run visibility and loads cached candles through the report date. Mismatched prices fall back to the saved scenario bars when available. The chart shows daily or calendar-week bars, volume and non-invalidated zones. Volume comparisons always refer to the report date.

@@ -391,6 +391,28 @@ describe('AgentTracePage', () => {
     })));
   });
 
+  it('loads a report without duplicate lists and requests diagnostics only for its exact run', async () => {
+    mocks.getAccounts.mockResolvedValue({ accounts: [] });
+    const run = { run_id: 'run-one', stockCode: '', message: '历史研究', status: 'success', artifact_dir: '/tmp/run-one' };
+    mocks.listTraceThreads.mockResolvedValue({ threads: [{
+      session_id: 'trace-fast', title: run.message, round_count: 1, latest_status: 'success',
+      last_active: '2026-12-08', latest_run_id: run.run_id, runs: [run],
+    }] });
+    const result = { success: true, session_id: 'trace-fast', content: '本轮完整正文', tool_calls: [], events: [] };
+    mocks.getTraceSession.mockResolvedValue({ ...run, result: { ...result, details_run_id: run.run_id } });
+    mocks.getTraceRun.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ ...run, result });
+    renderPage('/agent-trace/trace-fast');
+    fireEvent.click(await screen.findByRole('button', { name: '阅读完整报告' }));
+    expect(await screen.findByText('本轮完整正文')).toBeInTheDocument();
+    expect(mocks.listTraceSessions).not.toHaveBeenCalled();
+    expect(mocks.getTraceRun).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('链路'));
+    fireEvent.click(await screen.findByRole('button', { name: '重试' }));
+    expect(await screen.findByRole('tabpanel', { name: '链路' })).toBeInTheDocument();
+    expect(mocks.getTraceRun).toHaveBeenCalledWith(run.run_id, false);
+    expect(mocks.getTraceRun).toHaveBeenCalledTimes(2);
+  });
+
   it('ignores a late report after switching sessions without loading the same session twice', async () => {
     mocks.getAccounts.mockResolvedValue({ accounts: [] });
     let finishFirst!: (item: unknown) => void;

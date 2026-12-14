@@ -22,7 +22,7 @@ def normalize_planning_execute_final_content(content: str) -> str:
         payload = parse_internal_report_payload(json_text)
         suffix = normalized[fence_end:].lstrip()
         suffix = re.sub(r"^---\s*", "", suffix).lstrip()
-        if re.search(r"(?m)^#{2,4}\s+\S+", suffix):
+        if re.search(r"(?m)^#{1,6}[ \t]*\S+", suffix):
             return suffix
         if payload is not None:
             return render_internal_report_payload(payload)
@@ -183,7 +183,7 @@ def planning_report_quality_issues(
     """Return presentation and evidence-consistency problems for a report."""
     text = (content or "").strip()
     compact = re.sub(r"\s+", "", text)
-    headings = re.findall(r"(?m)^#{2,4}\s+\S+", text)
+    headings = re.findall(r"(?m)^#{1,6}[ \t]*\S+", text)
     issues: List[str] = []
     if len(compact) < 120:
         issues.append("report_too_short")

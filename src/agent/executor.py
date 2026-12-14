@@ -78,9 +78,11 @@ class _ReportQualityOutcome:
     total_tokens: int = 0
     models_used: List[str] = field(default_factory=list)
     error: Optional[str] = None
+    original_content: str = ""
+    repair_finish_reason: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        payload = {
             "status": self.status,
             "initial_issues": self.initial_issues,
             "final_issues": self.final_issues,
@@ -90,6 +92,13 @@ class _ReportQualityOutcome:
             "final_chars": len(self.content.strip()),
             "error": self.error,
         }
+        # 降级时保留原始正文，便于 Trace 落盘 raw_report.md 与事后复盘。
+        if self.original_content:
+            payload["original_content"] = self.original_content
+        if self.repair_finish_reason:
+            payload["repair_finish_reason"] = self.repair_finish_reason
+        return payload
+
 
 
 def _signal_trade_plan_prompt(context: Optional[Dict[str, Any]]) -> str:
@@ -1378,6 +1387,7 @@ def _ensure_planning_report_quality(
     repair_error = None
     repair_tokens = 0
     repair_models: List[str] = []
+    repair_finish_reason: Optional[str] = None
     try:
         response = llm_adapter.call_text(
             [
@@ -1405,6 +1415,7 @@ def _ensure_planning_report_quality(
         repair_tokens = int((response.usage or {}).get("total_tokens") or 0)
         if isinstance(response.model, str) and response.model:
             repair_models.append(response.model)
+        repair_finish_reason = getattr(response, "finish_reason", None)
         repaired = _normalize_planning_execute_final_content(response.content or "").strip()
         final_issues = _planning_report_quality_issues(
             repaired,
@@ -1428,8 +1439,62 @@ def _ensure_planning_report_quality(
                 original_chars=original_chars,
                 total_tokens=repair_tokens,
                 models_used=repair_models,
+                repair_finish_reason=repair_finish_reason,
             )
         repair_error = ",".join(final_issues)
+        # 修复稿被 max_tokens 截断时，长版重写几乎必然再次超限；改用精简版重试一次。
+        if repair_finish_reason in {"length", "max_tokens"}:
+            concise = llm_adapter.call_text(
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            "你是股票分析报告修复器。只输出 Markdown 报告正文，"
+                            "不要复述原始回复，不要解释过程，每节不超过 200 字。"
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": _build_concise_report_repair_prompt(
+                            original_task=original_task,
+                            evidence=evidence,
+                            report_language=report_language,
+                        ),
+                    },
+                ],
+                temperature=0.1,
+                max_tokens=3000,
+                timeout=timeout_seconds,
+            )
+            repair_tokens += int((concise.usage or {}).get("total_tokens") or 0)
+            if isinstance(concise.model, str) and concise.model:
+                repair_models.append(concise.model)
+            concise_content = _normalize_planning_execute_final_content(concise.content or "").strip()
+            concise_issues = _planning_report_quality_issues(
+                concise_content,
+                report_language=report_language,
+                tool_calls=tool_calls,
+            )
+            if not concise_issues:
+                _emit_report_quality_event(
+                    progress_callback,
+                    "report_quality_repaired",
+                    issues=[],
+                    message="主报告精简修复通过完整度校验。",
+                )
+                return _ReportQualityOutcome(
+                    content=concise_content,
+                    status="repaired",
+                    initial_issues=initial_issues,
+                    final_issues=[],
+                    repair_attempted=True,
+                    source="model_retry_concise",
+                    original_chars=original_chars,
+                    total_tokens=repair_tokens,
+                    models_used=repair_models,
+                    repair_finish_reason=repair_finish_reason,
+                )
+            repair_error = f"{repair_error};concise:{','.join(concise_issues)}"
     except Exception as exc:
         repair_error = str(exc)
 
@@ -1460,6 +1525,8 @@ def _ensure_planning_report_quality(
         total_tokens=repair_tokens,
         models_used=repair_models,
         error=repair_error,
+        original_content=content,
+        repair_finish_reason=repair_finish_reason,
     )
 
 
@@ -1525,6 +1592,56 @@ def _build_report_repair_prompt(
 """
 
 
+def _build_concise_report_repair_prompt(
+    *,
+    original_task: str,
+    evidence: List[Dict[str, Any]],
+    report_language: str,
+) -> str:
+    """修复稿被截断后的兜底提示：只要求五个必备章节，避免再次超 token。"""
+    evidence_lines = [
+        f"- {item.get('tool') or 'unknown'}: {'证据可用' if item.get('success') else '失败或部分可用'}"
+        for item in evidence
+    ] or ["- 当前没有可审计的工具证据。"]
+    if report_language == "en":
+        return "\n".join([
+            "Rewrite a concise stock analysis report that MUST contain exactly these H2 headings:",
+            "## Final Decision / ## Multi-Dimensional Evidence / ## Trade Plan /",
+            "## Strategy 4 / Chan Deterministic Score / ## Risks And Missing Evidence",
+            "",
+            f"Task: {original_task}",
+            "",
+            "Tool evidence:",
+            *evidence_lines,
+            "",
+            "Keep each section under 200 characters. Do not invent prices, scores or missing data.",
+        ])
+    return "\n".join([
+        "重写一份精简股票分析报告，必须且只包含以下五个二级标题：",
+        "## 最终结论 / ## 多维证据 / ## 交易计划 / ## 策略 4 / 缠论确定性评分 / ## 风险与缺失",
+        "",
+        f"用户任务：{original_task}",
+        "",
+        "工具证据：",
+        *evidence_lines,
+        "",
+        "每节不超过 200 字；不得编造价格、评分或缺失数据。",
+    ])
+
+
+_RAW_REPORT_EXCERPT_CHARS = 1200
+
+
+def _raw_report_excerpt(content: str) -> str:
+    """模型原稿被清洗为空时保留可读片段，避免降级报告的「原始结论」完全空白。"""
+    text = (content or "").strip()
+    if not text:
+        return ""
+    if len(text) > _RAW_REPORT_EXCERPT_CHARS:
+        text = f"{text[:_RAW_REPORT_EXCERPT_CHARS].rstrip()}…"
+    return f"（原始输出未通过结构校验，以下为未清洗原文片段）\n\n{text}"
+
+
 def _build_deterministic_report_fallback(
     *,
     original_content: str,
@@ -1533,6 +1650,8 @@ def _build_deterministic_report_fallback(
 ) -> str:
     evidence = _compact_report_repair_evidence(tool_calls)
     readable_original = _normalize_planning_execute_final_content(original_content).strip()
+    if not readable_original:
+        readable_original = _raw_report_excerpt(original_content)
     if report_language == "en":
         evidence_lines = [
             f"- `{item.get('tool') or 'unknown'}`: {'available' if item.get('success') else 'failed or partial'}"

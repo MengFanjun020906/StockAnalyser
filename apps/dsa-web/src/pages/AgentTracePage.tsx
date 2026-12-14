@@ -281,10 +281,14 @@ const parseOptionalPercent = (value: string): number | undefined => {
   return Math.min(100, Math.max(0, parsed));
 };
 
+const NON_TICKER_WORDS = new Set(['ADR', 'AGENT', 'AI', 'API', 'ATR', 'BOLL', 'BOS', 'CNY', 'CPI', 'CSI',
+  'EMA', 'EPS', 'ESG', 'ETF', 'EXECUTE', 'FED', 'FOF', 'GDR', 'GDP', 'HKEX', 'HKD', 'HSI', 'IPO', 'KDJ',
+  'LLM', 'LOF', 'MA', 'MACD', 'MSCI', 'N', 'OHLCV', 'PB', 'PE', 'PLAN', 'PMI', 'PPI', 'QDII', 'QFII',
+  'REIT', 'ROE', 'RQFII', 'RSI', 'SEC', 'SMA', 'SMC', 'SPAC', 'SSE', 'ST', 'SZSE', 'T', 'USD', 'A']);
+
 const extractStockCodeFromMessage = (message: string): string => {
   const matches = message.match(/(?<![A-Za-z0-9])(?:(?:[Ss][HhZz]|[Bb][Jj])?\d{6}(?:\.(?:[Ss][HhZzSs]|[Bb][Jj]))?|[Hh][Kk]\s?\d{1,5}|\d{1,5}\.[Hh][Kk]|[A-Z]{1,5}(?:\.[A-Z])?)(?![A-Za-z0-9])/g) || [];
-  const reserved = new Set(['AGENT', 'PLAN', 'API', 'LLM', 'AI', 'ETF', 'MACD', 'KDJ', 'RSI', 'ATR',
-    'MA', 'EMA', 'SMA', 'BOLL', 'SMC', 'BOS', 'OHLCV', 'PE', 'PB', 'ROE', 'EPS', 'USD', 'CNY', 'HKD', 'T', 'N', 'A']);
+  const reserved = NON_TICKER_WORDS;
   const normalize = (value: string) => {
     const text = value.toUpperCase().replace(/\s/g, '');
     const hk = /^(?:HK(\d{1,5})|(\d{1,5})\.HK)$/.exec(text);
@@ -297,8 +301,7 @@ const extractStockCodeFromMessage = (message: string): string => {
 const shouldSendStockCode = (message: string, stockCode: string): boolean => {
   const code = stockCode.trim();
   if (!code) return false;
-  const reserved = new Set(['AGENT', 'PLAN', 'API', 'LLM', 'AI', 'ETF', 'MACD', 'KDJ', 'RSI', 'ATR',
-    'MA', 'EMA', 'SMA', 'BOLL', 'SMC', 'BOS', 'OHLCV', 'PE', 'PB', 'ROE', 'EPS', 'USD', 'CNY', 'HKD', 'T', 'N', 'A']);
+  const reserved = NON_TICKER_WORDS;
   const normalize = (value: string) => {
     const text = value.toUpperCase().replace(/\s/g, '');
     const hk = /^(?:HK(\d{1,5})|(\d{1,5})\.HK)$/.exec(text);
@@ -641,12 +644,13 @@ const compactTraceHistoryItem = (item: TraceHistoryItem): TraceHistoryItem => {
         position_count: result.context_summary.position_count,
         investor: asRecord(result.context_summary.investor),
       } : null,
-      report_quality: asRecord(result.report_quality) || null,
+      report_quality: result.report_quality ? { status: result.report_quality.status,
+        review_status: result.report_quality.review_status, review_missing: result.report_quality.review_missing } : null,
       debate: null,
       stock_selection: compactStockSelection,
       risk_gate: null,
-      llm_telemetry: asRecord(result.llm_telemetry) || null,
-      judge_sanity: asRecord(result.judge_sanity) || null,
+      llm_telemetry: null,
+      judge_sanity: null,
       artifact_dir: result.artifact_dir || null,
       runtime_config: result.runtime_config || null,
     },
@@ -2564,7 +2568,9 @@ const AgentTracePage: React.FC = () => {
   const [traceStatus, setTraceStatus] = useState<TraceStatus>('idle');
   const [activeStep, setActiveStep] = useState('L1');
   const [statusMessage, setStatusMessage] = useState('等待运行');
-  const [historyItems, setHistoryItems] = useState<TraceHistoryItem[]>([]);
+  const [historyItems, setHistoryItems] = useState<TraceHistoryItem[]>(loadTraceHistory);
+  const historyIndex = useRef(historyItems);
+  useEffect(() => { historyIndex.current = historyItems; }, [historyItems]);
   const [threads, setThreads] = useState<AgentTraceThread[]>([]);
   const [threadRuns, setThreadRuns] = useState<AgentTraceThreadRun[]>([]);
   const [activeRunId, setActiveRunId] = useState('');
@@ -2585,6 +2591,23 @@ const AgentTracePage: React.FC = () => {
   const historyRequest = useRef(0);
   const selectedHistoryRoute = useRef('');
   const loadingHistory = traceStatus === 'loading';
+  const detailsId = result?.details_run_id;
+  const needsDetails = Boolean(detailsId && !loadingHistory && (activeTab === 'chain' || activeTab === 'observability'));
+  const [detailsFailure, setDetailsFailure] = useState('');
+  const [detailsRetry, setDetailsRetry] = useState(0);
+  useEffect(() => {
+    if (!detailsId || !needsDetails) return;
+    let active = true;
+    setDetailsFailure('');
+    agentApi.getTraceRun(detailsId, false).then(item => {
+      if (!active) return;
+      if (item.run_id !== detailsId || item.result.details_run_id) throw new Error('Trace run mismatch');
+      setResult(current => current?.details_run_id === detailsId
+        ? { ...item.result, runtime_config: current.runtime_config || item.result.runtime_config }
+        : current);
+    }).catch(() => { if (active) setDetailsFailure(detailsId); });
+    return () => { active = false; };
+  }, [detailsId, needsDetails, detailsRetry]);
   const runtimeConfigRef = useRef<Record<string, unknown> | null>(null);
   const activeRunMetaRef = useRef<{
     message: string;
@@ -2645,20 +2668,22 @@ const AgentTracePage: React.FC = () => {
   }, []);
 
   const refreshTraceThreads = useCallback(async () => {
-    if (typeof agentApi.listTraceThreads !== 'function') return;
+    if (typeof agentApi.listTraceThreads !== 'function') return false;
     try {
       const response = await agentApi.listTraceThreads(TRACE_HISTORY_LIMIT);
       setThreads(Array.isArray(response?.threads) ? response.threads : []);
+      return Boolean(response?.threads?.length);
     } catch {
       // Thread grouping is an enhancement; keep the local index when it is unavailable.
+      return false;
     }
   }, []);
 
   useEffect(() => {
-    setHistoryItems(loadTraceHistory());
-    void refreshTraceThreads();
     let alive = true;
-    agentApi.listTraceSessions(TRACE_HISTORY_LIMIT)
+    refreshTraceThreads().then(hasThreads => {
+      if (!alive || hasThreads) return;
+      return agentApi.listTraceSessions(TRACE_HISTORY_LIMIT)
       .then((response) => {
         if (!alive) return;
         const serverItems = Array.isArray(response?.sessions) ? response.sessions : [];
@@ -2671,6 +2696,7 @@ const AgentTracePage: React.FC = () => {
       .catch(() => {
         // Server history is a recovery path; keep the local index if it is unavailable.
       });
+    });
     return () => { alive = false; };
   }, [refreshTraceThreads]);
 
@@ -2690,7 +2716,7 @@ const AgentTracePage: React.FC = () => {
     }
     if (activeRunSessionIdRef.current === sessionId) return;
     setActiveTab('verdict');
-    const historyItem = loadTraceHistory().find((item) => item.id === sessionId || item.result.session_id === sessionId);
+    const historyItem = historyIndex.current.find((item) => item.id === sessionId || item.result.session_id === sessionId);
     if (!historyItem || shouldLoadFullTraceFromBackend(historyItem)) {
       hydrateTraceSessionFromBackend(sessionId, historyItem);
       return;
@@ -3253,7 +3279,9 @@ const AgentTracePage: React.FC = () => {
     if (type === 'done') {
       setTraceStatus(event.success ? 'done' : 'error');
       if (event.success) setActiveTab('verdict');
-      setStatusMessage(event.success ? '分析完成' : String(event.error || '失败'));
+      const review = asRecord(event.report_quality)?.review_status;
+      setStatusMessage(!event.success ? String(event.error || '失败') : review === 'failed'
+        ? '已生成初稿，评审未完成' : review === 'partial' ? '报告已生成，部分研究内容缺失' : '分析完成');
       setError(event.success ? null : getParsedApiError(String(event.error || '失败')));
       const completedRunId = traceRunIdFromArtifactDir(
         typeof event.artifact_dir === 'string' ? event.artifact_dir : '',
@@ -3350,15 +3378,22 @@ const AgentTracePage: React.FC = () => {
   };
 
   const reportQuality = result ? asRecord(result.report_quality) : null;
+  const reviewStatus = reportQuality?.review_status;
+  const reviewMissing = toStringList(reportQuality?.review_missing);
   const chartRun = traceRunIdFromArtifactDir(result?.artifact_dir);
   const report = splitReportContent(result?.content || '');
   const chartIndex = chartRun && result?.success && riskPayload?.trade_plan_result && !stockSelection
-    ? report.main.search(/\n## (?:初步分析|公司与投资逻辑|多维证据|双方分歧与裁决|确定性价格计划)/) : -1;
+    ? report.main.search(/\n## (?:[一二三四五六七八九十]+、)?(?:初步分析|公司与投资逻辑|多维证据|双方分歧与裁决|确定性价格计划|分析计划摘要|取证证据摘要|关键证据|初步判断|入场决策表格)/) : -1;
   const finalReportContent = result ? (
     <div className="space-y-3">
       {result.error ? (
         <div className="rounded-lg bg-danger/10 p-3 text-sm text-danger">{result.error}</div>
       ) : null}
+      {reviewStatus === 'partial' && (
+        <div role="status" className="border-l-2 border-warning bg-warning/10 px-3 py-2 text-xs text-warning">
+          独立评审已返回，以下内容未能验证或未展示：{reviewMissing.join('、')}。
+        </div>
+      )}
       {reportQuality?.status === 'repaired' ? (
         <div className="border-l-2 border-warning bg-warning/10 px-3 py-2 text-xs text-warning">
           主报告首次输出不完整，系统已自动修复并通过完整度校验。
@@ -3486,7 +3521,7 @@ const AgentTracePage: React.FC = () => {
 
   const tabItems: TabItem<TraceTab>[] = [
     { value: 'verdict', label: '结论' },
-    { value: 'chain', label: '链路', meta: traceSteps.length ? `${completedStepCount}/${traceSteps.length}` : undefined },
+    { value: 'chain', label: '链路', meta: !detailsId && traceSteps.length ? `${completedStepCount}/${traceSteps.length}` : undefined },
     { value: 'score', label: '评分', meta: compositeScore != null ? compositeScore.toFixed(1) : undefined },
     { value: 'report', label: '报告' },
     { value: 'observability', label: '可观测' },
@@ -3919,7 +3954,7 @@ const AgentTracePage: React.FC = () => {
                     debate={debate}
                     compositeVerdict={compositeVerdict}
                     riskPayload={riskPayload}
-                    l1Narrative={buildL1Narrative(result, stockSelection)}
+                    l1Narrative={detailsId && stockSelection ? '打开链路查看候选来源及逐股证据。' : buildL1Narrative(result, stockSelection)}
                     riskNarrative={buildL5Narrative(riskPayload, running)}
                     failedToolCount={failedToolCount}
                     routeLabel={resolvedRoute ? traceRouteLabel(resolvedRoute, resolvedIntent) : undefined}
@@ -3930,7 +3965,12 @@ const AgentTracePage: React.FC = () => {
                   />
                 </div>
 
-                <div role="tabpanel" aria-label="链路" className={panelClass('chain')}>
+                {needsDetails && <div role="status" className="py-4 text-sm text-secondary-text">
+                  {detailsFailure === detailsId ? <>读取详细记录失败。
+                    <button type="button" className="text-primary" onClick={() => setDetailsRetry(n => n + 1)}>重试</button>
+                  </> : '正在读取本轮详细记录…'}
+                </div>}
+                {!detailsId && <div role="tabpanel" aria-label="链路" className={panelClass('chain')}>
                   <div className="grid gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
                     <TraceStepNav steps={navSteps} activeKey={activeStep} onSelect={setActiveStep} />
                     <section className="min-w-0 rounded-xl border border-border bg-card p-5">
@@ -3950,21 +3990,21 @@ const AgentTracePage: React.FC = () => {
                       ))}
                     </section>
                   </div>
-                </div>
+                </div>}
 
-                <div role="tabpanel" aria-label="评分" className={panelClass('score')}>
+                {(!detailsId || activeTab === 'score') && <div role="tabpanel" aria-label="评分" className={panelClass('score')}>
                   <div className="rounded-xl border border-border bg-card p-5">
                     <TimelineStep label="S4" title="确定性评分" status={scoreStatus} narrative={scoreNarrative} defaultOpen={true} isLast={true}>
                       <CompositeScoreDetail compositeVerdict={compositeVerdict} />
                     </TimelineStep>
                   </div>
-                </div>
+                </div>}
 
-                <div role="tabpanel" aria-label="报告" className={panelClass('report')}>
+                {(!detailsId || activeTab === 'report') && <div role="tabpanel" aria-label="报告" className={panelClass('report')}>
                   {finalReportContent}
-                </div>
+                </div>}
 
-                <div role="tabpanel" aria-label="可观测" className={cn(panelClass('observability'), 'space-y-4')}>
+                {!detailsId && <div role="tabpanel" aria-label="可观测" className={cn(panelClass('observability'), 'space-y-4')}>
                   <div className="rounded-xl border border-border bg-card p-5">
                     <h3 className="text-[15px] font-semibold text-foreground">可观测性</h3>
                     <p className="mt-1 text-[13px] leading-6 text-secondary-text">{buildObservabilityNarrative(llmTelemetry, judgeSanity)}</p>
@@ -3980,7 +4020,9 @@ const AgentTracePage: React.FC = () => {
                         { label: '模式', value: <span className="font-normal">{result.mode || '--'}</span> },
                         { label: '步骤 / Token', value: formatCount(result.total_steps) + ' / ' + formatCount(result.total_tokens) },
                         { label: '工具调用', value: result.tool_calls.length + ' 次 · 失败 ' + failedToolCount, tone: failedToolCount ? 'danger' : 'default' },
-                        { label: '报告质量', value: <span className="font-normal">{String(asRecord(result.report_quality)?.status || '--')}</span> },
+                        { label: '报告质量', value: <span className="font-normal">{reviewStatus === 'failed' ? '独立评审未完成'
+                          : reviewStatus === 'partial' ? '部分内容缺失' : reviewStatus === 'complete' ? '评审内容齐全'
+                            : String(reportQuality?.status || '--')}</span> },
                         {
                           label: 'Trace 落盘',
                           value: <span className="break-all font-mono text-[11px] font-normal text-secondary-text">{result.artifact_dir || '等待 Trace 完成后落盘'}</span>,
@@ -3988,7 +4030,7 @@ const AgentTracePage: React.FC = () => {
                       ]}
                     />
                   </div>
-                </div>
+                </div>}
               </div>
             </section>
           ) : (

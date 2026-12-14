@@ -310,6 +310,24 @@ def test_debate_judge_receives_compact_deterministic_price_scenarios():
     assert adapter.call_text.call_args_list[2].kwargs["disable_thinking"] is True
 
 
+def test_opposing_truncation_can_recover_before_judge():
+    adapter = MagicMock()
+    adapter.call_text.side_effect = [
+        LLMResponse(content='{"direction":"bullish","action":"wait","summary":"主方"}'),
+        LLMResponse(content='{"direction":"bearish","summary":"截断', finish_reason="length"),
+        LLMResponse(content='{"direction":"bearish","action":"reject","summary":"反证"}'),
+        LLMResponse(content='{"winner":"opposing","final_action":"reject","decision_summary":"裁决"}'),
+    ]
+    result = run_adversarial_debate(
+        task="分析个股", primary_report="观察", planner={"intent": "entry_analysis"},
+        agent_user_context=AgentUserContext(report=ReportContext(
+            analysis_mode="planning_execute", intent="entry_analysis", primary_symbol="600519",
+            target_symbols=["600519"])), tool_calls=_tool_calls(), llm_adapter=adapter,
+    )
+    assert result.success and result.debug_outputs["opposing_recovered_after_retry"]
+    assert result.opposing_thesis["summary"] == "反证" and adapter.call_text.call_count == 4
+
+
 def test_debate_retries_once_when_judge_json_is_truncated():
     context = AgentUserContext(
         report=ReportContext(
@@ -349,7 +367,7 @@ def test_debate_retries_once_when_judge_json_is_truncated():
     assert result.debug_outputs["judge_recovered_from_truncation"] is True
     assert result.judge_decision["decision_summary"] == "等待确认"
     assert adapter.call_text.call_count == 4
-    assert adapter.call_text.call_args_list[3].kwargs["max_tokens"] == 1400
+    assert adapter.call_text.call_args_list[3].kwargs["max_tokens"] == 2400
     assert adapter.call_text.call_args_list[3].kwargs["disable_thinking"] is True
     retry_prompt = adapter.call_text.call_args_list[3].args[0][1]["content"]
     assert "只输出下面 schema" in retry_prompt

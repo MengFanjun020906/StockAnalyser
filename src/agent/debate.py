@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-from src.agent.llm_adapter import LLMResponse, LLMToolAdapter
 from src.agent.llm_telemetry import llm_telemetry_scope
 from src.schemas.agent_context import AgentUserContext
+
+if TYPE_CHECKING:
+    from src.agent.llm_adapter import LLMResponse, LLMToolAdapter
 
 
 STANCE_BY_INTENT = {
@@ -120,6 +122,12 @@ def run_adversarial_debate(
         intent=intent,
         deterministic_price_plan=deterministic_price_plan,
     )
+    return _review_evidence_bundle(bundle, primary_report, llm_adapter, timeout_seconds, progress_callback)
+
+
+def _review_evidence_bundle(bundle, primary_report, llm_adapter, timeout_seconds=None, progress_callback=None):
+    """Review one frozen evidence set without running tools or publishing a signal."""
+    intent = bundle["intent"]
     result = DebateResult(enabled=True, intent=intent)
     result.debug_outputs = {
         "primary_report_raw": primary_report,
@@ -137,14 +145,28 @@ def run_adversarial_debate(
             _build_primary_prompt(bundle),
             timeout_seconds=timeout_seconds,
             stage="debate_primary",
+            disable_thinking=True,
         )
         _accumulate_usage(result, primary_response)
         result.debug_outputs["primary_thesis_raw"] = primary_response.content or ""
+        result.debug_outputs["primary_diagnostics"] = _response_diagnostics(primary_response)
         primary_parse = _parse_or_fallback(
             primary_response.content,
             _fallback_primary(bundle),
             stage="primary_thesis",
         )
+        if primary_parse.parse_error and _looks_truncated(primary_response):
+            retry = _call_role_json(
+                llm_adapter, _build_primary_prompt(bundle)
+                + "\n上次输出被截断。重写为完整对象，总长不超过800字，每项限一句，保留来源引用。",
+                timeout_seconds=timeout_seconds, stage="debate_primary_retry",
+                max_tokens=2200, disable_thinking=True,
+            )
+            _accumulate_usage(result, retry)
+            result.debug_outputs["primary_retry_raw"] = retry.content or ""
+            result.debug_outputs["primary_retry_diagnostics"] = _response_diagnostics(retry)
+            primary_parse = _parse_or_fallback(retry.content, _fallback_primary(bundle), stage="primary_thesis")
+            result.debug_outputs["primary_recovered_after_retry"] = not primary_parse.parse_error
         if primary_parse.parse_error:
             result.debug_outputs["primary_thesis_parse_error"] = primary_parse.parse_error
         result.primary_thesis = _normalize_thesis(primary_parse.payload, role="primary")
@@ -160,7 +182,7 @@ def run_adversarial_debate(
             "debate_primary_done",
             intent=intent,
             primary_thesis=result.primary_thesis,
-            raw_output=result.debug_outputs["primary_thesis_raw"],
+            raw_output=result.debug_outputs.get("primary_retry_raw", result.debug_outputs["primary_thesis_raw"]),
         )
 
         opposing_response = _call_role_json(
@@ -168,14 +190,32 @@ def run_adversarial_debate(
             _build_opposing_prompt(bundle, result.primary_thesis),
             timeout_seconds=timeout_seconds,
             stage="debate_opposing",
+            disable_thinking=True,
         )
         _accumulate_usage(result, opposing_response)
         result.debug_outputs["opposing_thesis_raw"] = opposing_response.content or ""
+        result.debug_outputs["opposing_diagnostics"] = _response_diagnostics(opposing_response)
         opposing_parse = _parse_or_fallback(
             opposing_response.content,
             _fallback_opposing(bundle),
             stage="opposing_thesis",
         )
+        if opposing_parse.parse_error and _looks_truncated(opposing_response):
+            retry = _call_role_json(
+                llm_adapter,
+                _build_opposing_prompt(bundle, result.primary_thesis)
+                + "\n上次回答被截断。重新生成完整对象，不要续写。总长度不超过700字，"
+                  "每项只写一条关键反证，理由限40字。不要复述证据包。",
+                timeout_seconds=timeout_seconds, stage="debate_opposing_retry",
+                max_tokens=1800, disable_thinking=True,
+            )
+            _accumulate_usage(result, retry)
+            result.debug_outputs["opposing_retry_raw"] = retry.content or ""
+            result.debug_outputs["opposing_retry_diagnostics"] = _response_diagnostics(retry)
+            opposing_parse = _parse_or_fallback(
+                retry.content, _fallback_opposing(bundle), stage="opposing_thesis",
+            )
+            result.debug_outputs["opposing_recovered_after_retry"] = not opposing_parse.parse_error
         if opposing_parse.parse_error:
             result.debug_outputs["opposing_thesis_parse_error"] = opposing_parse.parse_error
         result.opposing_thesis = _normalize_thesis(opposing_parse.payload, role="opposing")
@@ -190,7 +230,7 @@ def run_adversarial_debate(
             "debate_opposing_done",
             intent=intent,
             opposing_thesis=result.opposing_thesis,
-            raw_output=result.debug_outputs["opposing_thesis_raw"],
+            raw_output=result.debug_outputs.get("opposing_retry_raw", result.debug_outputs["opposing_thesis_raw"]),
         )
 
         judge_response = _call_role_json(
@@ -198,7 +238,7 @@ def run_adversarial_debate(
             _build_judge_prompt(bundle, result.primary_thesis, result.opposing_thesis),
             timeout_seconds=timeout_seconds,
             stage="debate_judge",
-            max_tokens=1800,
+            max_tokens=3200,
             disable_thinking=True,
         )
         _accumulate_usage(result, judge_response)
@@ -229,7 +269,7 @@ def run_adversarial_debate(
                 ),
                 timeout_seconds=timeout_seconds,
                 stage="debate_judge_retry",
-                max_tokens=1400,
+                max_tokens=2400,
                 disable_thinking=True,
             )
             _accumulate_usage(result, retry_response)
@@ -514,6 +554,7 @@ def _build_primary_prompt(bundle: Dict[str, Any]) -> str:
     contract = bundle["stance_contract"]["primary"]
     return f"""基于同一份证据包生成主观点 Thesis。
 用中文说明支持建议的关键事实、比较基准和推论，注明最可能推翻主张的可核验条件。指标用中文，不抄内部字段。
+经营分析每项限90字，保留来源、日期和未核实说明。每个维度只写一条证据，整个对象不超过1300字。
 
 立场要求：{contract}
 
@@ -552,6 +593,7 @@ def _build_opposing_prompt(bundle: Dict[str, Any], primary: Dict[str, Any]) -> s
 反方立场要求：{contract}
 
 限制：
+- 只输出一个完整对象，每个维度一条证据，每条不超过60字，总长度不超过1100字。不要抄写主方全文。
 - 不能编造任何新数据。
 - 不能另行调用工具。
 - 必须直接挑战主观点的证据质量、账户风险、时效性和失效条件。
@@ -713,6 +755,8 @@ def _build_judge_retry_prompt(
   "winner": "primary|opposing|no_trade|insufficient_data",
   "final_action": "hold|add|reduce|take_profit|stop_loss|open|wait|reject|monitor|insufficient_data",
   "decision_summary": "一句话",
+  "dispute": "可检验的分歧",
+  "scenarios": {{"improve":"修复信号","range":"继续观察条件","weaken":"失效信号"}},
   "reason": "用中文解释哪条证据解决了双方分歧",
   "accepted_arguments": ["采纳依据"],
   "rejected_arguments": ["不采纳的理由"],

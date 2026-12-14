@@ -21,7 +21,7 @@ from pydantic import AliasChoices, BaseModel, Field
 
 from api.deps import require_actor
 from src.config import get_config
-from src.agent.reader_report import render_reader_report
+from src.agent.reader_report import reader_quality, render_reader_report
 from src.agent.llm_runtime import UserLLMKeyRequired, llm_runtime_scope, resolve_user_llm_runtime
 from src.agent.candidate_experts_v2.seed_facts import compact_seed_fact_packets_for_model
 from src.agent.llm_telemetry import llm_telemetry_scope
@@ -63,6 +63,15 @@ TOOL_DISPLAY_NAMES: Dict[str, str] = {
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# 看起来像股票代码、但实际是市场概念/指标/交易所缩写的词，避免被误解析成标的。
+_NON_TICKER_UPPERCASE_WORDS = {
+    "A", "ADR", "AGENT", "AI", "API", "ATR", "BOLL", "BOS", "CNY", "CPI", "CSI",
+    "EMA", "EPS", "ESG", "ETF", "EXECUTE", "FED", "FOF", "GDR", "GDP", "HKEX",
+    "HKD", "HSI", "IPO", "KDJ", "LLM", "LOF", "MA", "MACD", "MSCI", "N",
+    "OHLCV", "PB", "PE", "PLAN", "PMI", "PPI", "QDII", "QFII", "REIT", "ROE",
+    "RQFII", "RSI", "SEC", "SMA", "SMC", "SPAC", "SSE", "ST", "SZSE", "T", "USD",
+}
 
 
 class TraceIntentResolution(TypedDict, total=False):
@@ -180,9 +189,7 @@ def _trace_message_symbols(message: str) -> List[str]:
         r"(?i:(?:SH|SZ|BJ)?\d{6}(?:\.(?:SH|SZ|BJ|SS))?|HK\s?\d{1,5}|\d{1,5}\.HK)"
         r"|[A-Z]{1,5}(?:\.[A-Z])?)(?![A-Za-z0-9])"
     )
-    reserved = {"AGENT", "PLAN", "API", "LLM", "AI", "ETF", "MACD", "KDJ", "RSI", "ATR",
-                "MA", "EMA", "SMA", "BOLL", "SMC", "BOS", "OHLCV", "PE", "PB", "ROE", "EPS",
-                "USD", "CNY", "HKD", "T", "N", "A"}
+    reserved = _NON_TICKER_UPPERCASE_WORDS
     return list(dict.fromkeys(
         canonical_stock_code(normalize_stock_code(match.group(0).replace(" ", "")))
         for match in re.finditer(pattern, message or "")
@@ -206,6 +213,10 @@ def _trace_target_conflict(message: str, stock_code: Any) -> Optional[Dict[str, 
 def _stored_trace_target_conflict(path: Path) -> Optional[Dict[str, Any]]:
     request = _read_trace_json_file(path / "request.json", {}) or {}
     context = _read_trace_json_file(path / "context.json", {}) or {}
+    return _trace_payload_conflict(request, context)
+
+
+def _trace_payload_conflict(request, context) -> Optional[Dict[str, Any]]:
     user = context.get("agent_user_context") or {}
     report = user.get("report") or {}
     message = str(request.get("message") or report.get("user_prompt") or "")
@@ -273,15 +284,13 @@ def _infer_stock_code_from_message(message: str) -> str:
         r"\b([A-Z]{1,5}(?:\.[A-Z])?)\b",
     ]
     for pattern in patterns:
-        match = re.search(pattern, message.strip(), flags=re.IGNORECASE)
-        if not match:
-            continue
-        value = match.group(0).strip().upper().replace(" ", "")
-        if value in {"AGENT", "PLAN", "EXECUTE", "API", "LLM"}:
-            continue
-        if value.endswith(".HK") and value[:5].isdigit():
-            return "HK" + value[:5]
-        return value
+        for match in re.finditer(pattern, message.strip(), flags=re.IGNORECASE):
+            value = match.group(0).strip().upper().replace(" ", "")
+            if value in _NON_TICKER_UPPERCASE_WORDS:
+                continue
+            if value.endswith(".HK") and value[:5].isdigit():
+                return "HK" + value[:5]
+            return value
     return ""
 
 
@@ -1233,6 +1242,8 @@ def _quarantine_legacy_debate_parse_failure(payload: Any) -> Any:
             str(value).strip()
             for key, value in debug_outputs.items()
             if str(key).endswith("_parse_error") and str(value).strip()
+            and not (key == "judge_initial_parse_error" and debug_outputs.get("judge_recovered_after_retry") is True
+                     and payload.get("judge_decision"))
         ),
         "",
     )
@@ -1272,17 +1283,19 @@ def _refresh_trace_debate_presentation(content: str, debate: Any) -> str:
     return text.strip()
 
 
-def _trace_history_item_from_artifact(session_id: str, path: Path) -> Dict[str, Any]:
+def _trace_history_item_from_artifact(session_id: str, path: Path, *, overview: bool = False) -> Dict[str, Any]:
     summary = _read_trace_json_file(path / "summary.json", {}) or {}
     request_payload = _read_trace_json_file(path / "request.json", {}) or {}
     context_payload = _read_trace_json_file(path / "context.json", {}) or {}
-    target_conflict = _stored_trace_target_conflict(path)
+    target_conflict = _trace_payload_conflict(request_payload, context_payload)
     planner = _read_trace_json_file(path / "planner.json", None)
     tool_calls = _normalize_tool_calls_status(_read_trace_json_file(path / "tool_calls.json", []) or [])
-    dimension_evidence = _read_trace_json_file(path / "dimensions.json", None)
+    dimension_evidence = None if overview else _read_trace_json_file(path / "dimensions.json", None)
     if not isinstance(dimension_evidence, dict):
         dimension_evidence = (summary.get("dimension_evidence") if isinstance(summary, dict) else None)
-    if not isinstance(dimension_evidence, dict):
+    if overview:
+        dimension_evidence = None
+    elif not isinstance(dimension_evidence, dict):
         from src.agent.dimension_evidence import build_dimension_evidence_summary
 
         dimension_evidence = build_dimension_evidence_summary(tool_calls)
@@ -1333,7 +1346,7 @@ def _trace_history_item_from_artifact(session_id: str, path: Path) -> Dict[str, 
         from src.agent.report_presentation import normalize_planning_execute_final_content
 
         final_content = normalize_planning_execute_final_content(final_content)
-    stock_selection = _read_trace_json_file(path / "stock_selection.json", None)
+    stock_selection = None if overview else _read_trace_json_file(path / "stock_selection.json", None)
     composite_verdict = _read_trace_json_file(
         path / "composite_verdict.json",
         summary.get("composite_verdict"),
@@ -1410,19 +1423,24 @@ def _trace_history_item_from_artifact(session_id: str, path: Path) -> Dict[str, 
         final_content = f"## 分析结果已隔离\n\n{mismatch_message}"
         report_quality = {"status": "target_mismatch", "persisted": False, **target_conflict}
         debate = {"enabled": True, "success": False, "error": "target_symbol_mismatch"}
-    llm_telemetry = _read_trace_json_file(path / "llm_telemetry.json", None) or _build_llm_telemetry_summary(path)
-    judge_sanity = _read_trace_json_file(path / "judge_sanity.json", None) or _build_judge_sanity_summary(stock_selection)
-    events = _read_trace_events(path / "events.ndjson")
+    if overview:
+        llm_telemetry = judge_sanity = None
+        events = []
+    else:
+        llm_telemetry = _read_trace_json_file(path / "llm_telemetry.json", None) or _build_llm_telemetry_summary(path)
+        judge_sanity = _read_trace_json_file(path / "judge_sanity.json", None) or _build_judge_sanity_summary(stock_selection)
+        events = _read_trace_events(path / "events.ndjson")
     agent_user_context = context_payload.get("agent_user_context") if isinstance(context_payload, dict) else None
     context_summary = (
         summary.get("context_summary")
         or (context_payload.get("context_summary") if isinstance(context_payload, dict) else None)
     )
+    reader_content = render_reader_report(final_content, debate, request_payload.get("stock_name"),
+                                          request_payload.get("report_language", "zh"))
     result = {
         "success": bool(summary.get("success")) and not target_conflict,
         "session_id": session_id,
-        "content": render_reader_report(final_content, debate, request_payload.get("stock_name"),
-                                        request_payload.get("report_language", "zh")),
+        "content": reader_content,
         "error": mismatch_message if target_conflict else summary.get("error"),
         "total_steps": int(summary.get("total_steps") or len(tool_calls)),
         "total_tokens": int(summary.get("total_tokens") or 0),
@@ -1435,7 +1453,7 @@ def _trace_history_item_from_artifact(session_id: str, path: Path) -> Dict[str, 
         "agent_user_context": agent_user_context,
         "context_summary": context_summary,
         "dimension_evidence": dimension_evidence,
-        "report_quality": report_quality,
+        "report_quality": reader_quality(report_quality, debate, reader_content),
         "debate": debate,
         "stock_selection": stock_selection,
         "composite_verdict": composite_verdict,
@@ -1445,6 +1463,20 @@ def _trace_history_item_from_artifact(session_id: str, path: Path) -> Dict[str, 
         "artifact_dir": str(path),
         "runtime_config": None,
     }
+    if overview:
+        # Preserve validation inputs until the report is rendered. Diagnostics load by exact run id.
+        result["details_run_id"] = path.name
+        result["tool_calls"] = [
+            {key: call[key] for key in ("step", "tool", "success", "duration") if key in call}
+            for call in tool_calls
+        ]
+        result["agent_user_context"] = None
+        if isinstance(debate, dict):
+            result["debate"] = {k: v for k, v in debate.items() if k != "debug_outputs"}
+        if isinstance(result["report_quality"], dict):
+            result["report_quality"].pop("original_content", None)
+        if (path / "stock_selection.json").is_file():
+            result["stock_selection"] = {"enabled": True}
     message = str(request_payload.get("message") or "")
     stock_code = str(target_conflict["expected_symbol"] if target_conflict else request_payload.get("stock_code") or "")
     return {
@@ -1604,7 +1636,7 @@ def _trace_run_summary(path: Path) -> Dict[str, Any]:
     session_id = _trace_session_id_from_artifact_dir(path) or path.name
     summary = _read_trace_json_file(path / "summary.json", {}) or {}
     request_payload = _read_trace_json_file(path / "request.json", {}) or {}
-    target_conflict = _stored_trace_target_conflict(path)
+    target_conflict = _trace_payload_conflict(request_payload, _read_trace_json_file(path / "context.json", {}) or {})
     success = bool(summary.get("success")) and not target_conflict
     expected_symbol = target_conflict["expected_symbol"] if target_conflict else None
     return {
@@ -1629,6 +1661,10 @@ async def list_agent_trace_threads(
     actor = require_actor(http_request)
     safe_limit = max(1, min(int(limit or 20), 50))
     safe_runs = max(1, min(int(runs_per_thread or 30), 100))
+    return await asyncio.to_thread(_trace_thread_index, actor, safe_limit, safe_runs)
+
+
+def _trace_thread_index(actor, safe_limit, safe_runs):
     grouped: Dict[str, List[Path]] = {}
     for path in _trace_artifact_dirs():
         session_id = _trace_session_id_from_artifact_dir(path)
@@ -1639,8 +1675,11 @@ async def list_agent_trace_threads(
         grouped.setdefault(session_id, []).append(path)
 
     threads: List[Dict[str, Any]] = []
-    for session_id, paths in grouped.items():
-        ordered = sorted(paths, key=lambda item: item.name)
+    # Directories are newest-name first. Match the previous last_active ordering
+    # before opening the individual JSON files for the visible page.
+    recent = sorted(grouped.items(), key=lambda item: item[1][0].stat().st_mtime, reverse=True)
+    for session_id, paths in recent[:safe_limit]:
+        ordered = paths[::-1]
         runs = [_trace_run_summary(path) for path in ordered[-safe_runs:]]
         if not runs:
             continue
@@ -1695,13 +1734,13 @@ def get_agent_trace_chart(run_id: str, http_request: Request = None):
 
 
 @router.get("/trace/runs/{run_id}")
-async def get_agent_trace_run(run_id: str, http_request: Request = None):
+async def get_agent_trace_run(run_id: str, http_request: Request = None, overview: bool = False):
     """Load one completed Agent Trace run by its artifact directory name."""
     path = _visible_run_path(run_id, http_request)
     session_id = _trace_session_id_from_artifact_dir(path)
     if not session_id:
         raise HTTPException(status_code=404, detail={"error": "not_found", "message": "Trace run 目录格式无效"})
-    return _trace_history_item_from_artifact(session_id, path)
+    return await asyncio.to_thread(_trace_history_item_from_artifact, session_id, path, overview=overview)
 
 
 @router.delete("/trace/runs/{run_id}")
@@ -1738,7 +1777,7 @@ async def delete_agent_trace_run(run_id: str, http_request: Request = None):
 
 
 @router.get("/trace/sessions/{session_id}")
-async def get_agent_trace_session(session_id: str, http_request: Request = None):
+async def get_agent_trace_session(session_id: str, http_request: Request = None, overview: bool = False):
     """Load a completed Agent Trace from local artifacts by session id."""
     actor = require_actor(http_request)
     normalized = session_id.strip()
@@ -1752,7 +1791,7 @@ async def get_agent_trace_session(session_id: str, http_request: Request = None)
             status_code=404,
             detail={"error": "not_found", "message": f"未找到 Trace session {normalized} 的落盘记录"},
         )
-    return _trace_history_item_from_artifact(normalized, artifact_dir)
+    return await asyncio.to_thread(_trace_history_item_from_artifact, normalized, artifact_dir, overview=overview)
 
 
 def _write_trace_json(path: Path, payload: Any) -> None:
@@ -2839,9 +2878,9 @@ def _trace_market_regime(tool_calls: List[Dict[str, Any]]) -> Optional[Dict[str,
 
 def _coerce_trace_agent_user_context(context: Dict[str, Any]) -> Optional[AgentUserContext]:
     try:
-        from src.agent.executor import _coerce_agent_user_context
-
-        return _coerce_agent_user_context(context.get("agent_user_context"))
+        # History reads only need the schema, not the model execution stack.
+        value = context.get("agent_user_context")
+        return AgentUserContext.model_validate(value) if value is not None else None
     except Exception as exc:
         logger.debug("Agent trace risk gate context coercion failed: %s", exc)
         return None
@@ -3712,6 +3751,10 @@ class TraceArtifactWriter:
         _write_trace_json(self.path / "debate.json", debate)
         report_quality = getattr(result, "report_quality", None) if result is not None else None
         _write_trace_json(self.path / "report_quality.json", report_quality)
+        # 降级时保留模型原始正文，便于事后复盘“原稿到底哪里不合格”。
+        raw_report_content = str((report_quality or {}).get("original_content") or "") if isinstance(report_quality, dict) else ""
+        if raw_report_content:
+            (self.path / "raw_report.md").write_text(raw_report_content, encoding="utf-8")
         payload["report_quality"] = report_quality
         composite_verdict = None
         risk_gate = None
@@ -4227,11 +4270,12 @@ async def run_agent_trace(
     judge_sanity = _read_trace_json_file(artifact_writer.path / "judge_sanity.json", None) or _build_judge_sanity_summary(getattr(result, "stock_selection", None))
     dimension_evidence = _read_trace_json_file(artifact_writer.path / "dimensions.json", None)
 
+    reader_content = render_reader_report(result.content, getattr(result, "debate", None), request.stock_name,
+                                          context.get("report_language", "zh"))
     return AgentTraceRunResponse(
         success=result.success,
         session_id=session_id,
-        content=render_reader_report(result.content, getattr(result, "debate", None), request.stock_name,
-                                     context.get("report_language", "zh")),
+        content=reader_content,
         error=result.error,
         total_steps=result.total_steps,
         total_tokens=result.total_tokens,
@@ -4244,7 +4288,7 @@ async def run_agent_trace(
         agent_user_context=_serialize_agent_user_context(context.get("agent_user_context")),
         context_summary=_build_trace_context_summary(context),
         dimension_evidence=dimension_evidence,
-        report_quality=getattr(result, "report_quality", None),
+        report_quality=reader_quality(getattr(result, "report_quality", None), result.debate, reader_content),
         debate=result.debate,
         stock_selection=getattr(result, "stock_selection", None),
         composite_verdict=composite_verdict,
@@ -4385,12 +4429,13 @@ async def stream_agent_trace(
             llm_telemetry = _read_trace_json_file(artifact_writer.path / "llm_telemetry.json", None) or _build_llm_telemetry_summary(artifact_writer.path)
             judge_sanity = _read_trace_json_file(artifact_writer.path / "judge_sanity.json", None) or _build_judge_sanity_summary(getattr(result, "stock_selection", None))
             dimension_evidence = _read_trace_json_file(artifact_writer.path / "dimensions.json", None)
+            reader_content = render_reader_report(result.content, getattr(result, "debate", None), request.stock_name,
+                                                  context.get("report_language", "zh"))
             put_event({
                 "type": "done",
                 "success": result.success,
                 "session_id": session_id,
-                "content": render_reader_report(result.content, getattr(result, "debate", None), request.stock_name,
-                                                context.get("report_language", "zh")),
+                "content": reader_content,
                 "error": result.error,
                 "total_steps": result.total_steps,
                 "total_tokens": result.total_tokens,
@@ -4403,7 +4448,7 @@ async def stream_agent_trace(
                 "agent_user_context": _serialize_agent_user_context(context.get("agent_user_context")),
                 "context_summary": _build_trace_context_summary(context),
                 "dimension_evidence": dimension_evidence,
-                "report_quality": getattr(result, "report_quality", None),
+                "report_quality": reader_quality(getattr(result, "report_quality", None), result.debate, reader_content),
                 "debate": result.debate,
                 "stock_selection": getattr(result, "stock_selection", None),
                 "composite_verdict": composite_verdict,
