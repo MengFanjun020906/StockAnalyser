@@ -6,8 +6,8 @@
 # 统一走这个脚本可以让日常重建只重跑代码拷贝和前端打包。
 #
 # 用法：
-#   ./docker/build.sh                                  # 默认构建 server
-#   ./docker/build.sh server analyzer sentinel         # 指定服务
+#   ./docker/build.sh                                  # 默认构建 server analyzer sentinel
+#   ./docker/build.sh server                           # 只构建指定服务
 #   DEBIAN_MIRROR=mirrors.aliyun.com \
 #     PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/ ./docker/build.sh
 #   NO_CACHE=1 ./docker/build.sh                       # 依赖或基础镜像变更时一次性全量重建
@@ -20,7 +20,8 @@ PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.org/simple}"
 
 services=("$@")
 if [ ${#services[@]} -eq 0 ]; then
-  services=(server)
+  # server / analyzer / sentinel 共用同一个 Dockerfile，漏建会让定时任务继续跑旧代码。
+  services=(server analyzer sentinel)
 fi
 
 build_args=(

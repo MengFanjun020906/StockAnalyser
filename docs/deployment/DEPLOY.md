@@ -227,7 +227,9 @@ docker compose --env-file .env -f ./docker/docker-compose.yml exec stock-analyze
 docker compose --env-file .env -f ./docker/docker-compose.yml exec stock-analyzer python main.py --no-notify
 ```
 
-`./docker/build.sh` 固定传入 `DEBIAN_MIRROR` / `PIP_INDEX_URL`，保证多次构建的 build-arg 一致，依赖层才能命中 Docker 缓存；国内服务器可这样指定镜像：
+`./docker/build.sh` 默认构建 `server`、`analyzer`、`sentinel` 三个服务；三者共用同一个 Dockerfile，只构建 `server` 会让定时分析和哨兵继续跑旧代码。只需其中某个时可显式传服务名（如 `./docker/build.sh server`）。
+
+脚本固定传入 `DEBIAN_MIRROR` / `PIP_INDEX_URL`，保证多次构建的 build-arg 一致，依赖层才能命中 Docker 缓存；国内服务器可这样指定镜像：
 
 ```bash
 DEBIAN_MIRROR=mirrors.aliyun.com \

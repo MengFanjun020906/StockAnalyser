@@ -178,7 +178,9 @@ docker compose --env-file .env -f ./docker/docker-compose.yml exec stock-analyze
 docker compose --env-file .env -f ./docker/docker-compose.yml exec stock-analyzer python main.py --no-notify
 ```
 
-`./docker/build.sh` pins `DEBIAN_MIRROR` / `PIP_INDEX_URL` so repeated builds keep identical build args and reuse the Docker layer cache. For mainland China servers (or any slow mirror):
+`./docker/build.sh` builds `server`, `analyzer` and `sentinel` by default. All three share the same Dockerfile, so building only `server` leaves scheduled analysis and the sentinel running old code. Pass explicit service names (e.g. `./docker/build.sh server`) when you only need one of them.
+
+The script pins `DEBIAN_MIRROR` / `PIP_INDEX_URL` so repeated builds keep identical build args and reuse the Docker layer cache. For mainland China servers (or any slow mirror):
 
 ```bash
 DEBIAN_MIRROR=mirrors.aliyun.com \
