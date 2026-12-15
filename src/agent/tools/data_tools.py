@@ -4282,16 +4282,21 @@ def _handle_get_eastmoney_cjzc_daily(target_date: str = "", allow_previous: bool
     try:
         requested_target, target, target_date_rule = _resolve_cjzc_effective_target_date(target_date)
     except ValueError as exc:
-        return {"status": "failed", "api_name": "stock_info_cjzc_em", "items": [], "errors": [str(exc)]}
+        return {"status": "failed", "api_name": "stock_news_cjzc_em", "items": [], "errors": [str(exc)]}
 
     try:
         import akshare as ak
 
-        df = ak.stock_info_cjzc_em()
+        # akshare 1.20.41 renamed stock_info_cjzc_em to stock_news_cjzc_em;
+        # keep the old name as a fallback for pinned older versions.
+        fetch_cjzc = getattr(ak, "stock_news_cjzc_em", None) or getattr(ak, "stock_info_cjzc_em", None)
+        if fetch_cjzc is None:
+            raise AttributeError("akshare 缺少 stock_news_cjzc_em / stock_info_cjzc_em")
+        df = fetch_cjzc()
     except Exception as exc:
         return {
             "status": "failed",
-            "api_name": "stock_info_cjzc_em",
+            "api_name": "stock_news_cjzc_em",
             "requested_target_date": requested_target.isoformat(),
             "target_date": target.isoformat(),
             "trade_date": target.isoformat(),
@@ -4323,7 +4328,7 @@ def _handle_get_eastmoney_cjzc_daily(target_date: str = "", allow_previous: bool
     if selected is None:
         return {
             "status": "missing",
-            "api_name": "stock_info_cjzc_em",
+            "api_name": "stock_news_cjzc_em",
             "requested_target_date": requested_target.isoformat(),
             "target_date": target.isoformat(),
             "trade_date": target.isoformat(),
@@ -4374,7 +4379,7 @@ def _handle_get_eastmoney_cjzc_daily(target_date: str = "", allow_previous: bool
         status = "partial"
     return {
         "status": status,
-        "api_name": "stock_info_cjzc_em",
+        "api_name": "stock_news_cjzc_em",
         "requested_target_date": requested_target.isoformat(),
         "target_date": target.isoformat(),
         "trade_date": target.isoformat(),

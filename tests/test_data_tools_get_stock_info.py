@@ -76,6 +76,34 @@ def test_get_eastmoney_cjzc_daily_matches_target_trade_date_not_latest_row():
     assert "get_eastmoney_cjzc_daily" in {tool.name for tool in ALL_DATA_TOOLS}
 
 
+def test_get_eastmoney_cjzc_daily_prefers_renamed_akshare_api():
+    """akshare 1.20.41 renamed the endpoint; the new name must win over the alias."""
+
+    def _legacy_must_not_run():
+        raise AssertionError("stock_info_cjzc_em should not be used when the new name exists")
+
+    fake_ak = types.SimpleNamespace(
+        stock_news_cjzc_em=lambda: pd.DataFrame([
+            {
+                "标题": "东方财富财经早餐 6月2日周二",
+                "摘要": "MLCC 涨价，AI服务器需求提升。",
+                "发布时间": "2026-06-02 06:00:00",
+                "链接": "https://finance.eastmoney.com/a/20260602.html",
+            },
+        ]),
+        stock_info_cjzc_em=_legacy_must_not_run,
+    )
+    with patch.dict(sys.modules, {"akshare": fake_ak}), patch(
+        "src.agent.tools.data_tools._fetch_eastmoney_article_sections",
+        return_value={"status": "missing", "sections": [], "errors": []},
+    ):
+        result = _handle_get_eastmoney_cjzc_daily(target_date="2026-06-02")
+
+    assert result["status"] == "ok"
+    assert result["api_name"] == "stock_news_cjzc_em"
+    assert result["trade_date"] == "2026-06-02"
+
+
 class _FakeResponse:
     def __init__(self, payload=None, text="", content=None, headers=None, status_code=200):
         self._payload = payload

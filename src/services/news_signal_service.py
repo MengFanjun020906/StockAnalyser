@@ -2899,7 +2899,7 @@ def _cjzc_theme_raw_episode(
         "episode_id": _stable_id("raw:cjzc", payload.get("matched_publish_date"), payload.get("link"), payload.get("title"), theme),
         "dedup_key": _stable_id("dedup:cjzc", payload.get("matched_publish_date"), payload.get("link"), theme, evidence),
         "source": "news_theme_daily",
-        "provider": str(payload.get("source") or "akshare:stock_info_cjzc_em"),
+        "provider": str(payload.get("source") or "akshare:stock_news_cjzc_em"),
         "source_id": f"{payload.get('matched_publish_date') or target.isoformat()}:{theme}",
         "url": str(payload.get("link") or ""),
         "title": title,
