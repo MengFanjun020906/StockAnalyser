@@ -26,7 +26,7 @@ def test_build_news_signal_background_tasks_registers_bounded_cls_incremental_po
     service.ingest_cls_incremental.assert_called_once_with(limit=40)
 
 
-def test_cls_incremental_interval_is_clamped_to_five_to_ten_minutes() -> None:
+def test_cls_incremental_interval_is_clamped_to_five_to_sixty_minutes() -> None:
     fast = build_news_signal_background_tasks(SimpleNamespace(
         news_signal_cls_incremental_enabled=True,
         news_signal_cls_incremental_interval_minutes=1,
@@ -34,12 +34,12 @@ def test_cls_incremental_interval_is_clamped_to_five_to_ten_minutes() -> None:
     ))
     slow = build_news_signal_background_tasks(SimpleNamespace(
         news_signal_cls_incremental_enabled=True,
-        news_signal_cls_incremental_interval_minutes=30,
+        news_signal_cls_incremental_interval_minutes=120,
         news_signal_cls_incremental_limit=50,
     ))
 
     assert fast[0]["interval_seconds"] == 5 * 60
-    assert slow[0]["interval_seconds"] == 10 * 60
+    assert slow[0]["interval_seconds"] == 60 * 60
 
 
 def test_build_news_signal_background_tasks_registers_portfolio_anysearch_news() -> None:

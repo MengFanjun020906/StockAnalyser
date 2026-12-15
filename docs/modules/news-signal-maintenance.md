@@ -54,7 +54,7 @@ bash scripts/daily_run.sh
 
 `python main.py --schedule` 会注册每日个股分析/大盘复盘任务，因此不适合只接飞书消息面 webhook 的常驻哨兵。只需要消息面时，使用 `python scripts/run_news_signal_worker.py`；该入口只注册新闻后台任务，不会调用个股分析、市场复盘或报告通知链路。
 
-消息 worker 可注册三个独立后台任务：财联社电报按 5-10 分钟增量入库，真实持仓 AnySearch 消息面按 `NEWS_SIGNAL_PORTFOLIO_ANYSEARCH_INTERVAL_MINUTES` 周期入库，Graphiti outbox 按 `GRAPHITI_OUTBOX_INTERVAL_SECONDS` 分批消费。生产哨兵可将 `GRAPHITI_OUTBOX_INTERVAL_SECONDS=600` 与 10 分钟哨兵周期对齐。财联社电报主源使用 `https://www.cls.cn/v1/roll/get_roll_list` 签名接口，`https://orz.ai/api/v1/dailynews/?platform=cls` 仅作为兜底；高峰期建议保持 `NEWS_SIGNAL_CLS_INCREMENTAL_LIMIT=50` 与 `NEWS_EVENT_SENTINEL_MAX_ITEMS_PER_SOURCE=50`，避免只扫首页少量快讯导致漏抓。关系库写入不等待 Graphiti；episode 超时后进入指数退避，删除任务优先于写入任务。Graphiti embedding 未显式配置且运行环境没有 OpenAI-compatible key 时，worker 使用本地 hash embedding 保底同步，后续配置外部 embedding 后可提升语义检索质量。
+消息 worker 可注册三个独立后台任务：财联社电报按 5-60 分钟增量入库，真实持仓 AnySearch 消息面按 `NEWS_SIGNAL_PORTFOLIO_ANYSEARCH_INTERVAL_MINUTES` 周期入库，Graphiti outbox 按 `GRAPHITI_OUTBOX_INTERVAL_SECONDS` 分批消费。生产哨兵可将 `GRAPHITI_OUTBOX_INTERVAL_SECONDS=600` 与 10 分钟哨兵周期对齐。财联社电报主源使用 `https://www.cls.cn/v1/roll/get_roll_list` 签名接口，`https://orz.ai/api/v1/dailynews/?platform=cls` 仅作为兜底；高峰期建议保持 `NEWS_SIGNAL_CLS_INCREMENTAL_LIMIT=50` 与 `NEWS_EVENT_SENTINEL_MAX_ITEMS_PER_SOURCE=50`，避免只扫首页少量快讯导致漏抓。关系库写入不等待 Graphiti；episode 超时后进入指数退避，删除任务优先于写入任务。Graphiti embedding 未显式配置且运行环境没有 OpenAI-compatible key 时，worker 使用本地 hash embedding 保底同步，后续配置外部 embedding 后可提升语义检索质量。
 
 真实持仓 AnySearch 消息面只读取 active portfolio positions 中 `quantity > 0` 的股票，跨账户按 symbol 去重，每只股票默认请求 5 条搜索结果。入库来源为 `portfolio_anysearch`，只保留公告、业绩、回购、减持、异常波动、风险、重大事项等可行动消息；行情页、公告列表页和泛资讯列表页会被过滤。该任务只产出新闻信号卡片，不生成个股报告或大盘报告。
 
