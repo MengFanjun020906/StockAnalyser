@@ -7908,6 +7908,53 @@ _INTERNAL_FIELD_LABELS = {
     "analyze_trend": "趋势分析",
     "invalidation_level": "失效位",
     "risk_constraints": "风险约束",
+    "account_summary": "账户摘要",
+    "allow_margin": "允许融资",
+    "amplitude_ratio": "振幅比",
+    "bias_ma20": "相对20日均线乖离",
+    "breakdown_accelerating": "破位加速",
+    "data_quality": "数据质量",
+    "days_to_peak": "距峰值天数",
+    "deep_dive_results": "深挖结果",
+    "dip_median": "回撤中位数",
+    "effective_n": "有效样本数",
+    "failure_condition": "失效条件",
+    "fundamental_context": "基本面背景",
+    "ideal_entry_zone": "理想入场区间",
+    "investor_profile": "投资者画像",
+    "macd_area_ratio": "MACD面积比",
+    "main_net_inflow": "主力净流入",
+    "market_regime": "市场状态",
+    "missing_fields": "缺失字段",
+    "negative_score": "负面评分",
+    "news_event": "新闻事件",
+    "p20_return": "20日收益",
+    "p_below_current": "低于现价概率",
+    "pct_pop_then_down": "冲高回落形态",
+    "pop_median": "获利概率中位数",
+    "price_structure": "价格结构",
+    "quote_basis": "行情口径",
+    "range_pct_60": "60日区间涨幅",
+    "risk_level": "风险等级",
+    "rsi_6": "相对强弱指标6",
+    "rsi_12": "相对强弱指标12",
+    "stop_loss": "止损位",
+    "target_1": "第一目标",
+    "theme_mismatch": "主题不匹配",
+    "theme_status": "主题状态",
+    "trend_direction": "趋势方向",
+    "trend_state": "趋势状态",
+    "unrelated_confirmed": "已确认无关",
+    "quality_repair_desk": "质量复核席",
+    "momentum_desk": "动量席",
+    "theme_catalyst_desk": "主题催化席",
+    "early_turn_desk": "早转席",
+    "search_comprehensive_intel": "综合情报检索",
+    "analyze_price_structure": "价格结构分析",
+    "daily_basic": "每日指标",
+    "calculate_ma": "均线计算",
+    "fina_indicator": "财务指标",
+    "moneyflow_dc": "东财资金流",
 }
 
 
@@ -7921,7 +7968,10 @@ def _localize_internal_terms(text: str) -> str:
             _INTERNAL_FIELD_LABELS[raw],
             text,
         )
-    return re.sub(r"([\u4e00-\u9fff])=([^\s，,。；;])", r"\1为\2", text)
+    text = _translate_machine_tokens(text)
+    text = re.sub(r"([\u4e00-\u9fff])=([^\s，,。；;])", r"\1为\2", text)
+    # Chinese labels should not be separated by a stray space left by token swaps.
+    return re.sub(r"(?<=[\u4e00-\u9fff]) +(?=[\u4e00-\u9fff])", "", text)
 
 
 def _translate_machine_tokens(text: str) -> str:
