@@ -1075,6 +1075,8 @@ A: Check if Actions is enabled, and if cron expression is correct (note it's UTC
 
 ### Agent Trace Debug View
 
+For today's industry rankings, Financial Research checks dates in China Standard Time and sorts by percentage change within a single provider's returned sample. It reports missing data instead of substituting older quotes or popularity rankings. Invalid windows and conflicting closes are rejected. Financial comparisons use common reporting periods where possible. Unverified links are removed and flagged.
+
 Automatic routing can send open questions to Financial Research. Both synchronous and streaming requests accept `report_intent=qa` in the default `planning_execute` mode. Explicit stock selection and single-stock tasks retain their specialist flows. Editing a historical question resets its inferred route unless the user chose a mode manually.
 
 Definitions can be answered directly. Other questions use available market, financial, disclosure and public search tools, with at most one follow-up pass and six model steps within existing limits. Research with portfolio positions disables public search. Research skips trade scoring, entry plans and signal writes.

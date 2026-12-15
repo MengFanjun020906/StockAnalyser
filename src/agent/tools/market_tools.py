@@ -15,7 +15,7 @@ import json
 import concurrent.futures
 import time
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock, Thread
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
@@ -355,7 +355,7 @@ def _get_stockapi_sector_rankings_fast(top_n: int) -> tuple:
     return [], [], source_chain or ["stockapi:hotBkJlrDr"], "StockAPI hot sectors rows missing sector names"
 
 
-def _get_eastmoney_industry_rankings_fast(top_n: int) -> tuple:
+def _get_eastmoney_industry_rankings_fast(top_n: int, *, as_of: Optional[str] = None) -> tuple:
     """Fast-path sector rankings from Eastmoney's industry-board quote page API."""
     hosts = (
         "https://push2.eastmoney.com/api/qt/clist/get",
@@ -374,6 +374,9 @@ def _get_eastmoney_industry_rankings_fast(top_n: int) -> tuple:
         "fs": "m:90 t:2 f:!50",
         "fields": "f12,f14,f2,f3,f4,f8,f20,f104,f105,f128,f136",
     }
+    if as_of:
+        params["fields"] += ",f124"
+        params["pz"] = "500"
     headers = {
         "User-Agent": "Mozilla/5.0",
         "Accept": "application/json,text/plain,*/*",
@@ -424,7 +427,20 @@ def _get_eastmoney_industry_rankings_fast(top_n: int) -> tuple:
             name = str(row.get("f14") or "").strip()
             if not name:
                 continue
+            quote_fields = {}
+            if as_of:
+                try:
+                    stamp = datetime.fromtimestamp(int(row["f124"]), tz=timezone(timedelta(hours=8)))
+                except (KeyError, TypeError, ValueError, OSError, OverflowError):
+                    continue
+                if stamp.date().isoformat() != as_of or stamp.weekday() >= 5 or stamp.hour * 60 + stamp.minute < 570:
+                    continue
+                pct = to_float(row.get("f3"))
+                if pct is None or not math.isfinite(pct):
+                    continue
+                quote_fields = {"trade_date": as_of, "quote_time": stamp.isoformat(timespec="seconds")}
             sectors.append({
+                **quote_fields,
                 "name": name,
                 "bk_code": str(row.get("f12") or "").strip(),
                 "latest_price": to_float(row.get("f2")),

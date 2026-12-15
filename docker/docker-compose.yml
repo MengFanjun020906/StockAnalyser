@@ -28,6 +28,8 @@ x-common: &common
     - ../data:/app/data
     - ../logs:/app/logs
     - ../reports:/app/reports
+    # daily_run.sh 的断点标记写入 $REPO_ROOT/.cache，挂载后跨容器重启保留
+    - ../.cache:/app/.cache
     - ../.env:/app/.env
     - ../strategies:/app/strategies:ro
     # 本机已有的第三方能力目录，容器内复用；未初始化子模块时需先 git submodule update

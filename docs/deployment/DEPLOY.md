@@ -193,12 +193,16 @@ Neo4j 图数据不建议跨 embedding 模型迁移：服务器上直接用 SQLit
 确定性边可重放，只有 LLM 抽取的 episode 需要重新入图。
 
 全市场日线、复权因子、财务快照和新闻维护不在 `--schedule` 内，建议宿主机 cron
-在每个交易日收盘后执行（需早于 18:00 的每日分析）：
+在每个交易日收盘后执行，并为上游留出发布时间（当日日线通常 17:00-18:00 才可用）：
 
 ```bash
 # crontab -e
-30 16 * * 1-5 cd /opt/stock-analyzer && docker exec stock-analyzer bash /app/scripts/daily_run.sh >> logs/daily_run.log 2>&1
+# 数据维护 18:00，备份 19:00；每日选股时间由 .env 的 SCHEDULE_TIME 控制，建议次日 08:00
+0 18 * * 1-5 cd /opt/stockanalyser && docker exec stock-analyzer bash /app/scripts/daily_run.sh >> logs/daily_run.log 2>&1
+0 19 * * 1-5 cd /opt/stockanalyser && bash scripts/backup_data.sh >> logs/backup.log 2>&1
 ```
+
+`logs/` 目录必须对执行 cron 的用户可写，否则重定向失败会导致命令不执行。
 
 `daily_run.sh` 幂等且支持断点续跑，覆盖 Sequoia 行情、主库全市场日线、指数基准、
 财务快照、新闻信号和 Seed Pool 质量评估；上游尚未发布当日数据时会告警并在下次运行

@@ -127,6 +127,10 @@ def test_cross_check_uses_common_period_and_ignores_unknown_links():
                           [{"ts_code": "000858.SZ", "end_date": "20260630", "roe": 9}]]]
     table = _profitability_table("对比600519和000858的盈利能力", calls)
     assert "12.00%" in table and "9.00%" in table and "21.00%" not in table
+    calls[0]["result_json"]["items"][1]["roe_waa"] = 11.5
+    calls[1]["result_json"]["items"][0]["roe_waa"] = 8.5
+    weighted = _profitability_table("对比600519和000858的盈利能力", calls)
+    assert "加权平均净资产收益率" in weighted and "11.50%" in weighted and "8.50%" in weighted
     calls.append({"success": True, "result_json": {"items": [{"url": "https://example.com/source"}]}})
     answer = _remove_unverified_urls("https://example.com/source https://example.com/invented", calls)
     assert answer == "https://example.com/source 链接未核实"
@@ -169,3 +173,111 @@ def test_session_memory_obeys_ownership(tmp_path):
     (path / "session_memory.json").write_text('{"question":"private"}')
     assert not agent._load_trace_session_memory("trace-test", actor={"id": 5})
     assert agent._load_trace_session_memory("trace-test", actor={"id": 3})["question"] == "private"
+
+
+@pytest.mark.parametrize("days", [0, 241, -5, 1.5, True])
+def test_never_substitute_a_different_return_window(days):
+    assert "error" in _returns(ToolRegistry(), "600519", days)
+
+
+def test_research_uses_sixth_step_for_final_review_and_keeps_evidence():
+    request = "今日哪些行业领涨？"
+    responses = [
+        LLMResponse(tool_calls=[ToolCall("a", "get_market_indices", {})]),
+        LLMResponse(tool_calls=[ToolCall("b", "get_sector_rankings", {})]),
+        LLMResponse(content="一份没有时点的榜单"),
+        LLMResponse(tool_calls=[ToolCall("c", "get_sector_rankings", {})]),
+        LLMResponse(content="已确认今日行业榜单。"),
+        LLMResponse(content='{"missing":[]}'),
+    ]
+    executor = executor_with(*responses)
+    spec = plan(request)
+    fetch = Mock(side_effect=[{"top_sectors": [{"name": "甲", "trade_date": "20200101"}]},
+                              {"top_sectors": [{"name": "乙", "trade_date": spec["as_of"]}]}])
+    executor.tool_registry.register(ToolDefinition("get_sector_rankings", "板块涨跌", [], fetch))
+    result = run_research(executor, request, {"research_plan": spec}, None)
+    assert result.total_steps == 6 and result.success
+    assert result.report_quality["reviewed"] and result.report_quality["repair_attempted"]
+    assert result.report_quality["status"] == "ok"
+
+
+def test_bad_link_does_not_remove_verified_facts():
+    q = "最近发生什么？"
+    executor = executor_with(
+        LLMResponse(tool_calls=[ToolCall("m", "get_market_indices", {})]),
+        LLMResponse(content="收盘点位123，[出处](https://example.org/made-up)"),
+        LLMResponse(content='{"missing":[]}'),
+    )
+    executor.max_steps = 3
+    result = run_research(executor, q, {"research_plan": plan(q)}, None)
+    assert "123" in result.content and "https://" not in result.content
+    assert result.report_quality["status"] == "incomplete"
+
+
+def test_empty_tool_result_does_not_count_as_evidence():
+    from src.agent.trace_research import _check
+    for payload in ({"status": "not_supported"}, {"items": []}, {"data": None}):
+        calls = [{"tool": "get_sector_rankings", "success": True, "result_preview": json.dumps(payload)}]
+        assert "没有取得可核对的数据" in _check("这是答案", calls, plan("最近行情如何"), [])
+
+
+def test_industry_ranker_uses_return_not_flow_and_does_not_change_shared_tools(monkeypatch):
+    from src.agent.trace_research import _registry
+    spec = plan("今天A股哪些板块领涨？")
+    registry = ToolRegistry()
+    registry.register(ToolDefinition("get_sector_rankings", "人气", [], lambda: {"popularity": True}))
+    rows = [{"name": "旧数据", "trade_date": "20010101", "pct_change": 12},
+            {"name": "甲", "trade_date": spec["as_of"], "pct_change": 1, "net_inflow": 900},
+            {"name": "乙", "trade_date": spec["as_of"], "pct_change": 2, "net_inflow": 10}]
+    registry.register(ToolDefinition("get_tushare_moneyflow_ind_dc", "行业资金", [],
+                                     lambda **kw: {"status": "ok", "items": rows}))
+    registry.register(ToolDefinition("get_market_capital_flow", "资金", [], lambda: {}))
+    research = _registry(registry, spec)
+    assert "get_market_capital_flow" not in research
+    assert "get_market_capital_flow" in _registry(registry, plan("今天哪些行业领涨，资金流入多少？"))
+    ranked = research.execute("get_sector_rankings")
+    assert [row["name"] for row in ranked["top_sectors"]] == ["乙", "甲"]
+    assert registry.execute("get_sector_rankings") == {"popularity": True}
+    rows.clear()
+    monkeypatch.setattr("src.agent.tools.market_tools._get_eastmoney_industry_rankings_fast",
+                        lambda *a, **kw: ([], [], [], ""))
+    assert research.execute("get_sector_rankings")["status"] == "unavailable"
+
+
+def test_secondary_industry_source_requires_matching_quote_timestamp(monkeypatch):
+    from src.agent.tools import market_tools
+    from src.agent.trace_research import _dated_industry_returns
+    from datetime import datetime
+
+    def quote(name, stamp, pct):
+        return {"f14": name, "f124": int(datetime.fromisoformat(stamp + "+08:00").timestamp()), "f3": pct}
+
+    rows = [quote("上周", "2026-12-11T15:00", 20), quote("盘前", "2026-12-14T08:45", 18),
+            quote("行业甲", "2026-12-14T10:00", 2), quote("行业乙", "2026-12-14T09:59", -1),
+            {"f14": "缺少日期", "f3": 10}]
+    response = Mock()
+    response.json.return_value = {"data": {"diff": rows}}
+    fetch = Mock(return_value=response)
+    monkeypatch.setattr(market_tools.requests, "get", fetch)
+    data = _dated_industry_returns(ToolRegistry(), "2026-12-14")
+    assert [row["name"] for row in data["top_sectors"]] == ["行业甲", "行业乙"]
+    assert data["bottom_sectors"][0]["name"] == "行业乙"
+    assert "f124" in fetch.call_args.kwargs["params"]["fields"]
+    market_tools._get_eastmoney_industry_rankings_fast(5)
+    assert "f124" not in fetch.call_args.kwargs["params"]["fields"]
+
+
+def test_no_news_keeps_dated_performance_but_withholds_unsupported_cause():
+    q = "今天哪些行业领涨？解释原因"
+    spec = plan(q)
+    executor = executor_with(
+        LLMResponse(tool_calls=[ToolCall("m", "get_sector_rankings", {})]),
+        LLMResponse(content="编造的涨幅原因"), LLMResponse(content='{"missing":[]}'),
+    )
+    executor.max_steps = 3
+    data = {"status": "ok", "ranking_basis": "按返回的2个行业涨跌幅排序",
+            "top_sectors": [{"trade_date": spec["as_of"], "name": "行业甲", "change_pct": 2.5}]}
+    executor.tool_registry.register(ToolDefinition("get_sector_rankings", "板块涨跌", [], lambda: data))
+    result = run_research(executor, q, {"research_plan": spec}, None)
+    assert result.report_quality["status"] == "incomplete" and result.success
+    assert "编造" not in result.content and "行业甲" in result.content and "+2.50%" in result.content
