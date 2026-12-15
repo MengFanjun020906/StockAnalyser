@@ -29,6 +29,7 @@ from src.agent.stock_selection import (
     _candidate_has_desk_tag,
     _compact_candidate_seed,
     _compact_tool_result_for_trace,
+    _localize_internal_terms,
     _normalize_deep_dive_payload,
     _persist_seed_pool_quality_snapshot,
     _resolve_candidate_discovery_mode,
@@ -726,6 +727,36 @@ def test_should_run_stock_selection_only_for_planning_watchlist():
     context = _context()
     context.report.intent = "entry_analysis"
     assert should_run_stock_selection(context) is False
+
+
+def test_report_localizes_internal_schema_keys():
+    text = (
+        "上游 action_bias 均为等待，pricing_agent 的 tradable_count=0；"
+        "wyckoff_phase=markdown；仅在回踩 mean_reversion_anchor 174.80 附近；"
+        "profit_ratio 0.985、avg_cost 8.5534；pre_open 口径；判决状态 not_evaluable；"
+        "portfolio_action 与 recommended_position_count 均为空，max_chase_premium=0。"
+    )
+
+    localized = _localize_internal_terms(text)
+
+    for leaked in (
+        "action_bias",
+        "pricing_agent",
+        "tradable_count",
+        "wyckoff_phase",
+        "mean_reversion_anchor",
+        "profit_ratio",
+        "avg_cost",
+        "pre_open",
+        "not_evaluable",
+        "portfolio_action",
+        "recommended_position_count",
+        "max_chase_premium",
+    ):
+        assert leaked not in localized
+    assert "动作倾向" in localized
+    assert "盘前" in localized
+    assert "174.80" in localized
 
 
 def test_stock_selection_report_humanizes_candidate_sources_and_tags():

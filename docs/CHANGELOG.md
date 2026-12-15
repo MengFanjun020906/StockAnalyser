@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [修复] 每日选股报告把内部字段名和工具名（action_bias、pricing_agent、mean_reversion_anchor、profit_ratio、pre_open 等）改写为中文表述，报告正文不再出现 snake_case 标识。
 - [修复] 东方财富财经早餐接口改用 akshare 1.20.41 的新名称 `stock_news_cjzc_em`，旧名保留回退，修复 `news_theme_daily` 种子源持续失败。
 - [改进] 关联排名取证中断时按公告目录补查原文，单列待核实报道，行业行情保留快照前的相关领涨股消息。
 - [修复] 减少媒体署名误匹配关联公司和转载重复，复核行业榜单与电报时保留结构化记录，双公司盈利对比支持复算百分点差值。

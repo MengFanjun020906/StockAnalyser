@@ -1158,7 +1158,7 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
     if risk_controls:
         lines.extend(["", "## 附录四、风控条件"])
         lines.extend([f"- {item}" for item in risk_controls])
-    return "\n".join(lines).strip()
+    return _localize_internal_terms("\n".join(lines).strip())
 
 
 def _render_meta_agent_chain_section(report: Dict[str, Any], *, recommendations: List[Dict[str, Any]]) -> List[str]:
@@ -7882,8 +7882,51 @@ def _markdown_cell(value: Any) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
 
+# Internal schema keys and tool names must never leak into the Chinese report;
+# only proper nouns (Tushare, Wyckoff, MACD, ATR, ocfps) stay in English.
+_INTERNAL_FIELD_LABELS = {
+    "action_bias": "动作倾向",
+    "pricing_agent": "定价模块",
+    "tradable_count": "可成交标的数",
+    "mean_reversion_anchor": "均值回归锚点",
+    "profit_ratio": "获利盘比例",
+    "avg_cost": "平均成本",
+    "pre_open": "盘前",
+    "wyckoff_phase": "威科夫阶段",
+    "max_chase_premium": "最大追高溢价",
+    "inflow_days": "净流入天数",
+    "portfolio_action": "组合动作",
+    "recommended_position_count": "建议持仓数",
+    "initial_total_position_pct": "初始总仓位比例",
+    "reserved_cash_pct": "预留现金比例",
+    "max_single_position_pct": "单票仓位上限",
+    "max_total_equity_exposure_pct": "总权益暴露上限",
+    "max_acceptable_drawdown_pct": "可接受回撤上限",
+    "default_stop_loss_pct": "默认止损比例",
+    "not_evaluable": "不可评估",
+    "theme_profile": "主题画像",
+    "analyze_trend": "趋势分析",
+    "invalidation_level": "失效位",
+    "risk_constraints": "风险约束",
+}
+
+
+def _localize_internal_terms(text: str) -> str:
+    """Replace internal schema keys / tool names with Chinese labels."""
+    if not text:
+        return text
+    for raw in sorted(_INTERNAL_FIELD_LABELS, key=len, reverse=True):
+        text = re.sub(
+            rf"(?<![A-Za-z0-9_]){re.escape(raw)}(?![A-Za-z0-9_])",
+            _INTERNAL_FIELD_LABELS[raw],
+            text,
+        )
+    return re.sub(r"([\u4e00-\u9fff])=([^\s，,。；;])", r"\1为\2", text)
+
+
 def _translate_machine_tokens(text: str) -> str:
     token_labels = {
+        **_INTERNAL_FIELD_LABELS,
         "accept_with_changes": "有条件采纳",
         "wait_for_more_data": "等待更多证据",
         "immediate_open": "可执行开仓",

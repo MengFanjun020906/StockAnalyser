@@ -232,7 +232,8 @@ _DEEP_DIVE_COMMON_REQUIREMENTS = """\
 9. `summary.main_supporting_evidence`、`summary.main_risks`、`full.key_evidence`、`full.risk_flags`、`full.failure_conditions` 不能空泛；只要输入里有工具数据，就必须提炼成可读证据。
 10. `full.dimension_summary.*.summary` 必须写成具体中文结论，例如“MA5/MA20 多头但 RSI 超买”或“资金流工具失败，不能确认主力同步”，不得只写“有利/不利/无数据”。
 11. 如果某项工具失败，要把失败写入对应维度和 `missing_evidence/tool_failures`，但不要因此抹掉其他维度已有的有效证据。
-12. 即使 action_bias=wait，也要尽量给出“不能直接买的原因、次日可触发条件、禁止追高、失效条件”；无法给止损或失效条件时必须保持 weak/none，不得包装成可执行买点。"""
+12. 即使 action_bias=wait，也要尽量给出“不能直接买的原因、次日可触发条件、禁止追高、失效条件”；无法给止损或失效条件时必须保持 weak/none，不得包装成可执行买点。
+13. 面向用户的文字不得出现内部字段名、函数名或 snake_case 标识（例如 action_bias、pricing_agent、mean_reversion_anchor、profit_ratio、pre_open），必须改写成中文表述；Tushare、Wyckoff、MACD、ATR、RSI、ocfps 等专有名词可以保留。"""
 
 
 # 输出 schema：legacy 与路由版完全一致，下游 allocation/adversarial/judge 零改动。
