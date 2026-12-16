@@ -449,7 +449,7 @@ const SchedulerStatus: React.FC<{ data: SignalPreviewList | null }> = ({ data })
   );
 };
 
-const EvaluationPanel: React.FC<{ evaluation: SignalEvaluationSummary | null }> = ({ evaluation }) => {
+const EvaluationPanel: React.FC<{ evaluation: SignalEvaluationSummary | null; evaluatedAt?: Date | null }> = ({ evaluation, evaluatedAt }) => {
   if (!evaluation) return null;
   const metricItems = [
     ['评估样本', `${evaluation.sampleCount}`],
@@ -464,7 +464,7 @@ const EvaluationPanel: React.FC<{ evaluation: SignalEvaluationSummary | null }> 
       <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border px-5 py-4">
         <div>
           <h2 className="text-[15px] font-semibold text-foreground">信号影子评估</h2>
-          <p className="mt-0.5 text-xs text-muted-text">只统计已成熟样本，不回写买点策略；样本门槛为 {evaluation.reviewPolicy.minSamples} 笔、{evaluation.reviewPolicy.minCoverageDays} 天。</p>
+          <p className="mt-0.5 text-xs text-muted-text">只统计已成熟样本，不回写买点策略；样本门槛为 {evaluation.reviewPolicy.minSamples} 笔、{evaluation.reviewPolicy.minCoverageDays} 天。{evaluatedAt ? ` 更新于 ${evaluatedAt.toLocaleTimeString('zh-CN', { hour12: false })}，页面每 2 分钟自动刷新。` : ''}</p>
         </div>
         <Badge variant="warning">影子模式</Badge>
       </div>
@@ -533,6 +533,7 @@ const SignalPreviewPage: React.FC = () => {
   const [mode, setMode] = useState<PreviewMode>(searchParams.get('mode') === 'position' ? 'position' : 'entry');
   const [data, setData] = useState<SignalPreviewList | null>(null);
   const [evaluation, setEvaluation] = useState<SignalEvaluationSummary | null>(null);
+  const [evaluatedAt, setEvaluatedAt] = useState<Date | null>(null);
   const [detail, setDetail] = useState<SignalPreviewDetail | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -566,11 +567,11 @@ const SignalPreviewPage: React.FC = () => {
   const loadEvaluation = useCallback(async () => {
     try {
       setEvaluation(await signalPreviewApi.evaluation());
+      setEvaluatedAt(new Date());
     } catch (err) {
-      // Evaluation is read-only shadow telemetry; a temporary data gap must not
-      // hide the chart and lifecycle controls.
+      // Evaluation is read-only shadow telemetry; keep the last good snapshot so
+      // a transient data gap never hides the chart and lifecycle controls.
       console.warn('加载信号影子评估失败', err);
-      setEvaluation(null);
     }
   }, []);
 
@@ -594,6 +595,20 @@ const SignalPreviewPage: React.FC = () => {
   }, [data?.pricePlans, mode]);
 
   useEffect(() => { void loadList(); void loadEvaluation(); }, [loadEvaluation, loadList]);
+  // Shadow evaluation must track the daily K-line refresh without a manual reload.
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === 'visible') void loadEvaluation();
+    };
+    const timer = window.setInterval(refresh, 120_000);
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [loadEvaluation]);
   useEffect(() => {
     if (!ids.length) {
       setSelectedId(null);
@@ -898,7 +913,7 @@ const SignalPreviewPage: React.FC = () => {
       {evaluation ? (
         <details className="mt-4">
           <summary className="cursor-pointer text-[13px] text-secondary-text">历史信号评估</summary>
-          <EvaluationPanel evaluation={evaluation} />
+          <EvaluationPanel evaluation={evaluation} evaluatedAt={evaluatedAt} />
         </details>
       ) : null}
     </div>
