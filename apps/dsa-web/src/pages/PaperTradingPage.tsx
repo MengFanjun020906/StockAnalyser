@@ -628,6 +628,35 @@ const PaperTradingPage: React.FC = () => {
         />
       </div>
 
+      {!!overview?.executionHistory?.length && (
+        <section aria-label="开仓复盘" className="border-y border-border py-3 text-[13px]">
+          <div className="mb-1 flex flex-wrap items-baseline justify-between gap-1">
+            <h3 className="font-semibold">开仓复盘</h3>
+            <span className="text-xs text-secondary-text">{featured ? '首选实验独立定价，触发后仍需通过风控' : '按原版计划核对'}</span>
+          </div>
+          {overview.executionHistory.map((day, index) => (
+            <details key={day.day} open={index === 0} className="border-t border-border/50 first-of-type:border-0">
+              <summary className="cursor-pointer py-2 tabular-nums">
+                {day.day}
+                <span className="ml-4 text-secondary-text">
+                  {day.details.length} 个标的{day.triggered != null && ` · ${day.triggered} 个触发`} · {day.filled} 个成交
+                  {!!day.skipped.length && ` · ${day.skipped.length} 项跳过`}
+                </span>
+              </summary>
+              <ul className="space-y-1 pb-2 pl-4 leading-6">
+                {day.details.map(row => (
+                  <li className="flex gap-4" key={row.symbol}>
+                    <strong className="tabular-nums">{row.symbol}</strong><span>{row.reason}</span>
+                  </li>
+                ))}
+                {day.skipped.map((reason, i) => <li className="text-secondary-text" key={i}>跳过 · {reason}</li>)}
+                {!day.details.length && !day.skipped.length && <li>本次没有可供核对的{featured ? '首选' : '有效计划'}。</li>}
+              </ul>
+            </details>
+          ))}
+        </section>
+      )}
+
       <details className="rounded-xl border border-border bg-card px-4 py-3">
         <summary className="cursor-pointer text-[13px] font-medium">
           风控设置

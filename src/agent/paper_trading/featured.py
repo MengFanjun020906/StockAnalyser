@@ -2,6 +2,7 @@
 import json
 import logging
 import re
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from statistics import mean
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ from sqlalchemy import select
 
 from src.storage import StockDaily
 from src.agent.pricing.anchors import calculate_atr
-from src.agent.pricing.featured_shadow import first_session_entries
+from src.agent.pricing.featured_shadow import first_session_entries, pullback_limit
 from src.agent.pricing.backtest import _ceil_tick, _floor_tick
 from src.agent.pricing.params import PRICE_PLAN_PARAMS_V1 as PARAMS
 from .artifacts import decision_date_from_run_id
@@ -43,35 +44,115 @@ def headlines(markdown):
     return groups
 
 
-def signals(root, previous, day):
+def _completion_in_window(summary, stamp, previous, day):
+    """Use half-open windows between successive Shanghai opens, including weekends."""
+    raw = summary.get("finished_at")
+    if not raw or len(str(raw)) <= 10:
+        return datetime.combine(stamp, time.max) if previous <= stamp < day else None
+    completed = datetime.fromisoformat(raw)
+    if completed.tzinfo:
+        completed = completed.astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None)
+    if completed.date() < stamp:
+        raise ValueError("completion before trace date")
+    if datetime.combine(previous, time(9, 30)) <= completed < datetime.combine(day, time(9, 30)):
+        return completed
+    return None
+
+
+def _read_action(folder, selection):
+    report = selection.get("final_report_json") or {}
+    stages = (selection.get("selection_context") or {}).get("stages") or {}
+    decisions = [report.get("judge_decision"), stages.get("judge_decision")]
+    path = folder / "judge_decision.json"
+    if path.exists():
+        decisions.append(json.loads(path.read_text(encoding="utf-8")))
+    actions = {(item.get("summary") or {}).get("final_action") for item in decisions if item}
+    actions.discard(None)
+    return actions.pop() if len(actions) == 1 else None
+
+
+def signals(root, previous, day, skips=None):
     picks = {}
+    completed_at = {}
     if not previous or not root.is_dir():
         return picks
+    skips = skips if skips is not None else []
     for folder in sorted(root.iterdir()):
         stamp = decision_date_from_run_id(folder.name)
-        if not stamp or not previous <= stamp < day or not (folder / "stock_selection.json").exists():
+        if not stamp or not previous <= stamp <= day or not (folder / "stock_selection.json").exists():
             continue
+
+        def skip(reason):
+            skips.append(dict(run_id=folder.name, reason=reason))
+
         try:
             def read(name):
                 return json.loads((folder / (name + ".json")).read_text(encoding="utf-8"))
-            if read("summary").get("success") is not True or read("stock_selection").get("success") is not True:
+            summary = read("summary")
+            completed = _completion_in_window(summary, stamp, previous, day)
+            if completed is None:
                 continue
-            if read("judge_decision")["summary"]["final_action"] not in ("wait", "monitor", "open"):
+            selection = read("stock_selection")
+            if summary.get("success") is not True or selection.get("success") is not True:
+                skip("报告未成功完成")
                 continue
-            groups = headlines((folder / "final.md").read_text(encoding="utf-8"))
-            for code in sorted(groups.get("featured", [])):
-                picks[code] = folder.name
+            if _read_action(folder, selection) not in ("wait", "monitor", "open"):
+                skip("裁决缺失、冲突或不允许参与")
+                continue
+            report = selection.get("final_report_json") or {}
+            focus = report.get("featured_picks")
+            if focus is None:
+                groups = headlines((folder / "final.md").read_text(encoding="utf-8"))
+                positions = (report.get("portfolio_allocation") or {}).get("full", {}).get("positions_plan", [])
+                by_code = {str(row.get("code")): row for row in positions}
+                focus = [dict(by_code.get(code, {}), code=code) for code in sorted(groups.get("featured", []))]
+            if not focus:
+                skip("本次没有首选")
+            for item in focus:
+                if not isinstance(item, dict):
+                    skip("首选记录格式无效")
+                    continue
+                code = str(item.get("code", ""))
+                if not re.fullmatch(r"[0-9]{6}", code):
+                    skip("标的代码无效")
+                    continue
+                expiry = item.get("signal_valid_until")
+                basis = item.get("quote_trade_date")
+                try:
+                    expiry = date.fromisoformat(str(expiry)[:10]) if expiry else None
+                    basis = date.fromisoformat(str(basis)[:10]) if basis else None
+                except ValueError:
+                    skip(code + " 有效期或行情日期无效")
+                    continue
+                if expiry and expiry < day:
+                    skip(code + " 已过期")
+                elif basis and basis >= day:
+                    skip(code + " 行情日期不早于模拟交易日")
+                elif item.get("conflict"):
+                    skip(code + " 价格与失效条件冲突")
+                else:
+                    if code in picks and completed < completed_at[code]:
+                        skip(code + " 重复，采用较新报告")
+                        continue
+                    if code in picks:
+                        skips.append(dict(run_id=picks[code], reason=code + " 重复，采用较新报告"))
+                    picks[code] = folder.name
+                    completed_at[code] = completed
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            skip("报告文件不完整或日期无效")
             logger.warning("跳过不完整的选股记录 %s", folder.name)
     return picks
 
 
-def plans(session, picks, bars, previous, day, book):
+def plans(session, picks, bars, previous, day, book, outcomes=None):
+    outcomes = outcomes if outcomes is not None else {}
     result = []
     for symbol, run_id in picks.items():
+        outcomes[symbol] = "行情缺失或不可交易"
         bar = bars.get(symbol)
         if not bar or not bar.tradable or not 0 < bar.low <= min(bar.open, bar.close) <= max(bar.open, bar.close) <= bar.high:
             continue
+        outcomes[symbol] = "历史行情不足或不连续"
         history = list(reversed(session.execute(select(StockDaily).where(
             StockDaily.code == symbol, StockDaily.date < day
         ).order_by(StockDaily.date.desc()).limit(21)).scalars().all()))
@@ -89,10 +170,18 @@ def plans(session, picks, bars, previous, day, book):
         first = {key: Decimal(str(getattr(bar, key))) for key in ("open", "high", "low")}
         fill = first_session_entries(first, last, atr, rising, TICK)[book]
         if not fill:
+            if first["high"] == first["low"]:
+                outcomes[symbol] = "全天同价，无法确认成交"
+            elif book == "E" and abs(first["open"] - last) > atr:
+                outcomes[symbol] = "开盘偏离过大，跳过当日"
+            else:
+                limit = pullback_limit(last, atr, TICK)
+                outcomes[symbol] = f"未到回踩价 {limit:.2f}，最低 {first['low']:.2f}"
             continue
         price = _ceil_tick(fill[1] * (1 + PARAMS.reference_buy_slippage_bps / 10000), TICK)
         stop = _floor_tick(price - Decimal("1.5") * atr, TICK)
         if stop <= 0:
+            outcomes[symbol] = "保护价无效"
             continue
         result.append(dict(symbol=symbol, run_id=run_id, source="featured_" + book,
                            entry_low=float(price), entry_high=float(price), stop_loss=float(stop),

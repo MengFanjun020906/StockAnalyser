@@ -60,6 +60,22 @@ describe('AgentTracePage', () => {
     mocks.listTraceThreads.mockResolvedValue({ threads: [] });
   });
 
+  it('opens a saved selection with the decision first and reveals the complete conditions on demand', async () => {
+    mocks.getAccounts.mockResolvedValue({ accounts: [] });
+    mocks.getTraceSession.mockResolvedValue({ message: '选股', stockCode: '', status: 'success',
+      result: { success: true, session_id: 'trace-focus', stock_selection: { enabled: true },
+        content: '# 选股分析报告\n\n**本轮暂不开仓。**\n- 甲公司 观察 10.20 元\n\n## 一、核心推荐结论\n\n## 二、推荐排序与入场决策\n\n需要缩量确认',
+        tool_calls: [], events: [] } });
+    renderPage('/agent-trace/trace-focus');
+    const panel = await screen.findByRole('tabpanel', { name: '结论' });
+    await waitFor(() => expect(panel).toHaveTextContent('甲公司 观察 10.20 元'));
+    fireEvent.click(screen.getByText('阅读完整报告 →'));
+    const detail = screen.getByText('需要缩量确认');
+    expect(detail).not.toBeVisible();
+    fireEvent.click(screen.getByText('展开逐股条件、风险与复查依据'));
+    expect(detail).toBeVisible();
+  });
+
   it('opens research answers directly and shows their checks without trade controls', async () => {
     mocks.getAccounts.mockResolvedValue({ accounts: [] });
     const planner = { intent: 'qa', research: true, checks: ['核实样本区间'] };

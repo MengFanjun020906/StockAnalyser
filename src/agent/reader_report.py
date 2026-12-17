@@ -4,6 +4,9 @@ import re
 from .pricing.report import _REASON_LABELS
 
 _TERMS = {
+    "mean_reversion_anchor": "均值回归参考价", "conditional_open": "条件开仓",
+    "immediate_open": "可直接开仓", "pre_open": "盘前", "not_evaluable": "暂无法评估",
+    "realtime_orderbook": "实时盘口", "get_realtime_quote": "实时行情", "analyze_trend": "趋势分析",
     "MA": "日均线", "MACD": "指数平滑异同移动平均线", "PE_TTM": "滚动市盈率",
     "PE": "市盈率", "PS": "市销率", "PB": "市净率", "EPS": "每股收益",
     "ROE": "净资产收益率", "AI": "人工智能", "first_buy": "第一类买点",
@@ -59,6 +62,8 @@ def _translate(text):
     text = re.sub(r"tool:(\d+)(?::[A-Za-z_]+)?", r"证据\1", text)
     text = re.sub(r"(\d{4})H([12])(?![0-9A-Za-z])", lambda m: m[1] + ("年上半年" if m[2] == "1" else "年下半年"), text)
     text = re.sub(r"(?<![A-Za-z0-9])H([12])(?=预告|财报|营收|收入)", lambda m: "上半年" if m[1] == "1" else "下半年", text)
+    text = re.sub(r"(?i)Wyckoff\s*=\s*markdown", "威科夫下跌阶段", text)
+    text = text.replace("市场市场状态", "市场状态")
     text = text.replace("formalization_reason_codes", "正式评分限制原因")
     text = text.replace("数据质量有限（DATA_QUALITY_LIMITED）", "数据质量有限")
     text = re.sub(r"(?<![a-zA-Z])Q([1-4])(?![a-zA-Z0-9])", r"第\1季度", text)

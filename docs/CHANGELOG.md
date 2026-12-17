@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [修复] 首选模拟盘兼容定时选股内嵌裁决，按开盘前完成时间归入交易日，逐日展示跳过、未触发和风控拦截原因。
+- [改进] 选股结论与组合简表共用入场条件，冲突时暂停执行。单股报告支持切换原始行情与后续走势，标注失效位和量价复查进度。
 - [改进] 信号预览的影子评估（入场执行回测）面板每 2 分钟自动刷新，页面重新可见时立即刷新，并展示最近更新时间。
 - [改进] 财联社增量入库间隔上限由 10 分钟放宽到 60 分钟，便于按新闻量调节抓取频率。
 - [修复] 每日选股报告把内部字段名和工具名（action_bias、pricing_agent、mean_reversion_anchor、profit_ratio、pre_open 等）改写为中文表述，报告正文不再出现 snake_case 标识。

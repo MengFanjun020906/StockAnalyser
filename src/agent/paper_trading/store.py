@@ -225,6 +225,28 @@ class PaperTradingStore:
             for row in rows
         ]
 
+    def recent_execution(self, through: str, limit: int = 5) -> List[Dict[str, Any]]:
+        """Project only settlement outcomes, never trace paths or user input."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT decision_date, payload_json FROM paper_ingest "
+                "WHERE source IN ('featured_session','execution_session') AND decision_date <= ? "
+                "ORDER BY decision_date DESC LIMIT ?", (through, limit)
+            ).fetchall()
+        history = []
+        for row in rows:
+            payload = json.loads(row["payload_json"])
+            if "outcomes" not in payload:
+                continue  # Older ledgers cannot explain missing fills.
+            outcomes = payload["outcomes"]
+            history.append({
+                "day": row["decision_date"], "filled": len(payload["filled"]),
+                "triggered": len(payload["triggered"]) if "triggered" in payload else None,
+                "details": [{"symbol": symbol, "reason": reason} for symbol, reason in outcomes.items()],
+                "skipped": [item["reason"] for item in payload.get("skips", [])],
+            })
+        return history
+
     def has_ingest(self, source: str, run_id: str) -> bool:
         with self._connect() as conn:
             row = conn.execute(
@@ -517,7 +539,7 @@ class PaperTradingStore:
             conn.execute("DELETE FROM paper_positions WHERE as_of = ?", (day,))
             conn.execute("DELETE FROM paper_nav WHERE as_of = ?", (day,))
             conn.execute("DELETE FROM paper_decisions WHERE entry_as_of = ?", (day,))
-            conn.execute("DELETE FROM paper_ingest WHERE source='featured_session' AND run_id=?", (day,))
+            conn.execute("DELETE FROM paper_ingest WHERE source IN ('featured_session','execution_session') AND run_id=?", (day,))
 
 
 def resolve_store_dir(config: Any) -> Path:

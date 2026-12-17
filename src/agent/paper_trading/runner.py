@@ -176,11 +176,13 @@ def run_paper_session(
 
         shadow = book in featured.FEATURED_BOOKS
         picks = {}
+        outcomes = {}
+        skips = []
         if shadow:
             if has_session_bar is None:
                 return {"status": STATUS_NO_BAR, "book": book, "as_of": session_date.isoformat()}
             previous = next((day for day in reversed(_calendar(db_session)) if day < session_date), None)
-            picks = featured.signals(trace_root(config), previous, session_date)
+            picks = featured.signals(trace_root(config), previous, session_date, skips)
         store.expire_plans(session_date)
         active_plans = store.active_plans(session_date)
         wanted = set(picks) | set(positions) | {plan["symbol"] for plan in active_plans}
@@ -195,7 +197,7 @@ def run_paper_session(
             return {"status": STATUS_NO_BAR, "book": book, "as_of": session_date.isoformat()}
 
         if shadow:
-            active_plans = featured.plans(db_session, picks, session_bars, previous, session_date, book)
+            active_plans = featured.plans(db_session, picks, session_bars, previous, session_date, book, outcomes)
         opening_cash = cash
         # Same-day rerun replaces, never appends: clear this session first.
         store.delete_day(session_date)
@@ -216,6 +218,7 @@ def run_paper_session(
         )
 
         if risk_guard["stop_opening"]:
+            outcomes.update({plan["symbol"]: "组合回撤超限，暂停开仓" for plan in active_plans})
             logger.info(
                 "[PaperTrading] %s 回撤守卫触发（%s%% <= -%s%%），%s 停止开仓",
                 book,
@@ -243,6 +246,7 @@ def run_paper_session(
                 ),
                 fill_mode=_fill_mode(config),
                 blocked_symbols=exited_symbols,
+                outcomes=outcomes,
             )
             cash += reserved
 
@@ -262,15 +266,16 @@ def run_paper_session(
         benchmark_nav = _benchmark_nav(store, initial_cash, benchmark_close)
 
         store.save_trades(session_date, trades)
+        filled = {trade["symbol"] for trade in trades if trade["side"] == "buy"}
+        audit = {"filled": sorted(filled), "outcomes": outcomes, "skips": skips,
+                 "stop_opening": risk_guard["stop_opening"]}
         if shadow:
-            filled = {trade["symbol"] for trade in trades if trade["side"] == "buy"}
-            triggered = {plan["symbol"] for plan in active_plans}
-            store.record_ingest({
-                "source": "featured_session", "run_id": session_date.isoformat(),
-                "decision_date": session_date.isoformat(), "ingested_at": datetime.now().isoformat(),
-                "payload": {"picks": picks, "triggered": sorted(triggered), "filled": sorted(filled),
-                            "stop_opening": risk_guard["stop_opening"]},
-            })
+            audit.update(picks=picks, triggered=sorted(plan["symbol"] for plan in active_plans))
+        store.record_ingest({
+            "source": "featured_session" if shadow else "execution_session",
+            "run_id": session_date.isoformat(), "decision_date": session_date.isoformat(),
+            "ingested_at": datetime.now().isoformat(), "payload": audit,
+        })
         store.save_positions(session_date, positions.values())
         store.save_nav(
             session_date,
@@ -830,24 +835,31 @@ def _apply_buys(
     position_cap_pct: float,
     fill_mode: str,
     blocked_symbols: set,
+    outcomes: Optional[Dict[str, str]] = None,
 ) -> tuple[float, List[Dict[str, Any]]]:
+    outcomes = outcomes if outcomes is not None else {}
     shadow = book in featured.FEATURED_BOOKS
     if shadow:
         max_positions = min(3, max_positions)
-        if max_positions <= 0:
-            return cash, trades
     for plan in plans:
         symbol = str(plan.get("symbol") or "")
-        if not symbol or symbol in positions or symbol in blocked_symbols:
+        if not symbol or outcomes.get(symbol) == "已成交":
             continue
-        if len(positions) >= max(1, max_positions):
-            break
+        if symbol in positions or symbol in blocked_symbols:
+            outcomes[symbol] = "已持有" if symbol in positions else "当日已卖出，不再开仓"
+            continue
+        if len(positions) >= (max_positions if shadow else max(1, max_positions)):
+            outcomes[symbol] = "持仓数量达到上限"
+            continue
         if not _book_allows(book, plan):
+            outcomes[symbol] = "原裁决未允许开仓"
             continue
         bar = bars.get(symbol)
         if bar is None or not bar.tradable:
+            outcomes[symbol] = "行情缺失或不可交易"
             continue
         if is_limit_locked(bar, symbol, "up"):
+            outcomes[symbol] = "一字涨停"
             continue
         levels = None if shadow else PlanLevels(
             symbol=symbol,
@@ -863,6 +875,8 @@ def _apply_buys(
         )
         price = plan["entry_high"] if shadow else entry_fill_price(bar, levels, mode=fill_mode)
         if price is None:
+            outcomes[symbol] = (f"收盘 {bar.close:.2f} 未在计划区间" if fill_mode == "close"
+                                else f"未到上沿 {levels.entry_high:.2f}，最低 {bar.low:.2f}")
             continue
 
         budget_pct = _size_pct(book, plan, fallback_pct)
@@ -874,10 +888,15 @@ def _apply_buys(
         quantity = affordable_quantity(
             cash=cash, budget=budget, price=price, trade_date=session_date
         )
+        if quantity <= 0 or (shadow and symbol.startswith("688") and quantity < 200):
+            outcomes[symbol] = "现金或仓位上限不足最低买入数量"
+            continue
         if shadow:
             quantity = featured.risk_size(quantity, price, plan["stop_loss"], equity_ref, session_date, symbol)
         if quantity <= 0:
+            outcomes[symbol] = f"最低买入数量的预计亏损超出风险预算 {equity_ref * 0.005:.2f} 元"
             continue
+        outcomes[symbol] = "已成交"
 
         notional = price * quantity
         fees = buy_fees(notional, session_date)

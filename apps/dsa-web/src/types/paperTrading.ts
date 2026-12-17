@@ -89,6 +89,13 @@ export interface PaperTradingOverviewResponse {
     message: string;
   };
   tradesToday: PaperTradingTrade[];
+  executionHistory?: {
+    day: string;
+    filled: number;
+    triggered: number | null;
+    details: { symbol: string; reason: string }[];
+    skipped: string[];
+  }[];
   risk?: PaperTradingRiskState;
 }
 
