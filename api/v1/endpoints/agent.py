@@ -396,11 +396,18 @@ def _build_trace_context(
     )
     if research:
         intent_resolution["intent"] = "qa"
-        context["research_plan"] = plan(request.message)
-        if not request.stock_code and not request.stock_name and len(_trace_message_symbols(request.message)) > 1:
+        spec = plan(request.message, symbol=stock_code or None)
+        # A fuzzy name inside a theme (e.g. an industry name) is not a user-selected issuer.
+        inferred_theme = (target_resolution["source"] == "local_name_index"
+                          and spec["relations"] and spec["requested_count"])
+        if not request.stock_code and not request.stock_name and (
+                len(_trace_message_symbols(request.message)) > 1 or inferred_theme):
             stock_code = ""
             context.pop("stock_code", None)
             target_resolution.update(status="not_applicable", symbol=None)
+            intent_resolution["stock_code_present"] = False
+            spec = plan(request.message)
+        context["research_plan"] = spec
     if intent_resolution["intent"] == "watchlist_scan" and not stock_code:
         target_resolution["status"] = "not_applicable"
 
@@ -788,6 +795,8 @@ def _classify_trace_report_intent_with_mimo(message: str) -> tuple[Optional[Repo
                         "只有用户明确要求从市场中挑选/筛选/推荐/配置股票、构建候选池、"
                         "或询问下周/近期可以买什么股票时，才输出 watchlist_scan。"
                         "行业、宏观、数据统计、事件关联排名、企业对比、知识解释均用 qa。"
+                        "问题中即使有股票名称或代码，只问事实、数据、披露或核实关系也用 qa。"
+                        "明确要求单股研判、交易决策或持仓诊断时使用对应的专门报告。"
                         "普通解释、复盘、账户风险、持仓诊断、单票分析、工具排障、文档和实现问题，"
                         "都不要输出 watchlist_scan，也不要触发候选池。"
                     ),

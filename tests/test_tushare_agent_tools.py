@@ -724,6 +724,7 @@ def test_get_tushare_dragon_tiger_inst_groups_by_stock():
     assert result["items"][0]["code"] == "600519"
     assert result["items"][0]["seat_count"] == 2
     assert result["items"][0]["institution_seat_count"] == 1
+    assert result["items"][0]["institution_net_inflow"] == 40000000.0
     assert result["items"][0]["net_inflow"] == 48000000.0
     assert len(result["items"][0]["top_seats"]) == 2
 

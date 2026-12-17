@@ -27,6 +27,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from src.agent.llm_adapter import LLMToolAdapter
 from src.agent.metric_semantics import apply_metric_semantics
+from src.agent.research_catalog import RECORD_TOOLS
 from src.agent.tools.registry import ToolRegistry
 from src.storage import persist_llm_usage as _persist_usage
 
@@ -129,7 +130,7 @@ def _preview_tool_result(result_str: str, max_chars: int = 1200) -> str:
     return text[:max_chars] + f"...[truncated {len(text) - max_chars} chars]"
 
 
-def compact_tool_result_for_model(tool_name: str, result_str: str) -> str:
+def compact_tool_result_for_model(tool_name: str, result_str: str, *, research: bool = False) -> str:
     """Return a bounded, evidence-preserving tool payload for the next LLM turn.
 
     The trace keeps the raw result preview/length; the model only needs a compact
@@ -143,7 +144,7 @@ def compact_tool_result_for_model(tool_name: str, result_str: str) -> str:
     except (TypeError, ValueError, json.JSONDecodeError):
         compact_payload: Any = _truncate_text(text, 3000)
     else:
-        compact_payload = apply_metric_semantics(tool_name, _compact_tool_payload(tool_name, payload))
+        compact_payload = apply_metric_semantics(tool_name, _compact_tool_payload(tool_name, payload, research=research))
 
     wrapper = {
         "tool": tool_name,
@@ -158,10 +159,16 @@ def compact_tool_result_for_model(tool_name: str, result_str: str) -> str:
     return json.dumps(wrapper, ensure_ascii=False, default=str)
 
 
-def _compact_tool_payload(tool_name: str, payload: Any) -> Any:
+_RESEARCH_PAGED_TOOLS = {"research_theme_members", "research_disclosure", "research_company_reply", "research_segments"}
+
+
+def _compact_tool_payload(tool_name: str, payload: Any, *, research: bool = False) -> Any:
     if not isinstance(payload, dict):
         return _compact_value_for_model(payload)
 
+    if tool_name in _RESEARCH_PAGED_TOOLS:
+        # The producer already bounds each page. Sampling it again skips members.
+        return payload
     profile = resolve_tool_etl_profile(tool_name)
     if profile == "quote":
         return _compact_keep_fields(payload, _QUOTE_FIELDS)
@@ -196,7 +203,11 @@ def _compact_tool_payload(tool_name: str, payload: Any) -> Any:
             ),
         )
     if profile == "tushare_table":
-        return _compact_table_payload(payload)
+        table = _compact_table_payload(payload)
+        if research and tool_name == "get_tushare_financial_statements" and isinstance(payload.get("blocks"), dict):
+            table["blocks"] = {name: _compact_table_payload(block) for name, block in payload["blocks"].items()
+                               if name in {"income", "balancesheet", "cashflow"} and isinstance(block, dict)}
+        return table
     if profile == "news":
         return _compact_news_payload(payload, item_keys=("results", "items", "materials", "news", "events", "announcements", "alerts", "sections"))
     if profile == "market_indices":
@@ -773,6 +784,18 @@ def _drop_empty(value: Dict[str, Any]) -> Dict[str, Any]:
 
 def _structured_trace_result(tool_name: str, result_str: str, *, research: bool = False) -> Any:
     """Return compact structured payloads for tools whose previews drive trace UI."""
+    if research and tool_name == "get_tushare_financial_statements":
+        # Preserve all three tables for the reviewer. The text preview often ends mid-income statement.
+        try:
+            blocks = json.loads(result_str).get("blocks", {})
+            return {"blocks": {
+                name: [row for row in block["items"][:8] if isinstance(row, dict)]
+                for name, block in blocks.items()
+                if name in {"income", "balancesheet", "cashflow"} and isinstance(block, dict)
+                and block.get("status") == "ok" and isinstance(block.get("items"), list)
+            }}
+        except (AttributeError, TypeError, ValueError):
+            return None
     if research and tool_name == "get_sector_rankings":
         try:
             data = json.loads(result_str)
@@ -785,13 +808,14 @@ def _structured_trace_result(tool_name: str, result_str: str, *, research: bool 
             }
         except (AttributeError, TypeError, ValueError):
             return None
-    if research and tool_name in {"get_tushare_announcements", "get_tushare_financial_indicators"}:
+    if research and (tool_name in RECORD_TOOLS or tool_name in {"get_tushare_announcements", "get_tushare_financial_indicators"}):
         try:
             rows = json.loads(result_str).get("items") or []
             return {"items": [row for row in rows[:50] if isinstance(row, dict)]}
         except (AttributeError, TypeError, ValueError):
             return None
-    if tool_name != "discover_watchlist_candidates" and not (research and tool_name in {"research_news", "research_returns"}):
+    research_tools = {"research_news", "research_returns", "get_cls_telegraph_news"} | _RESEARCH_PAGED_TOOLS
+    if tool_name != "discover_watchlist_candidates" and not (research and tool_name in research_tools):
         return None
     try:
         return json.loads(result_str)
@@ -1410,6 +1434,7 @@ def run_agent_loop(
     tool_call_timeout_seconds: Optional[float] = None,
     tool_argument_guard: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
     research: bool = False,
+    research_step: Optional[Callable] = None,
 ) -> RunLoopResult:
     """Execute the ReAct LLM ↔ tool loop.
 
@@ -1427,6 +1452,7 @@ def run_agent_loop(
         thinking_labels: Override map of tool_name → friendly label.
         max_wall_clock_seconds: Optional overall timeout budget for the loop.
         tool_call_timeout_seconds: Optional timeout for one parallel tool batch.
+        research_step: Optional research-only callback yielding the tools and instruction for this turn.
 
     Returns:
         A :class:`RunLoopResult` with the final content, stats, and the
@@ -1495,7 +1521,14 @@ def run_agent_loop(
         logger.info("Agent step %d/%d", step + 1, max_steps)
         budget_phase = _tool_budget_phase(step, max_steps)
         force_final_answer = budget_phase == "final" and bool(tool_calls_log)
-        if force_final_answer:
+        active_registry = tool_registry
+        staged = research and research_step is not None
+        if staged:
+            active_registry, instruction = research_step(tool_calls_log, max_steps - step)
+            tool_decls = active_registry.to_openai_tools()
+            force_final_answer = not tool_decls
+            messages.append({"role": "user", "content": instruction})
+        elif force_final_answer:
             logger.warning(
                 "Agent reached final step with %d tool result(s); forcing final synthesis",
                 len(tool_calls_log),
@@ -1580,6 +1613,21 @@ def run_agent_loop(
                 messages=messages,
             )
 
+        if staged and not force_final_answer:
+            # Keep valid siblings when a model mixes stages in one parallel batch.
+            response.tool_calls = [tc for tc in response.tool_calls or []
+                                   if tc.name.split(":")[-1] in active_registry]
+            if hasattr(research_step, "prepare_batch"):
+                before = len(response.tool_calls)
+                response.tool_calls = research_step.prepare_batch(
+                    tool_calls_log, response.tool_calls, max_steps - step, active_registry)
+                if not before:
+                    response.content = None
+            if not response.tool_calls:
+                # A premature draft or an out-of-stage request cannot advance the evidence state.
+                messages.append({"role": "user", "content": "本步未执行。请仅调用当前阶段开放的工具，不要跳过核查。"})
+                continue
+
         if response.tool_calls:
             # ---- tool execution branch ----
             response.tool_calls = _apply_tool_argument_guard(response.tool_calls, tool_argument_guard)
@@ -1619,7 +1667,7 @@ def run_agent_loop(
                 )
             tool_results = _execute_tools(
                 response.tool_calls,
-                tool_registry,
+                active_registry,
                 step + 1,
                 progress_callback,
                 tool_calls_log,
@@ -1874,6 +1922,9 @@ def _execute_tools(
             "success": success, "duration": dur, "result_length": len(result_str),
             "cached": cached, "result_preview": _preview_tool_result(result_str),
         }
+        if research:
+            from src.agent.research_catalog import summarize_result
+            log_entry["research_evidence"] = summarize_result(log_entry, result_str)
         structured_result = _structured_trace_result(tc.name, result_str, research=research)
         if structured_result is not None:
             log_entry["result_json"] = structured_result
@@ -1883,7 +1934,7 @@ def _execute_tools(
                     log_entry["timeout"] = True
             except (TypeError, ValueError, json.JSONDecodeError):
                 pass
-        model_result_str = compact_tool_result_for_model(tc.name, result_str)
+        model_result_str = compact_tool_result_for_model(tc.name, result_str, research=research)
         log_entry["model_result_length"] = len(model_result_str)
         log_entry["context_policy"] = "compact_tool_fact_card"
         tool_calls_log.append(log_entry)
@@ -1915,10 +1966,13 @@ def _execute_tools(
                     "success": success, "duration": dur, "result_length": len(result_str),
                     "cached": cached, "result_preview": _preview_tool_result(result_str),
                 }
+                if research:
+                    from src.agent.research_catalog import summarize_result
+                    log_entry["research_evidence"] = summarize_result(log_entry, result_str)
                 structured_result = _structured_trace_result(tc_item.name, result_str, research=research)
                 if structured_result is not None:
                     log_entry["result_json"] = structured_result
-                model_result_str = compact_tool_result_for_model(tc_item.name, result_str)
+                model_result_str = compact_tool_result_for_model(tc_item.name, result_str, research=research)
                 log_entry["model_result_length"] = len(model_result_str)
                 log_entry["context_policy"] = "compact_tool_fact_card"
                 tool_calls_log.append(log_entry)
@@ -1940,7 +1994,7 @@ def _execute_tools(
                         "error": f"Tool execution timed out after {timeout_label}",
                         "timeout": True,
                     })
-                    model_result_str = compact_tool_result_for_model(tc_item.name, result_str)
+                    model_result_str = compact_tool_result_for_model(tc_item.name, result_str, research=research)
                     log_entry = {
                         "step": step,
                         "tool": tc_item.name,

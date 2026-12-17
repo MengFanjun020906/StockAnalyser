@@ -2714,6 +2714,7 @@ def _handle_get_tushare_dragon_tiger_inst(
             "name": symbol,
             "seat_count": 0,
             "institution_seat_count": 0,
+            "institution_net_inflow": None,
             "buy_amount": 0.0,
             "sell_amount": 0.0,
             "net_inflow": 0.0,
@@ -2725,6 +2726,13 @@ def _handle_get_tushare_dragon_tiger_inst(
         bucket["seat_count"] += 1
         if "机构专用" in exalter:
             bucket["institution_seat_count"] += 1
+            if bucket["institution_seat_count"] == 1:
+                bucket["institution_net_inflow"] = 0.0
+            if (_safe_number(item.get("net_buy")) is None
+                    and (_safe_number(item.get("buy")) is None or _safe_number(item.get("sell")) is None)):
+                bucket["institution_net_inflow"] = None
+            elif bucket["institution_net_inflow"] is not None:
+                bucket["institution_net_inflow"] += float(net_buy)
         bucket["buy_amount"] += buy_amount
         bucket["sell_amount"] += sell_amount
         bucket["net_inflow"] += float(net_buy)
