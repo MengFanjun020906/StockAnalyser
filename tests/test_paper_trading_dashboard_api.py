@@ -110,6 +110,10 @@ class PaperTradingDashboardApiTestCase(unittest.TestCase):
     def _seed_book(self) -> None:
         store = PaperTradingStore(self.paper_dir / "a.db", "A")
         store.ensure_account(200000)
+        store.record_ingest({
+            "source": "execution_session", "run_id": "2026-12-09", "decision_date": "2026-12-09",
+            "payload": {"outcomes": {"600519": "已成交"}, "filled": ["600519"], "skips": []},
+        })
         store.save_nav(
             "2026-12-08",
             {
@@ -188,6 +192,7 @@ class PaperTradingDashboardApiTestCase(unittest.TestCase):
         self.assertTrue(overview["enabled"])
         self.assertTrue(overview["available"])
         self.assertEqual(overview["as_of"], "2026-12-09")
+        self.assertEqual(overview["execution_history"][0]["details"], [{"symbol": "600519", "reason": "已成交"}])
         account = overview["account"]
         self.assertEqual(account["equity"], 210000)
         self.assertEqual(account["total_return_pct"], 5.0)

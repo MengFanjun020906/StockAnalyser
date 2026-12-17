@@ -177,7 +177,7 @@ class ScheduledTraceWriter:
                         if self._started_at
                         else None
                     ),
-                    "finished_at": finished_at.isoformat(timespec="seconds"),
+                    "finished_at": finished_at.astimezone().isoformat(timespec="seconds"),
                 },
             )
             self.append_event(

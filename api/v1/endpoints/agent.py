@@ -1757,6 +1757,8 @@ def _visible_run_path(run_id: str, http_request: Request) -> Path:
 def get_agent_trace_chart(run_id: str, http_request: Request = None):
     """Only use the authorized run's symbol and historical cutoff."""
     from src.agent.trace_chart import chart_for_plan
+    from src.core.trading_calendar import get_effective_trading_date, get_market_now
+    from datetime import timedelta
 
     path = _visible_run_path(run_id, http_request)
     if _stored_trace_target_conflict(path):
@@ -1764,7 +1766,12 @@ def get_agent_trace_chart(run_id: str, http_request: Request = None):
     gate = _read_trace_json_file(path / "risk_gate.json", {}) or {}
     try:
         plan = (gate.get("trade_plan_result") or {}).get("price_plan")
-        return chart_for_plan(plan) if plan else None
+        if not plan:
+            return None
+        now = get_market_now("cn")
+        # A calendar lookup can fall back to today's date before the close.
+        cutoff = now.date() if now.hour >= 15 else now.date() - timedelta(days=1)
+        return chart_for_plan(plan, through=min(cutoff, get_effective_trading_date("cn", current_time=now)))
     except (ValueError, TypeError, AttributeError, KeyError):
         return None
 
@@ -3846,6 +3853,7 @@ class TraceArtifactWriter:
         _write_trace_json(self.path / "judge_sanity.json", judge_sanity)
         payload["llm_telemetry"] = llm_telemetry
         payload["judge_sanity"] = judge_sanity
+        payload["finished_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
         _write_trace_json(self.path / "summary.json", payload)
         final_content = getattr(result, "content", final_content) if result is not None else final_content
         reader_content = final_content if (context or {}).get("research_plan") else render_reader_report(

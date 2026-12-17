@@ -20,7 +20,7 @@ def build_news_signal_background_tasks(config: Any) -> List[Dict[str, Any]]:
     if bool(getattr(config, "news_signal_cls_incremental_enabled", False)):
         interval_minutes = max(
             5,
-            min(int(getattr(config, "news_signal_cls_incremental_interval_minutes", 10) or 10), 10),
+            min(int(getattr(config, "news_signal_cls_incremental_interval_minutes", 10) or 10), 60),
         )
         limit = max(
             1,

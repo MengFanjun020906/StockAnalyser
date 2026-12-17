@@ -1624,7 +1624,7 @@ class Config:
                 10,
                 field_name='NEWS_SIGNAL_CLS_INCREMENTAL_INTERVAL_MINUTES',
                 minimum=5,
-                maximum=10,
+                maximum=60,
             ),
             news_signal_cls_incremental_limit=parse_env_int(
                 os.getenv('NEWS_SIGNAL_CLS_INCREMENTAL_LIMIT'),

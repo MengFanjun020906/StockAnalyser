@@ -168,14 +168,19 @@ def parse_selection_artifact(path: Path, *, run_id: Optional[str] = None) -> Opt
     caps = _load_position_caps(Path(path).parent)
 
     orders: List[ArtifactOrder] = []
+    decisions = report.get("decision_plans") or {}
     for item in plans:
         symbol = str(item.get("code") or "").strip()
         if not symbol:
             continue
+        action = normalize_action(item.get("action"))
+        decision = decisions.get(symbol)
+        if decision and (decision.get("conflict") or decision.get("mode") != "immediate_open"):
+            action = "monitor"
         orders.append(
             ArtifactOrder(
                 symbol=symbol,
-                ai_action=normalize_action(item.get("action")),
+                ai_action=action,
                 ai_position_pct=_as_float(item.get("initial_position_pct")),
                 engine_position_pct=caps.get(symbol),
                 execution_mode=item.get("execution_mode"),

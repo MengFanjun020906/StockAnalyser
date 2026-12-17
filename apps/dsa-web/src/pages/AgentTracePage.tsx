@@ -3432,6 +3432,12 @@ const AgentTracePage: React.FC = () => {
   const reviewMissing = toStringList(reportQuality?.review_missing);
   const chartRun = traceRunIdFromArtifactDir(result?.artifact_dir);
   const report = splitReportContent(result?.content || '');
+  const summaryEnd = report.main.indexOf('\n## 一、核心推荐结论');
+  const selectionBrief = result?.success && stockSelection && summaryEnd > 0
+    && report.main.startsWith('# 选股分析报告\n') && !['fallback', 'target_mismatch'].includes(String(reportQuality?.status))
+    ? report.main.slice(0, summaryEnd) : '';
+  const selectionReason = selectionBrief && report.main.match(/^\| 核心原因 \| (.+) \|$/m)?.[1];
+  const selectionDetails = selectionBrief.includes('本轮暂不开仓。') ? report.main.indexOf('\n## 二、') : -1;
   const chartIndex = chartRun && result?.success && riskPayload?.trade_plan_result && !stockSelection
     ? report.main.search(/\n## (?:[一二三四五六七八九十]+、)?(?:初步分析|公司与投资逻辑|多维证据|双方分歧与裁决|确定性价格计划|分析计划摘要|取证证据摘要|关键证据|初步判断|入场决策表格)/) : -1;
   const finalReportContent = result ? (
@@ -3474,7 +3480,17 @@ const AgentTracePage: React.FC = () => {
                   <TracePriceChart key={chartRun} runId={chartRun} />
                 </React.Suspense>
               </>}
-              <Markdown components={reportComponents} remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>{report.main.slice(Math.max(0, chartIndex))}</Markdown>
+              <Markdown components={reportComponents} remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>
+                {selectionDetails > 0 ? report.main.slice(0, selectionDetails) : report.main.slice(Math.max(0, chartIndex))}
+              </Markdown>
+              {selectionDetails > 0 && (
+                <details className="mt-4 border-t border-border pt-3">
+                  <summary className="cursor-pointer text-sm font-medium">展开逐股条件、风险与复查依据</summary>
+                  <Markdown components={reportComponents} remarkPlugins={[[remarkGfm, { singleTilde: false }]]}>
+                    {report.main.slice(selectionDetails)}
+                  </Markdown>
+                </details>
+              )}
             </div>
           </div>
           {splitReportContent(result.content).appendix ? (
@@ -4015,7 +4031,16 @@ const AgentTracePage: React.FC = () => {
                   </div>
                 )}
                 {!isResearch && <div role="tabpanel" aria-label="结论" className={panelClass('verdict')}>
-                  <TraceVerdictPanel
+                  {selectionBrief ? (
+                    <section className="border-y border-border py-5">
+                      <div className={markdownProseClass}>
+                        <Markdown components={reportComponents} remarkPlugins={[remarkGfm]}>{selectionBrief}</Markdown>
+                      </div>
+                      {selectionReason && <p className="mt-3 text-sm leading-7 text-secondary-text">{selectionReason}</p>}
+                      <button type="button" className="mt-4 text-sm font-medium text-primary-text hover:underline"
+                        onClick={() => setActiveTab('report')}>阅读完整报告 →</button>
+                    </section>
+                  ) : <TraceVerdictPanel
                     result={result}
                     traceStatus={traceStatus}
                     debate={debate}
@@ -4029,7 +4054,7 @@ const AgentTracePage: React.FC = () => {
                       if (step) setActiveStep(step);
                       setActiveTab(tab);
                     }}
-                  />
+                  />}
                 </div>}
 
                 {needsDetails && <div role="status" className="py-4 text-sm text-secondary-text">

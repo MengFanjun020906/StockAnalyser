@@ -367,6 +367,7 @@ class PaperTradingDashboardService:
 
         payload["available"] = True
         payload["as_of"] = latest.get("as_of")
+        payload["execution_history"] = store.recent_execution(latest["as_of"])
         payload["settlement"] = self._settlement_block(latest.get("as_of"))
         payload["account"] = {
             "initial_cash": round(initial_cash, 2),

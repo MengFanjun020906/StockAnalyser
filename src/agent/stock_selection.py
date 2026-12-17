@@ -21,7 +21,7 @@ from src.agent.evidence.adapter import cards_to_json
 from src.agent.dimension_evidence import is_unreadable_fundamental_payload
 from src.agent.candidate_experts_v2.seed_facts import compact_seed_fact_packets_for_model
 from src.agent.judge_sanity import apply_judge_sanity
-from src.agent.trade_plan_guard import compute_atr20_pct, validate_plan_fields
+from src.agent.trade_plan_guard import compute_atr20_pct, validate_plan_fields, validate_price_plan
 from src.agent.llm_adapter import LLMResponse, LLMToolAdapter
 from src.agent.llm_telemetry import llm_telemetry_scope
 from src.agent.multi_expert import AgentState, ExpertOrchestrator
@@ -917,6 +917,17 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
     }
     recommended_items = [recommendation_by_code[code] for code in deep_dive_order if code in recommendation_by_code]
     displayed_recommendations = recommended_items[:5]
+    action = judge.get("final_action") or allocation.get("portfolio_action")
+    ready = action in {"open", "buy"} and any(
+        item["execution_mode"] == "immediate_open" for item in displayed_recommendations
+    )
+    if action in {"open", "buy"} and not ready:
+        action = "wait"
+    if not ready:
+        for item in recommendations:
+            if item.get("execution_mode") == "immediate_open":
+                item.update(action="wait", execution_mode="plain_wait", initial_position_pct=0)
+                item["decision_plan"]["mode"] = "plain_wait"
     headline_opportunity_items = _headline_opportunity_items(displayed_recommendations=displayed_recommendations)
     execution_recommendations = [
         item
@@ -925,6 +936,10 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
     ]
     focus_items = headline_opportunity_items[:1] + execution_recommendations[:1]
     focus_codes = list(dict.fromkeys(item["code"] for item in focus_items))
+    # Persist the same frozen plans used by the reader and the shadow books.
+    report["featured_picks"] = [recommendation_by_code[code]["decision_plan"] for code in focus_codes]
+    report["decision_plans"] = {code: item["decision_plan"] for code, item in recommendation_by_code.items()
+                                if item.get("has_plan") or item.get("has_deep_dive")}
     headline_watch_items = _headline_watch_items(
         displayed_recommendations=displayed_recommendations,
         primary_items=focus_items,
@@ -939,13 +954,17 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
     deterministic_scoring = report.get("deterministic_scoring", {})
 
     lines = [
-        "# 选股分析报告：下周可关注候选",
+        "# 选股分析报告",
+        "",
+        "**已有可执行计划，先复核账户限制。**" if ready else "**本轮暂不开仓。**",
+        *[_focus_line(recommendation_by_code[code]) for code in focus_codes],
+        *([_focus_line(headline_watch_items[0])] if headline_watch_items and not focus_codes else []),
         "",
         "## 一、核心推荐结论",
         "",
         "| 项目 | 结论 |",
         "| --- | --- |",
-        f"| 最终动作 | {_markdown_cell(_final_action_label(judge.get('final_action') or allocation.get('portfolio_action')))} |",
+        f"| 最终动作 | {_markdown_cell(_final_action_label(action))} |",
         f"| 裁决 | {_markdown_cell(_plan_verdict_label(judge.get('primary_plan_verdict')))} |",
         f"| 机会首选 | {_markdown_cell(_opportunity_candidate_label(headline_opportunity_items))} |",
         f"| 执行首选 | {_markdown_cell(_execution_candidate_label(execution_recommendations))} |",
@@ -956,7 +975,7 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
     ]
 
     if focus_codes:
-        lines.extend(["首选仅供短期复核。两个交易日后复查相对强弱，原计划的触发、失效和风控条件仍优先。", ""])
+        lines.extend(["两个交易日后复查相对强弱，若原计划先到期则提前复查。到价仍需确认。", ""])
     lines.extend([
         "## 二、推荐排序与入场决策" if execution_recommendations else "## 二、深挖结果与等待/排除决策",
         "",
@@ -1024,14 +1043,19 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
     ])
     if positions:
         for item in positions:
+            code = _normalize_stock_identity_code(item.get("code") or item.get("stock_code"))
+            decision = recommendation_by_code.get(code)
+            if not decision:
+                continue
+            blocked = decision["decision_plan"]["conflict"] or not ready
             lines.append(
                 "| {rank} | {stock} | {action} | {pct} | {entry} | {validity} | {review} |".format(
                     rank=item.get("rank") or "-",
                     stock=_markdown_cell(f"{item.get('code') or '-'} {item.get('name') or ''}".strip()),
-                    action=_markdown_cell(_final_action_label(item.get("action"))),
-                    pct=_markdown_cell(_format_pct(item.get("initial_position_pct"))),
-                    entry=_markdown_cell(_necessary_conditions_text(_entry_condition_source_from_plan(item))),
-                    validity=_markdown_cell(_signal_validity_text(item)),
+                    action=_markdown_cell(_final_action_label("wait" if blocked and item.get("action") in {"open", "buy"} else decision["action"])),
+                    pct=_markdown_cell(_format_pct(0 if blocked else item.get("initial_position_pct"))),
+                    entry=_markdown_cell(_necessary_conditions_text(decision)),
+                    validity=_markdown_cell(_signal_validity_text(decision)),
                     review=_markdown_cell(item.get("review_trigger") or "-"),
                 )
             )
@@ -1158,7 +1182,7 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
     if risk_controls:
         lines.extend(["", "## 附录四、风控条件"])
         lines.extend([f"- {item}" for item in risk_controls])
-    return "\n".join(lines).strip()
+    return _localize_internal_terms("\n".join(lines).strip())
 
 
 def _render_meta_agent_chain_section(report: Dict[str, Any], *, recommendations: List[Dict[str, Any]]) -> List[str]:
@@ -6255,8 +6279,8 @@ def _primary_report_core_reason(
 ) -> str:
     """Keep the final report centered on evidence and allocation, not debate prose."""
     allocation_reason = str(allocation.get("core_reason") or "").strip()
-    if allocation_reason:
-        return _brief_markdown_text(allocation_reason, 260)
+    if allocation_reason and allocation_reason != "按账户约束生成条件型组合计划。":
+        return _brief_markdown_text(allocation_reason, 155)
 
     stock_reasons: List[str] = []
     for result in deep_results[:3]:
@@ -6346,6 +6370,10 @@ def _recommendation_items(
             "action": summary.get("action_bias") or full.get("action_bias") or "wait",
             "action_strength": summary.get("action_strength") or full.get("action_strength") or "weak",
             "has_deep_dive": True,
+            "quote_trade_date": stock.get("quote_trade_date") or summary.get("quote_trade_date"),
+            "reference_price": stock.get("price") or stock.get("current_price") or (
+                full["reentry_reference"].get("current_price") if isinstance(full.get("reentry_reference"), dict) else None
+            ),
             "quote_basis": summary.get("quote_basis") or full.get("quote_basis"),
             "ideal_entry_zone": summary.get("ideal_entry_zone") or entry_quality.get("ideal_entry_zone"),
             "secondary_entry_zone": summary.get("secondary_entry_zone") or entry_quality.get("secondary_entry_zone"),
@@ -6411,12 +6439,16 @@ def _recommendation_items(
             "initial_position_pct": plan.get("initial_position_pct"),
             "initial_amount": plan.get("initial_amount"),
             "entry_condition": plan.get("entry_condition"),
+            "ideal_entry_zone": plan.get("ideal_entry_zone") or target.get("ideal_entry_zone"),
+            "entry_zone_low": plan.get("entry_zone_low"),
+            "entry_zone_high": plan.get("entry_zone_high"),
+            "stop_loss_price": plan.get("stop_loss_price"),
             "add_condition": plan.get("add_condition"),
             "stop_loss_condition": plan.get("stop_loss_condition"),
             "take_profit_condition": plan.get("take_profit_condition"),
             "entry_expiry_days": plan.get("entry_expiry_days"),
-            "signal_valid_days": plan.get("signal_valid_days"),
-            "signal_valid_until": plan.get("signal_valid_until"),
+            "signal_valid_days": plan.get("signal_valid_days") or target.get("signal_valid_days"),
+            "signal_valid_until": plan.get("signal_valid_until") or plan.get("valid_until") or target.get("signal_valid_until"),
             "signal_validity_label": plan.get("signal_validity_label"),
             "review_trigger": plan.get("review_trigger"),
             "plan_reason": plan.get("reason"),
@@ -6425,6 +6457,11 @@ def _recommendation_items(
     items = list(by_code.values())
     for item in items:
         item["execution_mode"] = _execution_mode(item)
+        item["decision_plan"] = _decision_plan(item)
+        if item["decision_plan"]["conflict"]:
+            item["execution_mode"] = "plain_wait"
+            item["action"] = "wait"
+            item["decision_plan"]["mode"] = "plain_wait"
         if item["execution_mode"] == "conditional_open" and not item.get("no_chase_line"):
             item["no_chase_line"] = _default_no_chase_condition()
     items.sort(key=lambda item: (
@@ -6616,7 +6653,7 @@ def _has_opportunity_hard_exclusion(item: Dict[str, Any]) -> bool:
 
 def _is_headline_opportunity_item(item: Dict[str, Any]) -> bool:
     action = str(item.get("action") or "").strip().lower()
-    if action in {"reject", "avoid"}:
+    if action in {"reject", "avoid"} or (item.get("decision_plan") or {}).get("conflict"):
         return False
     if _has_opportunity_hard_exclusion(item):
         return False
@@ -6742,12 +6779,14 @@ def _render_recommendation_block(rank: int, item: Dict[str, Any]) -> List[str]:
         f"### {medal}：{_markdown_cell(_stock_label(item))}{title_suffix}",
         "",
     ]
-    if mode == "conditional_open":
+    if item["decision_plan"]["conflict"]:
+        lines.extend([_necessary_conditions_text(item), ""])
+    elif mode == "conditional_open":
         lines.extend(_render_conditional_entry_table(item))
     elif mode == "strong_watch":
         lines.extend(_render_strong_watch_table(item))
     else:
-        actionable = mode == "immediate_open" or _is_actionable_recommendation(item)
+        actionable = mode == "immediate_open"
         lines.extend(_render_standard_recommendation_table(item, actionable=actionable))
     reasons = _recommendation_reasons(item)
     if reasons:
@@ -6771,10 +6810,10 @@ def _render_standard_recommendation_table(item: Dict[str, Any], *, actionable: b
     ]
     if actionable:
         rows.append(
-            f"| 理想入场区间 | {_markdown_cell(item.get('ideal_entry_zone') or item.get('entry_condition') or '等待回踩或突破确认')} |"
+            f"| 理想入场区间 | {_markdown_cell(_necessary_conditions_text(item))} |"
         )
     else:
-        wait_entry = item.get("ideal_entry_zone") or item.get("entry_condition")
+        wait_entry = item["decision_plan"]["condition"]
         if _has_meaningful_wait_field(wait_entry):
             rows.append(f"| 关注条件 | {_markdown_cell(wait_entry)} |")
 
@@ -6793,11 +6832,11 @@ def _render_standard_recommendation_table(item: Dict[str, Any], *, actionable: b
         add_condition = item.get("add_condition") or "-"
         if _has_meaningful_wait_field(add_condition):
             rows.append(f"| 加仓条件 | {_markdown_cell(add_condition)} |")
-        stop_loss = item.get("stop_loss") or item.get("stop_loss_condition") or "-"
+        stop_loss = item["decision_plan"]["stop"] or "-"
         if _has_meaningful_wait_field(stop_loss):
             rows.append(f"| 止损位 | {_markdown_cell(stop_loss)} |")
     else:
-        wait_stop = item.get("stop_loss") or item.get("stop_loss_condition") or item.get("failure_condition")
+        wait_stop = item["decision_plan"]["stop"] or item.get("failure_condition")
         if _has_meaningful_wait_field(wait_stop):
             rows.append(f"| 失效条件 | {_markdown_cell(wait_stop)} |")
 
@@ -6894,10 +6933,9 @@ def _render_conditional_entry_table(item: Dict[str, Any]) -> List[str]:
         f"| 行情口径 | {_markdown_cell(_quote_basis_label(item.get('quote_basis')))} |",
         f"| 必要条件 | {_markdown_cell(_necessary_conditions_text(item))} |",
         f"| 信号有效期 | {_markdown_cell(_signal_validity_text(item))} |",
-        f"| 加分条件 | {_markdown_cell(_bonus_conditions_text(item))} |",
         f"| 止盈目标 | {_markdown_cell(_take_profit_condition_text(item))} |",
-        f"| 止损位 | {_markdown_cell(item.get('stop_loss_condition') or item.get('stop_loss') or '缺失：未给出止损位')} |",
-        f"| 可试探仓位 | {_markdown_cell(_conditional_position_text(item))} |",
+        f"| 止损位 | {_markdown_cell(item['decision_plan']['stop'] or '缺失：未给出止损位')} |",
+        "| 当前仓位安排 | 条件确认前不开仓 |",
         f"| 禁止追高 | {_markdown_cell(item.get('no_chase_line') or _default_no_chase_condition())} |",
         f"| 失效条件 | {_markdown_cell(_failure_condition_text(item))} |",
         f"| 加仓条件 | {_markdown_cell(item.get('add_condition') or '首仓后量价继续确认、回踩不破且板块同步走强，再按账户上限评估。')} |",
@@ -6922,131 +6960,89 @@ def _render_strong_watch_table(item: Dict[str, Any]) -> List[str]:
     ]
 
 
-def _conditional_entry_trigger(item: Dict[str, Any]) -> str:
-    triggers = [
-        item.get("entry_condition"),
-        item.get("auction_trigger"),
-        item.get("breakout_trigger"),
-        item.get("pullback_trigger"),
-        item.get("ideal_entry_zone"),
-    ]
-    text = "；".join(str(value).strip() for value in triggers if _has_text_value(value))
-    return text or "等待竞价承接、放量突破或回踩不破后再小仓试探。"
-
-
-def _entry_condition_source_from_plan(plan: Dict[str, Any]) -> Dict[str, Any]:
+def _decision_plan(item: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep the approved portfolio condition intact. Never promote a secondary zone."""
+    condition = next((str(item[key]).strip() for key in (
+        "entry_condition", "ideal_entry_zone", "pullback_trigger"
+    ) if _has_text_value(item.get(key))), "")
+    if condition == "价格回落至均值回归锚点附近且未破前低":
+        zone = str(item.get("ideal_entry_zone") or "")
+        condition = ("仅作观察，" + zone if re.search(r"\d+\.\d+", zone) and "深一档" not in zone
+                     else "缺少明确价格，需补充区间和失效条件后复核")
+    stop = str(item.get("stop_loss_condition") or item.get("stop_loss") or "")
+    # Only annotate a single unambiguous price range. Ignore dates, percentages,
+    # moving-average periods, time windows and Fibonacci ratios.
+    # Numbers in explanatory parentheses often name dates or historical support,
+    # not the proposed entry. Keep them in the full condition, outside the summary.
+    main_clause = re.split(r"；|，或|深一档|次优", condition, maxsplit=1)[0]
+    price_text = re.sub(r"[（(][^（）()]*[）)]", "", main_clause)
+    ranges = re.findall(
+        r"(?<![\d./-])(\d+(?:\.\d{1,2})?)\s*元?\s*[-~～—–至]\s*(\d+(?:\.\d{1,2})?)"
+        r"(?![\d./-]|\s*(?:%|％|日|天|分|倍|个|年|月|周|亿|万|点|成))", price_text,
+    )
+    low = high = None
+    if len(ranges) == 1 and re.search(r"元|区间|观察区|回踩|回落|入场|买入", price_text):
+        low, high = sorted(map(float, ranges[0]))
+    stop_match = re.search(r"(?:^|跌破|止损(?:位)?|失效位|低于)\s*[:：]?\s*(\d+(?:\.\d+)?)(?![\d.]|\s*(?:日|%|％|年|月|倍))", stop)
+    # Numeric fields take precedence. A disagreement cannot authorize a trade.
+    validation = validate_price_plan(
+        entry_low=item.get("entry_zone_low") if item.get("entry_zone_low") is not None else low,
+        entry_high=item.get("entry_zone_high") if item.get("entry_zone_high") is not None else high,
+        stop_loss=item.get("stop_loss_price") if item.get("stop_loss_price") is not None else (
+            stop_match[1] if stop_match else None
+        ),
+    )
+    observed = validation["observed"]
+    bounds = observed["entry_zone_low"], observed["entry_zone_high"]
+    conflict = validation["status"] == "invalid" or (low is not None and (low, high) != bounds)
+    if None not in bounds and not conflict:
+        if low is None:
+            condition = f"{bounds[0]:.2f}–{bounds[1]:.2f} 元　{condition}".strip()
+        low, high = bounds
+    if item.get("stop_loss_price") is not None:
+        if stop_match and observed["stop_loss_price"] != float(stop_match[1]):
+            conflict = True
+        elif not stop_match:
+            stop = f"{item['stop_loss_price']} 元　{stop}".strip()
     return {
-        "entry_condition": plan.get("entry_condition"),
-        "ideal_entry_zone": plan.get("ideal_entry_zone"),
-        "pullback_trigger": plan.get("pullback_trigger"),
+        "code": item["code"], "name": item.get("name"), "condition": condition,
+        "entry_low": low, "entry_high": high, "stop": stop, "conflict": conflict,
+        "signal_valid_until": item.get("signal_valid_until"),
+        "quote_trade_date": item.get("quote_trade_date"),
+        "review_trigger": item.get("review_trigger"), "mode": item.get("execution_mode"),
     }
 
 
-def _split_condition_clauses(text: Any) -> List[str]:
-    raw = str(text or "").strip()
-    if not raw:
-        return []
-    raw = raw.replace("，且", "；").replace("，并", "；").replace("，同时", "；")
-    clauses = re.split(r"[；;，,]\s*", raw)
-    return [clause.strip(" ，。") for clause in clauses if clause.strip(" ，。")]
-
-
-def _condition_is_price_gate(clause: str) -> bool:
-    return any(marker in clause for marker in ("价格", "股价", "回踩", "入场区间", "区间", "附近"))
-
-
-def _condition_is_volume_gate(clause: str) -> bool:
-    if any(marker in clause for marker in ("K线", "下影", "小阳线", "十字星")):
-        return False
-    return any(marker in clause for marker in ("成交量", "量能")) and any(
-        marker in clause for marker in ("萎缩", "缩量", "80%", "70%", "60%")
-    )
-
-
-def _condition_is_bonus(clause: str) -> bool:
-    bonus_markers = (
-        "MACD",
-        "金叉",
-        "长下影",
-        "下影线",
-        "小阳线",
-        "十字星",
-        "主力",
-        "资金",
-        "净流入",
-        "分时",
-        "不快速跌破",
-        "放量反弹",
-    )
-    return any(marker in clause for marker in bonus_markers)
-
-
 def _necessary_conditions_text(item: Dict[str, Any]) -> str:
-    values = [
-        item.get("ideal_entry_zone"),
-        item.get("entry_zone"),
-        item.get("pullback_trigger"),
-        item.get("entry_condition"),
-    ]
-    clauses: List[str] = []
-    for value in values:
-        clauses.extend(_split_condition_clauses(value))
-    necessary: List[str] = []
-    price_gate = next((clause for clause in clauses if _condition_is_price_gate(clause)), "")
-    volume_gate = next((clause for clause in clauses if _condition_is_volume_gate(clause)), "")
-    for clause in (price_gate, volume_gate):
-        if clause:
-            necessary.append(clause)
-    if necessary:
-        if price_gate and not volume_gate:
-            necessary.append("成交量缩至20日均量80%以下，或至少明显低于前一放量日")
-        return "；".join(dict.fromkeys(necessary))
-    for clause in clauses:
-        if _condition_is_bonus(clause):
-            continue
-        necessary.append(clause)
-        if len(necessary) >= 2:
-            break
-    if not necessary and _has_text_value(item.get("entry_condition")):
-        necessary.append(str(item.get("entry_condition")).strip())
-    return "；".join(dict.fromkeys(necessary)) or "价格回到计划入场区，并出现缩量回踩或支撑不破。"
+    plan = item["decision_plan"]
+    if plan["conflict"]:
+        return "暂停执行，价格区间或失效位冲突，需重新核对"
+    return plan["condition"] or "条件未明确，需复核"
 
 
-def _bonus_conditions_text(item: Dict[str, Any]) -> str:
-    values = [
-        item.get("entry_condition"),
-        item.get("auction_trigger"),
-        item.get("breakout_trigger"),
-        item.get("pullback_trigger"),
-        item.get("ideal_entry_zone"),
-    ]
-    clauses: List[str] = []
-    for value in values:
-        clauses.extend(_split_condition_clauses(value))
-    bonus = [
-        clause for clause in clauses
-        if _condition_is_bonus(clause)
-        and not _condition_is_price_gate(clause)
-        and not _condition_is_volume_gate(clause)
-    ]
-    if not bonus:
-        bonus = [
-            "MACD 收窄或金叉",
-            "出现长下影线/小阳线等止跌 K 线",
-            "主力资金重新净流入",
-        ]
-    unique = list(dict.fromkeys(bonus))[:3]
-    if len(unique) == 1:
-        return unique[0]
-    return "满足其一即可：" + " / ".join(unique)
-
-
-def _conditional_position_text(item: Dict[str, Any]) -> str:
-    pct = item.get("initial_position_pct")
-    pct_num = _safe_float(pct)
-    if pct_num > 0:
-        return _format_pct(pct)
-    return "5%-10% 试探仓，需受账户现金与单票上限约束；账户缺失时不写确定仓位。"
+def _focus_line(item: Dict[str, Any]) -> str:
+    plan = item["decision_plan"]
+    next_step = _necessary_conditions_text(item)
+    if plan["entry_low"] and not plan["conflict"]:
+        low, high = plan["entry_low"], plan["entry_high"]
+        next_step = f"观察 {low:.2f}–{high:.2f} 元"
+        if "缩量企稳" in re.split(r"；|，或", plan["condition"], maxsplit=1)[0]:
+            next_step += "，关注缩量企稳"
+        reference = _safe_float(item.get("reference_price"))
+        if reference > high:
+            next_step += f"，上沿较报告价低 {(1 - high / reference) * 100:.1f}%"
+        elif reference > 0:
+            next_step += "，报告价已低于下沿，需复核" if reference < low else "，报告价在区间内，仍需确认"
+    else:
+        next_step = re.sub(r"^仅观察，不立即开仓[：:]", "", next_step)
+        next_step = re.split(r"[；。]|，或", next_step, maxsplit=1)[0]
+        if len(next_step) > 58:
+            next_step = "条件较多，需逐项核对下方计划"
+    until = plan["signal_valid_until"]
+    expiry = f" · 有效至 {until}" if until else ""
+    if not until and item.get("signal_valid_days"):
+        expiry = f" · {item['signal_valid_days']} 个交易日内复核"
+    return f"- **{_markdown_cell(_stock_label(item))}**　{_markdown_cell(next_step + expiry)}"
 
 
 def _take_profit_condition_text(item: Dict[str, Any]) -> str:
@@ -7121,6 +7117,8 @@ def _format_score(value: Any) -> str:
 def _quote_basis_label(value: Any) -> str:
     raw = str(value or "").strip()
     labels = {
+        "pre_open": "盘前",
+        "after_close": "盘后",
         "intraday": "盘中实时数据",
         "latest_trading_day": "最近有效交易日",
         "eod": "收盘后数据",
@@ -7882,8 +7880,107 @@ def _markdown_cell(value: Any) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
 
+# Internal schema keys and tool names must never leak into the Chinese report;
+# only proper nouns (Tushare, Wyckoff, MACD, ATR, ocfps) stay in English.
+_INTERNAL_FIELD_LABELS = {
+    "action_bias": "动作倾向",
+    "pricing_agent": "定价模块",
+    "tradable_count": "可成交标的数",
+    "mean_reversion_anchor": "均值回归锚点",
+    "profit_ratio": "获利盘比例",
+    "avg_cost": "平均成本",
+    "pre_open": "盘前",
+    "wyckoff_phase": "威科夫阶段",
+    "max_chase_premium": "最大追高溢价",
+    "inflow_days": "净流入天数",
+    "portfolio_action": "组合动作",
+    "recommended_position_count": "建议持仓数",
+    "initial_total_position_pct": "初始总仓位比例",
+    "reserved_cash_pct": "预留现金比例",
+    "max_single_position_pct": "单票仓位上限",
+    "max_total_equity_exposure_pct": "总权益暴露上限",
+    "max_acceptable_drawdown_pct": "可接受回撤上限",
+    "default_stop_loss_pct": "默认止损比例",
+    "not_evaluable": "不可评估",
+    "theme_profile": "主题画像",
+    "analyze_trend": "趋势分析",
+    "invalidation_level": "失效位",
+    "risk_constraints": "风险约束",
+    "account_summary": "账户摘要",
+    "allow_margin": "允许融资",
+    "amplitude_ratio": "振幅比",
+    "bias_ma20": "相对20日均线乖离",
+    "breakdown_accelerating": "破位加速",
+    "data_quality": "数据质量",
+    "days_to_peak": "距峰值天数",
+    "deep_dive_results": "深挖结果",
+    "dip_median": "回撤中位数",
+    "effective_n": "有效样本数",
+    "failure_condition": "失效条件",
+    "fundamental_context": "基本面背景",
+    "ideal_entry_zone": "理想入场区间",
+    "investor_profile": "投资者画像",
+    "macd_area_ratio": "MACD面积比",
+    "main_net_inflow": "主力净流入",
+    "market_regime": "市场状态",
+    "missing_fields": "缺失字段",
+    "negative_score": "负面评分",
+    "news_event": "新闻事件",
+    "p20_return": "20日收益",
+    "p_below_current": "低于现价概率",
+    "pct_pop_then_down": "冲高回落形态",
+    "pop_median": "获利概率中位数",
+    "price_structure": "价格结构",
+    "quote_basis": "行情口径",
+    "range_pct_60": "60日区间涨幅",
+    "range_pct_120": "120日区间涨幅",
+    "no_chase_line": "禁追高线",
+    "sector_rankings": "板块排名",
+    "sentiment_state": "情绪状态",
+    "trending_up": "上行趋势",
+    "trending_down": "下行趋势",
+    "risk_level": "风险等级",
+    "rsi_6": "相对强弱指标6",
+    "rsi_12": "相对强弱指标12",
+    "stop_loss": "止损位",
+    "target_1": "第一目标",
+    "theme_mismatch": "主题不匹配",
+    "theme_status": "主题状态",
+    "trend_direction": "趋势方向",
+    "trend_state": "趋势状态",
+    "unrelated_confirmed": "已确认无关",
+    "quality_repair_desk": "质量复核席",
+    "momentum_desk": "动量席",
+    "theme_catalyst_desk": "主题催化席",
+    "early_turn_desk": "早转席",
+    "search_comprehensive_intel": "综合情报检索",
+    "analyze_price_structure": "价格结构分析",
+    "daily_basic": "每日指标",
+    "calculate_ma": "均线计算",
+    "fina_indicator": "财务指标",
+    "moneyflow_dc": "东财资金流",
+}
+
+
+def _localize_internal_terms(text: str) -> str:
+    """Replace internal schema keys / tool names with Chinese labels."""
+    if not text:
+        return text
+    for raw in sorted(_INTERNAL_FIELD_LABELS, key=len, reverse=True):
+        text = re.sub(
+            rf"(?<![A-Za-z0-9_]){re.escape(raw)}(?![A-Za-z0-9_])",
+            _INTERNAL_FIELD_LABELS[raw],
+            text,
+        )
+    text = _translate_machine_tokens(text)
+    text = re.sub(r"([\u4e00-\u9fff])=([^\s，,。；;])", r"\1为\2", text)
+    # Chinese labels should not be separated by a stray space left by token swaps.
+    return re.sub(r"(?<=[\u4e00-\u9fff]) +(?=[\u4e00-\u9fff])", "", text)
+
+
 def _translate_machine_tokens(text: str) -> str:
     token_labels = {
+        **_INTERNAL_FIELD_LABELS,
         "accept_with_changes": "有条件采纳",
         "wait_for_more_data": "等待更多证据",
         "immediate_open": "可执行开仓",
@@ -7903,6 +8000,8 @@ def _translate_machine_tokens(text: str) -> str:
         "strong": "强",
         "none": "无",
         "after_close": "盘后数据",
+        "pre_open": "盘前",
+        "after_close": "盘后",
         "intraday": "盘中实时数据",
         "latest_trading_day": "最近有效交易日",
         "unknown": "未知",

@@ -29,6 +29,7 @@ from src.agent.stock_selection import (
     _candidate_has_desk_tag,
     _compact_candidate_seed,
     _compact_tool_result_for_trace,
+    _localize_internal_terms,
     _normalize_deep_dive_payload,
     _persist_seed_pool_quality_snapshot,
     _resolve_candidate_discovery_mode,
@@ -728,6 +729,36 @@ def test_should_run_stock_selection_only_for_planning_watchlist():
     assert should_run_stock_selection(context) is False
 
 
+def test_report_localizes_internal_schema_keys():
+    text = (
+        "上游 action_bias 均为等待，pricing_agent 的 tradable_count=0；"
+        "wyckoff_phase=markdown；仅在回踩 mean_reversion_anchor 174.80 附近；"
+        "profit_ratio 0.985、avg_cost 8.5534；pre_open 口径；判决状态 not_evaluable；"
+        "portfolio_action 与 recommended_position_count 均为空，max_chase_premium=0。"
+    )
+
+    localized = _localize_internal_terms(text)
+
+    for leaked in (
+        "action_bias",
+        "pricing_agent",
+        "tradable_count",
+        "wyckoff_phase",
+        "mean_reversion_anchor",
+        "profit_ratio",
+        "avg_cost",
+        "pre_open",
+        "not_evaluable",
+        "portfolio_action",
+        "recommended_position_count",
+        "max_chase_premium",
+    ):
+        assert leaked not in localized
+    assert "动作倾向" in localized
+    assert "盘前" in localized
+    assert "174.80" in localized
+
+
 def test_stock_selection_report_humanizes_candidate_sources_and_tags():
     report = {
         "orchestration_mode": "expert_graph",
@@ -923,7 +954,7 @@ def test_stock_selection_pipeline_runs_all_stages_with_summaries():
         )
 
     assert result.success is True
-    assert "选股分析报告：下周可关注候选" in result.final_markdown
+    assert "选股分析报告" in result.final_markdown
     assert "核心推荐结论" in result.final_markdown
     assert "深挖结果与等待/排除决策" in result.final_markdown
     assert "Execute 证据摘要" not in result.final_markdown
@@ -1677,9 +1708,10 @@ def test_stock_selection_wait_with_conditions_renders_conditional_entry():
     assert "| 必要条件 |" in recommendation_section
     assert "| 信号有效期 | 2 个交易日，未触发则失效 |" in recommendation_section
     assert "竞价强承接且开盘 15 分钟不破分时均线" in recommendation_section
-    assert "| 加分条件 | 竞价强承接且开盘 15 分钟不破分时均线 |" in recommendation_section
+    assert "| 必要条件 | 竞价强承接且开盘 15 分钟不破分时均线 |" in recommendation_section
     assert "| 加分条件 | 满足其一即可：竞价强承接且开盘 15 分钟不破分时均线 |" not in recommendation_section
-    assert "| 可试探仓位 | 5%-10% 试探仓" in recommendation_section
+    assert "| 当前仓位安排 | 条件确认前不开仓 |" in recommendation_section
+    assert "5%-10% 试探仓" not in recommendation_section
     assert "| 禁止追高 | 高开超过 6% 且无回踩不追 |" in recommendation_section
     assert "| 失效条件 | 跌破前一日低点或板块退潮；跌破前一日低点 |" in recommendation_section
 
@@ -1756,9 +1788,9 @@ def test_stock_selection_report_uses_chinese_labels_and_split_entry_conditions()
     assert "### 字段说明" not in main_report
     assert "Meta-Agent 链路对齐" not in main_report
     assert "Execute 证据摘要" not in main_report
-    assert "| 必要条件 | 价格回踩42.50-43.22区间；成交量萎缩至20日均量80%以下 |" in main_report
-    assert "| 1 | 603260 合盛硅业 | 等待 | 0% | 价格回踩42.50-43.22区间；成交量萎缩至20日均量80%以下 | AI 未给出有效期，需补充后执行 | - |" in main_report
-    assert "| 加分条件 | 满足其一即可：MACD金叉 / 主力资金净流入 |" in main_report
+    assert "| 必要条件 | 价格回踩42.50-43.22区间；成交量萎缩至20日均量80%以下；乖离修复至8%以下；MACD金叉；主力资金净流入 |" in main_report
+    assert "| 1 | 603260 合盛硅业 | 等待 | 0% | 价格回踩42.50-43.22区间；成交量萎缩至20日均量80%以下；乖离修复至8%以下；MACD金叉；主力资金净流入 | AI 未给出有效期，需补充后执行 | - |" in main_report
+    assert "满足其一即可" not in main_report
 
 
 def test_stock_selection_headline_and_meta_chain_align_with_deep_dive_body():
@@ -2440,7 +2472,7 @@ def test_executor_uses_stock_selection_for_watchlist_scan():
 
     assert result.success is True
     assert result.stock_selection["success"] is True
-    assert "选股分析报告：下周可关注候选" in result.content
+    assert "选股分析报告" in result.content
     assert not adapter.call_with_tools.called
 
 
@@ -3282,3 +3314,26 @@ def test_apply_trade_plan_validation_rejects_inverted_stop_without_downgrade(mon
     assert result["status"] == "invalid"
     assert result["blocked"] is True
     assert result["issues"][0]["code"] == "stop_loss_above_entry_zone"
+
+
+def test_selection_keeps_one_gate_and_blocks_price_conflict():
+    position = dict(code="300046", name="示例公司", execution_mode="conditional_open", action="wait",
+                    entry_condition="仅在2026-12-16起2个交易日内缩量回踩22.30-21.67元（12-14结构）并企稳",
+                    signal_valid_until="2026-12-17", stop_loss_condition="有效跌破21.60元")
+    report = {
+        "judge_decision": {"summary": {"final_action": "wait"}},
+        "portfolio_allocation": {"full": {"positions_plan": [position]}},
+        "single_stock_deep_dive": {"full": {"results": [{
+            "summary": {"code": "300046", "ideal_entry_zone": "深一档观察区21.00-21.70元"},
+            "full": {"stock": {"price": 24.33, "quote_trade_date": "2026-12-15"}},
+        }]}},
+    }
+    main = render_stock_selection_markdown(report).split("<!-- APPENDIX_SEPARATOR -->")[0]
+    assert "21.00-21.70" not in main and main.count(position["entry_condition"]) == 2
+    assert "8.3%" in main and "成交量缩至20日均量80%" not in main
+    assert report["featured_picks"][0]["entry_low"] == 21.67
+    position["stop_loss_condition"] = "收盘跌破21.80元"
+    blocked = render_stock_selection_markdown(report)
+    assert "暂停执行" in blocked and "条件入场 1" not in blocked
+    assert report["decision_plans"]["300046"]["conflict"]
+    assert position["execution_mode"] == "conditional_open"

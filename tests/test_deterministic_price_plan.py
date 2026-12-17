@@ -1511,3 +1511,28 @@ def test_merge_keeps_non_na_price_rows_untouched() -> None:
     assert "等回踩确认后再评估" in merged
     assert "N/A" not in merged.split("<!-- deterministic-price-plan:start -->")[0]
 
+
+
+def test_trace_review_keeps_original_cutoff_and_rejects_basis_mismatch(monkeypatch):
+    from src.agent import trace_chart
+
+    snapshot = _snapshot()
+    plan = evaluate_price_plan(snapshot, PRICE_PLAN_PARAMS_V1)
+    base = plan.actual_as_of_session
+    rows = [bar.model_dump() for bar in snapshot.daily_bars]
+    following = [{**rows[-1], "trade_date": base + timedelta(days=i)} for i in (1, 2, 3)]
+    later = [dict(rows[-1]), *following]
+
+    def load(code, **kwargs):
+        assert not kwargs["fallback_to_network"]
+        return pd.DataFrame(rows if kwargs["target_date"] == base else later), "db_cache"
+
+    monkeypatch.setattr(trace_chart, "load_history_df", load)
+    through = base + timedelta(days=2)
+    view = trace_chart.chart_for_plan(plan.model_dump(), through=through)
+    assert view["bars"][-1][0] == base.isoformat()
+    assert len(view["forward"]) == 2 and view["forward"][-1][0] == through.isoformat()
+    assert view["zones"] and all(z["progress"] for z in view["zones"])
+    later[0].update(open=1, high=1, low=1, close=1)
+    mismatch = trace_chart.chart_for_plan(plan.model_dump(), through=through)
+    assert "forward" not in mismatch and "口径" in mismatch["notice"]

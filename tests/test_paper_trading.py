@@ -752,3 +752,66 @@ def test_featured_session_uses_only_prior_picks_and_exits_once(tmp_path, monkeyp
     assert store.positions_on(tomorrow) == []
     assert store.list_decisions()[0]["status"] == "closed"
     engine.dispose()
+
+
+def test_finished_window_nested_verdict_and_preopen_rerun(tmp_path):
+    from src.agent.paper_trading.featured import signals
+
+    def write(name, finished, code, **fields):
+        root = tmp_path / name
+        root.mkdir()
+        (root / "summary.json").write_text(json.dumps(dict(success=True, finished_at=finished)))
+        report = {"judge_decision": {"summary": {"final_action": "wait"}},
+                  "featured_picks": [dict(code=code, **fields)]}
+        (root / "stock_selection.json").write_text(json.dumps(dict(success=True, final_report_json=report)))
+        return root
+
+    morning = write("20261124-080000-trace-daily", "2026-11-24T00:25:00+00:00", "600001")
+    write("20261123-080000-trace-old", "2026-11-23T08:25:00", "600002")
+    write("20261124-081000-trace-expired", "2026-11-24T08:31:00", "600003", signal_valid_until="2026-11-23")
+    write("20261124-082000-trace-future", "2026-11-24T08:32:00", "600004", quote_trade_date="2026-11-24")
+    opening = write("20261124-090000-trace-open", "2026-11-24T09:30:00", "600005")
+    conflict = write("20261124-083000-trace-conflict", "2026-11-24T08:35:00", "600006")
+    (conflict / "judge_decision.json").write_text('{"summary":{"final_action":"reject"}}')
+    write("20261124-084000-trace-price", "2026-11-24T08:51:00", "600007", conflict=True)
+    write("20261124-081200-trace-same", "2026-11-24T08:24:59", "600001")
+    skips = []
+    assert signals(tmp_path, DECISION_DAY, DAY, skips) == {"600001": morning.name}
+    assert len(skips) == 5
+    assert signals(tmp_path, DAY, date(2026, 11, 25)) == {"600005": opening.name}
+
+
+@pytest.mark.parametrize("book", ["C", "E"])
+def test_scheduled_legacy_report_reaches_ledger_and_explains_risk(tmp_path, monkeypatch, book):
+    from datetime import timedelta
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from src.storage import StockDaily
+
+    config = _config(tmp_path)
+    folder = Path(config.agent_paper_trading_trace_dir) / "20261124-080000-trace-daily-selection"
+    folder.mkdir(parents=True)
+    (folder / "summary.json").write_text('{"success":true,"finished_at":"2026-11-24T08:25:00"}')
+    (folder / "stock_selection.json").write_text(json.dumps({
+        "success": True, "final_report_json": {"judge_decision": {"summary": {"final_action": "wait"}}},
+    }))
+    (folder / "final.md").write_text("| 机会首选 | 688825 |\n| 执行首选 | 688825 |")
+    engine = create_engine("sqlite://")
+    StockDaily.__table__.create(engine)
+    factory = sessionmaker(bind=engine)
+    with factory() as session:
+        for offset in range(-21, 1):
+            session.add(StockDaily(date=DAY + timedelta(days=offset), code="688825",
+                                   open=40, high=41, low=39, close=40, volume=5000))
+        session.commit()
+    monkeypatch.setattr(runner, "_benchmark_close", lambda *args: None)
+    store = _store(tmp_path, book)
+    for _ in range(2):
+        runner.run_paper_session(as_of=DAY, config=config, db=SimpleNamespace(get_session=factory),
+                                 book=book, store=store, write_report=False)
+    history = store.recent_execution(DAY.isoformat())
+    assert len(history) == 1
+    assert history[0]["triggered"] == 1 and history[0]["filled"] == 0
+    assert "风险预算" in history[0]["details"][0]["reason"]
+    assert store.ingests()[0]["payload"]["picks"] == {"688825": folder.name}
+    engine.dispose()
