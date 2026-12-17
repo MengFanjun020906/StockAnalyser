@@ -40,6 +40,7 @@ RUN set -eux; \
     apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     curl \
+    poppler-utils \
     wkhtmltopdf \
     fontconfig \
     libjpeg62-turbo \

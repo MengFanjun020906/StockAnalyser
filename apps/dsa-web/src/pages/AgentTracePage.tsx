@@ -22,7 +22,8 @@ import {
   UserRound,
   Wrench,
 } from 'lucide-react';
-import Markdown from 'react-markdown';
+import Markdown, { type Components } from 'react-markdown';
+import './researchReport.css';
 import remarkGfm from 'remark-gfm';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
@@ -2421,13 +2422,60 @@ const TimelineStep: React.FC<{
 
 const TracePriceChart = React.lazy(() => import('../components/agent/TracePriceChart'));
 
-const reportComponents = {
+const baseReportComponents = {
   table: ({ children }: React.ComponentProps<'table'>) => (
     <div className="my-4 max-w-full overflow-x-auto rounded-lg border border-border" tabIndex={0} role="region" aria-label="报告表格">
       <table className="w-full border-collapse text-[13px] leading-6">{children}</table>
     </div>
   ),
 };
+
+const researchComponents: Components = {
+  table: ({ node, children }) => {
+    const head = node?.children.find(child => child.type === 'element' && child.tagName === 'thead');
+    const row = head?.type === 'element' && head.children.find(child => child.type === 'element' && child.tagName === 'tr');
+    const labels = row && row.type === 'element' ? row.children.flatMap(cell =>
+      cell.type === 'element' && cell.tagName === 'th' && cell.children[0]?.type === 'text'
+        ? [cell.children[0].value] : []) : [];
+    if (labels.join('|') !== '公司|关系类型|核对结果|原文') {
+      return <baseReportComponents.table>{children}</baseReportComponents.table>;
+    }
+    return (
+      <div className="research-filings my-4">
+        <table aria-label="公司公告核对" className="w-full border-collapse text-[13px] leading-6">{children}</table>
+      </div>
+    );
+  },
+  a: ({ children, href }: React.ComponentProps<'a'>) => (
+    <a href={href} target={href?.match(/^https?:\/\//i) ? '_blank' : undefined} rel="noopener noreferrer">
+      {children}
+    </a>
+  ),
+};
+
+function ResearchChecks({ audit, checks }: { audit: Record<string, unknown> | null; checks: string[] }) {
+  const steps = toRecordList(audit?.steps).filter(step => typeof step.goal === 'string');
+  const stages = toRecordList(audit?.stages);
+  const phases = Array.from(new Set(stages.map(item => item.stage).filter((name): name is string => typeof name === 'string')));
+  if (!steps.length) {
+    return <ol className="list-decimal space-y-2 pl-5 text-sm">{checks.map(check => <li key={check}>{check}</li>)}</ol>;
+  }
+  return (
+    <section aria-label="核查进度" className="text-sm">
+      {phases.length > 0 && <p className="mb-3 text-xs leading-6 text-secondary-text">{phases.join(' → ')}</p>}
+      <ul className="divide-y divide-border/60 border-y border-border">
+        {steps.map((step, index) => (
+          <li key={index} className="flex items-baseline gap-4 py-2.5">
+            <span className={`shrink-0 text-xs font-medium ${step.covered ? 'text-success' : 'text-warning'}`}>
+              {step.covered ? '已有资料' : '证据不足'}
+            </span>
+            <span className="min-w-0 break-words leading-6">{String(step.goal)}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
 const markdownProseClass = [
   'mx-auto max-w-[780px] text-[14px] leading-7 text-foreground [overflow-wrap:anywhere]',
@@ -3428,6 +3476,9 @@ const AgentTracePage: React.FC = () => {
   };
 
   const reportQuality = result ? asRecord(result.report_quality) : null;
+  const researchAudit = isResearch ? asRecord(reportQuality?.evidence_audit) : null;
+  const partialResearch = isResearch && reportQuality?.status === 'incomplete' && traceStatus === 'done';
+  const reportComponents = isResearch ? researchComponents : baseReportComponents;
   const reviewStatus = reportQuality?.review_status;
   const reviewMissing = toStringList(reportQuality?.review_missing);
   const chartRun = traceRunIdFromArtifactDir(result?.artifact_dir);
@@ -3945,9 +3996,12 @@ const AgentTracePage: React.FC = () => {
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-secondary-text">
                     {traceStatus === 'running' ? <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" /> : null}
-                    {traceStatus === 'done' ? <Check className="h-3.5 w-3.5 text-success" /> : null}
+                    {partialResearch ? <AlertTriangle aria-hidden className="h-3.5 w-3.5 text-warning" />
+                      : traceStatus === 'done' ? <Check className="h-3.5 w-3.5 text-success" /> : null}
                     {traceStatus === 'error' ? <AlertTriangle className="h-3.5 w-3.5 text-danger" /> : null}
-                    <span>{statusMessage}</span>
+                    {partialResearch ? (
+                      <span role="status" className="font-medium text-warning">部分问题尚未核实</span>
+                    ) : <span>{statusMessage}</span>}
                     {resolvedRoute ? (
                       <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] text-secondary-text">
                         {traceRouteLabel(resolvedRoute, resolvedIntent)}
@@ -4039,13 +4093,17 @@ const AgentTracePage: React.FC = () => {
                 </div>}
                 {isResearch && activeTab === 'chain' && !detailsId && (
                   <div role="tabpanel" aria-label="研究过程" className="space-y-4">
-                    <ol className="list-decimal space-y-2 pl-5 text-sm">
-                      {toStringList(result.planner?.checks).map(check => <li key={check}>{check}</li>)}
-                    </ol>
+                    <ResearchChecks audit={researchAudit} checks={toStringList(result.planner?.checks)} />
                     {result.tool_calls.length > 0
                       ? <L2Detail toolCalls={result.tool_calls} selectedIndex={selectedToolIndex} onSelect={setSelectedToolIndex} selectedTool={selectedTool} />
                       : <p className="text-sm text-secondary-text">{running ? statusMessage : '本轮没有调用外部数据工具。'}</p>}
-                    {toStringList(reportQuality?.final_issues).map(issue => <p key={issue}>{issue}</p>)}
+                    {toStringList(reportQuality?.final_issues).length > 0 && (
+                      <Collapsible title="查看复核记录" defaultOpen={false}>
+                        {toStringList(reportQuality?.final_issues).map((issue, index) => (
+                          <p key={index} className="mb-2 break-words text-sm leading-6 text-secondary-text">{issue}</p>
+                        ))}
+                      </Collapsible>
+                    )}
                   </div>
                 )}
                 {!isResearch && !detailsId && <div role="tabpanel" aria-label="链路" className={panelClass('chain')}>

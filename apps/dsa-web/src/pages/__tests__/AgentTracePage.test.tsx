@@ -83,6 +83,30 @@ describe('AgentTracePage', () => {
     expect(screen.getByText('核实样本区间')).toBeInTheDocument();
   });
 
+  it('retains research caveats on history and opens cited pages without losing the answer', async () => {
+    mocks.getAccounts.mockResolvedValue({ accounts: [] });
+    const url = 'https://static.cninfo.com.cn/finalpage/2025-01-08/1222502508.PDF#page=4';
+    mocks.getTraceSession.mockResolvedValue({ message: '样本关联排名', stockCode: '', status: 'success',
+      result: { success: true, session_id: 'trace-funds', planner: { intent: 'qa', research: true },
+        content: `| 公司 | 关系类型 | 核对结果 | 原文 |\n|---|---|---|---|\n| 甲公司 | 投资 | 待核实 | [第4页](${url}) |`, tool_calls: [], events: [],
+        report_quality: { status: 'incomplete', source: 'research', final_issues: ['内部校验细节'],
+          evidence_audit: { steps: [{ goal: '查询公告', covered: true }, { goal: '逐家核查', covered: false }],
+            stages: [{ stage: '核查公告' }, { stage: '整理结果' }] } } } });
+    renderPage('/agent-trace/trace-funds');
+    expect(await screen.findByText('部分问题尚未核实')).toBeVisible();
+    expect(screen.getByRole('table', { name: '公司公告核对' })).toBeVisible();
+    const link = screen.getByRole('link', { name: '第4页' });
+    expect(link).toHaveAttribute('href', url);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    fireEvent.click(screen.getByText('研究过程'));
+    expect(screen.getByText('核查公告 → 整理结果')).toBeVisible();
+    expect(screen.getByText('证据不足')).toBeVisible();
+    expect(screen.getByText('已有资料')).toBeVisible();
+    fireEvent.click(screen.getByText('查看复核记录'));
+    expect(screen.getByText('内部校验细节')).toBeVisible();
+  });
+
   it('reclassifies a new question after an old selection report is opened', async () => {
     mocks.getAccounts.mockResolvedValue({ accounts: [] });
     mocks.getTraceSession.mockResolvedValue({ message: '明天买什么股票', stockCode: '', status: 'success',
