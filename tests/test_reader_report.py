@@ -169,3 +169,8 @@ def test_validate_rendered_scenarios_against_original_observations(debate):
     assert quality["review_status"] == "partial"
     assert quality["review_missing"] == ["分歧延续", "走势恶化"]
     assert "7.02" not in report and "8.44买入" not in report
+
+
+def test_selection_research_terms_are_localized():
+    text = render_reader_report("# 选股分析报告\n\nget_market_indices、trend_strength、KDJ_J、get_tushare_stk_factor")
+    assert "市场指数、趋势强度、随机指标敏感线、技术指标" in text

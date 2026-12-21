@@ -11,6 +11,7 @@ export type CandidateDecisionAction = {
   tone?: CandidateDecisionTone;
   strength?: string;
   reason?: string;
+  entryNote?: string;
 };
 
 export type CandidateDecisionEvidence = {
@@ -307,6 +308,8 @@ export const CandidateDecisionTable: React.FC<CandidateDecisionTableProps> = ({
                   {/* Reason text */}
                   <p className="line-clamp-2 text-sm leading-6 text-secondary-text">{humanizeReason(item.primaryReason || '')}</p>
                 </div>
+
+                {item.action.entryNote && <p className="mt-1 text-sm leading-6 text-foreground">{item.action.entryNote}</p>}
 
                 {/* Row 3: Chips + Evidence toggle */}
                 <div className="mt-3 flex items-center justify-between gap-2">

@@ -16,6 +16,19 @@ from statistics import mean
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 
+def market_blocks_open(regime: Dict[str, Any]) -> bool:
+    """Hard allocation veto shared with offline replays. A size cap is not a veto."""
+    name = str(regime.get("regime") or "").strip().lower()
+    risk = str(regime.get("risk_level") or "").strip().lower()
+    volatility = str(regime.get("volatility_bucket") or "").strip().lower()
+    trend_up = str(regime.get("trend_direction") or "").strip().lower() == "up" or name in {
+        "trending_up", "bull_volatile",
+    }
+    return name in {"risk_off", "panic"} or risk in {"high", "extreme"} or (
+        volatility == "extreme" and not trend_up
+    )
+
+
 class VolatilityBucket(str, Enum):
     VERY_LOW = "very_low"
     LOW = "low"

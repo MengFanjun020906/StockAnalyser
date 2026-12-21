@@ -14,7 +14,7 @@ from typing import Any, Dict
 
 
 # 提示词文本版本；仅在 prompt 文案变更时更新，与产物中的 prompt_versions 对应。
-PROMPT_VERSION = "2026-11-21"
+PROMPT_VERSION = "2026-12-18"
 
 ROLE_BOUNDARY = """\
 你不是投资顾问，不提供最终投资建议，不承诺收益，也不替用户做交易决定。
@@ -92,7 +92,7 @@ def build_candidate_discovery_prompt(payload: Dict[str, Any]) -> str:
 {ROLE_BOUNDARY}
 
 任务：
-根据用户问题、账户约束、市场状态和候选策略，生成一组可继续分析的股票候选池。候选池只代表“值得进一步取证”，不代表买入推荐。
+根据用户问题、偏好、市场状态和候选策略，生成一组可继续分析的股票候选池。候选池只代表“值得进一步取证”，不代表买入推荐。
 
 输入：
 {_dump(payload)}
@@ -175,19 +175,20 @@ def build_candidate_screening_prompt(payload: Dict[str, Any]) -> str:
 2. 行情时效无法确认，且无法补充行情工具。
 3. 主趋势为空头且没有明确反转证据。
 4. 回踩/低吸型机会乖离率过高且没有回踩计划；但突破、涨停、资金接力型机会不得只因乖离率高直接淘汰，必须改用可成交性、次日承接、开板/分歧转一致和失效条件判断。
-5. 流动性不足，账户买卖可能明显冲击价格。
+5. 证券自身流动性不足。不得假设用户的账户金额、交易数量或冲击成本。
 6. 近期重大利空、业绩预警、监管处罚、减持压力未澄清。
 7. 对用户风险偏好明显不匹配。
 8. 如果候选带有 theme_profile：只有 `theme_regime=mainline_markup` 且 `stock_role` 为 `core_leader/core_midcap/high_beta_leader` 时，超买/偏离上轨才可从淘汰项降级为“强势但需承接确认”；`climax_extension/theme_risk_off` 或 `late_chaser/exhaustion_candidate/follower` 不得因主题热度直接升为 deep_dive。
 
 评分规则：
 - 总分范围为 0-100。
-- 技术结构 25 分，基本面质量 20 分，板块环境 15 分，消息风险 15 分，账户适配 15 分，数据质量 10 分。
+- 技术结构 25 分，基本面质量 20 分，板块环境 15 分，消息风险 15 分，风险偏好与持有周期匹配 15 分，数据质量 10 分。
+- account_fit 只衡量明确的偏好与周期，不能使用余额、现金或持仓。未录入账户不扣分，不列为数据缺失。
 - 任何硬性淘汰项命中时，screening_result 必须为 reject，分数不得高于 40。
 - 2 个以上核心维度为 missing / tool_failed 时，screening_result 最高只能为 monitor。
 - 如果 market_regime 为 risk_off / panic，或 volatility_bucket 为 extreme 且 regime 不是 trending_up / bull_volatile，不得只因热点或涨停把候选升为 deep_dive；必须降低趋势突破候选权重。
 - 如果 market_regime 为 trending_up / bull_volatile 且 volatility_bucket 为 elevated / high_vol / extreme，高波动不是 deep_dive 否决项；强势候选可进入深挖，但必须标注更小首仓和次日承接确认。
-- `theme_profile.overbought_interpretation` 只能解释超买含义，不能覆盖流动性、重大利空、账户仓位和 Risk Gate；若 `chase_permission` 为 `blocked/strong_watch_only`，screening_result 最高为 monitor。
+- `theme_profile.overbought_interpretation` 只能解释超买含义，不能覆盖流动性、重大利空和 Risk Gate；若 `chase_permission` 为 `blocked/strong_watch_only`，screening_result 最高为 monitor。
 
 {JSON_RULES}
 {COMMON_ENUMS}
@@ -228,11 +229,11 @@ _DEEP_DIVE_COMMON_REQUIREMENTS = """\
 5. 资金/筹码如缺失，必须降低动作强度。
 6. 必须给出价格、量能、公告、业绩或板块环境失效条件。
 7. 如果无法给止损位，不得建议 open。
-8. 6 个核心维度中有 2 个以上为 missing / tool_failed / unknown 时，action_bias 不得为 open。
+8. account_fit 仅评估偏好和周期，无法判断则 neutral。账户、余额和持仓不属于证券证据，缺失不降级，也不改变入场区间。6 个核心维度中有 2 个以上为 missing / tool_failed / unknown 时，action_bias 不得为 open。
 9. `summary.main_supporting_evidence`、`summary.main_risks`、`full.key_evidence`、`full.risk_flags`、`full.failure_conditions` 不能空泛；只要输入里有工具数据，就必须提炼成可读证据。
 10. `full.dimension_summary.*.summary` 必须写成具体中文结论，例如“MA5/MA20 多头但 RSI 超买”或“资金流工具失败，不能确认主力同步”，不得只写“有利/不利/无数据”。
 11. 如果某项工具失败，要把失败写入对应维度和 `missing_evidence/tool_failures`，但不要因此抹掉其他维度已有的有效证据。
-12. 即使 action_bias=wait，也要尽量给出“不能直接买的原因、次日可触发条件、禁止追高、失效条件”；无法给止损或失效条件时必须保持 weak/none，不得包装成可执行买点。
+12. 即使 action_bias=wait，也要尽量给出“不能直接买的原因、次日可触发条件、禁止追高、失效条件”；根据该股证据填写目标、有效交易日数和复查条件，无法判断时填 null。无法给止损或失效条件时必须保持 weak/none，不得包装成可执行买点。
 13. 面向用户的文字不得出现内部字段名、函数名或 snake_case 标识（例如 action_bias、pricing_agent、mean_reversion_anchor、profit_ratio、pre_open），必须改写成中文表述；Tushare、Wyckoff、MACD、ATR、RSI、ocfps 等专有名词可以保留。"""
 
 
@@ -270,6 +271,8 @@ _DEEP_DIVE_OUTPUT_SCHEMA = """\
       "failure_condition": "",
       "target_1": "",
       "target_2": "",
+      "signal_valid_days": null,
+      "review_trigger": "",
       "risk_reward_comment": ""
     },
     "dimension_summary": {
@@ -345,7 +348,7 @@ failure_condition（论点证伪，可非价格）：纯跟风无独立逻辑、
 主要警惕：纯跟风、板块见顶、龙头退潮带崩补涨股。""",
     "unknown": """\
 【通用深度分析（未识别明确打法，按保守通用流程）】
-没有明确的 setup_type 时，按通用六维流程评估：技术面、基本面、消息面、资金/筹码、板块环境、账户匹配。
+没有明确的 setup_type 时，按通用六维流程评估：技术面、基本面、消息面、资金/筹码、板块环境、风险偏好与周期匹配。
 核心论点（必须证伪）：该股当前是否存在“证据完整、可执行、风险可控”的买点。
 stop_loss（价格风控线）：必须给出明确价格止损位，给不出则 action_bias 不得为 open。
 failure_condition（论点证伪，可非价格）：支撑买点的关键证据被推翻（如资金证伪、业绩证伪、关键技术结构破坏）。
@@ -600,6 +603,9 @@ def build_pricing_agent_prompt(payload: Dict[str, Any]) -> str:
 5. 输入中的 market_context.forward_probability 只是后验概率证据，不是买卖信号；low_confidence=true 时只能作为弱证据，不得作为主要开仓理由。
 6. reentry_reference 只能用于解释等待回踩、分批入场或 TRIM 后买回参考；不得把 reentry_price 当作保证成交价或必然到达价。
 7. 每个 scenario 必须包含 condition、action、entry_zone、stop_loss、failure_condition、risk_reward_comment。
+   按股票本身的证据独立定价，不将账户、资金余额或实际持仓作为定价依据。仅可引用代码一致的个股参考价，禁止使用指数点位。只选一个有依据的情景，均不满足时 selected_scenario 填 null。
+   入场区间、确认条件、止损、失效条件、目标或退出规则、有效交易日数和复查触发分别填写。缺证据填 null 并说明缺口，不得编造价格或时限。
+   仅当全部入场条件只有价格区间时，condition 可精确写成“次日开盘价在观察区间内”或“次日收盘价在观察区间内”，entry_zone 写“下限–上限元”，stop_loss 写“跌破数值元”，take_profit_condition 写“数值元止盈”，均使用实际数字。需要量能、盘口、资金、消息等其他确认时必须保留完整条件，禁止简化为价格条件。
 8. 如果 theme_regime=mainline_markup 且 stock_role 为 core_leader/core_midcap/high_beta_leader，Breakout_Continuation 仍只能在“主题同步走强 + 个股承接确认 + 明确失效条件”下输出 conditional_open；不得因主线核心直接 immediate_open。
 9. 如果 theme_regime=climax_extension/theme_risk_off，或 stock_role=late_chaser/exhaustion_candidate，Breakout_Continuation 最高为 watch/strong_watch，必须强化 Fakeout_Exhaustion 和 Mean_Reversion_Pullback。
 
@@ -634,6 +640,9 @@ def build_pricing_agent_prompt(payload: Dict[str, Any]) -> str:
             "entry_zone": "",
             "stop_loss": "",
             "failure_condition": "",
+            "take_profit_condition": "",
+            "signal_valid_days": null,
+            "review_trigger": "",
             "risk_reward_comment": "",
             "constraints_used": []
           }}
@@ -650,10 +659,22 @@ def build_pricing_agent_prompt(payload: Dict[str, Any]) -> str:
 
 
 def build_portfolio_allocation_prompt(payload: Dict[str, Any]) -> str:
+    paper = ""
+    if (payload.get("account_summary") or {}).get("paper_book") == "A":
+        paper = (
+            "本次仅用于严格模拟盘，资金与持仓均为虚拟。不开即时仓，首仓比例和金额为零。"
+            "仅当可用资金为正、未持有、定价情景为 conditional_open 且唯一条件为次日开盘价或收盘价在观察区间内，"
+            "可用 portfolio_action=wait、action=wait、execution_mode=conditional_open，在该股 positions_plan "
+            "单独增加 paper_position_pct 数值（占模拟权益的百分比，不超过 paper_cap_pct 和可用资金）。"
+            "对应 entry_condition、stop_loss_condition、take_profit_condition 必须逐字复制选中情景的 "
+            "condition、stop_loss、take_profit_condition。其他情况不要填写 paper_position_pct。"
+        )
+    position_field = '"paper_position_pct": null,' if paper else ""
     return f"""\
 你是账户感知股票分析系统中的“组合配置 Agent”。
 {ROLE_BOUNDARY}
 你只输出账户约束下的条件型组合配置方案，供用户自行决策。
+{paper}
 
 任务：
 基于候选深度分析结果和账户约束，输出最终持仓配置计划。你必须先考虑风险预算，再考虑收益空间。
@@ -669,7 +690,7 @@ def build_portfolio_allocation_prompt(payload: Dict[str, Any]) -> str:
 5. 如果开盘价或当前价高于 no_chase_line，回踩/低吸型计划必须自动降级为 wait；强势突破/涨停/资金接力型计划只有在出现明确承接确认、分歧转一致、可成交且止损/失效条件清晰时，才允许保留 conditional_open，且首仓必须降档。
 6. 每只股票必须给动作、首仓比例或不买原因、入场条件、信号有效期、加仓条件、止损条件、复查触发。
 7. 候选整体质量不足时输出本轮不建仓。
-8. 账户摘要为空或可用现金缺失时，portfolio_action 不得为 open；但如果候选具备强势延续条件、明确触发条件和失效条件，可以输出 action=wait + execution_mode=conditional_open，并将仓位写为“需按账户约束确认”或保守试探区间。
+8. 账户摘要为空、可用现金缺失或不大于零时，portfolio_action 不得为 open，首仓为零，不估算买入金额。保留有证据的机会和原定价情景，不得仅因账户限制拒绝股票、压低价格或删除计划。符合条件的计划用 action=wait + execution_mode=conditional_open。核心原因说明证券依据，账户限制另列。
 9. 如果 market_regime 为 risk_off / panic，portfolio_action 必须为 wait 或 reject；如果 volatility_bucket 为 extreme 且 regime 不是 trending_up / bull_volatile，不得主动开新仓。
 10. 如果 market_regime 为 high_volatility 或 volatility_bucket 为 elevated / high_vol / extreme，任何 open/conditional_open 计划首仓必须显著降档，并写入 auto_downgrade_rules；若 regime 为 trending_up / bull_volatile，不得把高波动单独当作 reject 理由，但仍需降低首仓并等待承接确认。
 11. candidate_discovery 里的 signal_score/final_score 只是“入池召回分”，不得当成买入推荐分，也不得据此决定首选排序。
@@ -712,6 +733,7 @@ def build_portfolio_allocation_prompt(payload: Dict[str, Any]) -> str:
         "execution_mode": "immediate_open | conditional_open | strong_watch | plain_wait | reject",
         "initial_position_pct": 0,
         "initial_amount": 0,
+        {position_field}
         "entry_condition": "",
         "entry_expiry_days": 2,
         "signal_valid_days": 2,
@@ -766,6 +788,15 @@ def build_adversarial_review_prompt(payload: Dict[str, Any]) -> str:
 
 
 def build_judge_decision_prompt(payload: Dict[str, Any]) -> str:
+    paper = ""
+    if (payload.get("account_summary") or {}).get("paper_book") == "A":
+        paper = (
+            "本次仅审核虚拟资金。必须在 full 中单独输出 approved_paper_codes 字符串数组，默认空数组。"
+            "逐股核对 paper_proposals、定价、风险和反方意见。仅当 primary_plan_verdict=accept、final_action=wait、"
+            "无需修改、未持有且唯一入场条件为次日开盘价或收盘价在观察区间内，才可把明确批准的六位股票代码列入数组。"
+            "存在任何额外量价、资金、分时、消息、止损或时效疑点均不得批准。批准只用于下一交易日模拟。"
+        )
+    approval_field = '"approved_paper_codes": [],' if paper else ""
     return f"""\
 你是账户感知股票分析系统中的“Judge 裁决 Agent”。
 {ROLE_BOUNDARY}
@@ -779,9 +810,10 @@ def build_judge_decision_prompt(payload: Dict[str, Any]) -> str:
 {_dump(payload)}
 
 裁决规则：
+{paper}
 1. 如果反方指出 2 个以上核心证据缺口且主方案仍为 open，必须裁定 accept_with_changes、wait_for_more_data 或 reject。
 2. 如果主方案中任一股票价格高于 no_chase_line 且既没有回踩确认，也没有突破延续的承接确认/分歧转一致/可成交条件，该股票必须降级为 wait。
-3. 如果账户约束缺失，最终动作不得为 open。
+3. 如果账户约束缺失、可用现金未知或不大于零，最终动作不得为 open。仅因账户限制不能否定研究机会或删除条件计划。
 4. 如果候选池不足或候选发现阶段为 insufficient_candidates，最终动作必须为 monitor 或 reject。
 5. 如果候选池已经形成，但证据质量不足、资金/基本面/消息缺口较多或市场状态 unknown，最终动作优先用 wait 或 monitor；不要把“不能立即建仓”写成 reject。
 6. 只有出现硬排除、候选池为空、明确重大风险或全部候选均不适合继续观察时，才能裁决 reject。
@@ -802,6 +834,7 @@ def build_judge_decision_prompt(payload: Dict[str, Any]) -> str:
   "summary": {{"primary_plan_verdict": "accept | accept_with_changes | reject | wait_for_more_data", "final_action": "open | wait | reject | monitor", "decision_summary": "", "next_step": "render_final_report | rerun_candidate_discovery | request_user_input | stop_no_trade"}},
   "full": {{
     "winner": "primary | opposing | mixed | insufficient_data",
+    {approval_field}
     "accepted_arguments": [],
     "rejected_arguments": [],
     "required_plan_changes": [],

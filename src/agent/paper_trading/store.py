@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
+from math import isfinite
 from datetime import date
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
@@ -239,10 +241,17 @@ class PaperTradingStore:
             if "outcomes" not in payload:
                 continue  # Older ledgers cannot explain missing fills.
             outcomes = payload["outcomes"]
+            orders = {order["symbol"]: order for order in payload.get("conditional_orders", [])}
+            details = []
+            for symbol, reason in outcomes.items():
+                if symbol in orders:
+                    trigger = orders[symbol]["trigger"]
+                    reason = f"条件单已成交，{trigger}" if symbol in payload["filled"] else f"条件单已失效，{reason}"
+                details.append({"symbol": symbol, "reason": reason})
             history.append({
                 "day": row["decision_date"], "filled": len(payload["filled"]),
                 "triggered": len(payload["triggered"]) if "triggered" in payload else None,
-                "details": [{"symbol": symbol, "reason": reason} for symbol, reason in outcomes.items()],
+                "details": details,
                 "skipped": [item["reason"] for item in payload.get("skips", [])],
             })
         return history
@@ -553,3 +562,40 @@ def resolve_store_dir(config: Any) -> Path:
 
 def store_path_for(config: Any, book: str) -> Path:
     return resolve_store_dir(config) / f"{str(book).lower()}.db"
+
+
+def selection_snapshot(config: Any, as_of: date) -> Dict[str, Any]:
+    """Read the strict book without initializing, topping up or settling it."""
+    path = store_path_for(config, "A")
+    initial = float(getattr(config, "agent_paper_trading_initial_cash", 100000.0))
+    nav, positions = None, []
+    if path.exists():
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            account = db.execute("SELECT book, initial_cash FROM paper_account WHERE account_id = 1").fetchone()
+            if account:
+                if account["book"] != "A":
+                    raise ValueError("模拟账本不匹配")
+                initial = float(account["initial_cash"])
+            nav = db.execute(
+                "SELECT as_of, cash, equity, market_value, positions_count FROM paper_nav "
+                "WHERE as_of <= ? ORDER BY as_of DESC LIMIT 1", (as_of.isoformat(),),
+            ).fetchone()
+            if nav:
+                positions = db.execute(
+                    "SELECT symbol, quantity, avg_price, last_price FROM paper_positions WHERE as_of = ?",
+                    (nav["as_of"],),
+                ).fetchall()
+                if len(positions) != nav["positions_count"]:
+                    raise ValueError("模拟持仓与净值记录不一致")
+            elif db.execute("SELECT 1 FROM paper_nav LIMIT 1").fetchone():
+                raise ValueError("模拟账本只有未来记录")
+    cash, equity, market = (nav["cash"], nav["equity"], nav["market_value"]) if nav else (initial, initial, 0)
+    if not all(isfinite(x) and x >= 0 for x in (cash, equity, market)) or abs(cash + market - equity) > 0.02:
+        raise ValueError("模拟净值数据异常")
+    return {
+        "as_of": nav["as_of"] if nav else None, "available_cash": cash,
+        "total_equity": equity, "total_market_value": market,
+        "positions": [dict(row) for row in positions],
+    }

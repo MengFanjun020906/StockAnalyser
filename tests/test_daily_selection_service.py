@@ -161,3 +161,52 @@ def test_daily_selection_respects_no_notify(monkeypatch, tmp_path):
     assert result["status"] == "ok"
     assert result["notified"] is False
     assert notifier.messages == []
+
+
+def test_scheduled_context_reads_only_strict_book_without_refunding(tmp_path):
+    from src.agent.paper_trading.store import PaperTradingStore, store_path_for
+    from src.agent.stock_selection import _account_summary
+    from src.agent.selection_account import account_status
+
+    config = _config(tmp_path, agent_paper_trading_enabled=True, agent_paper_trading_initial_cash=45000,
+                     agent_paper_trading_position_cap_pct=12)
+    day = datetime(2026, 11, 23, 18)
+    first = daily_selection_service._scheduled_context("选股", config, day)
+    assert first.accounts[0].available_cash == 45000
+    assert first.metadata["paper_cap_pct"] == 12
+    assert not store_path_for(config, "A").exists()
+    store = PaperTradingStore(store_path_for(config, "A"), "A")
+    store.ensure_account(38000)
+    assert daily_selection_service._scheduled_context("选股", config, day).accounts[0].available_cash == 38000
+    other = PaperTradingStore(store_path_for(config, "C"), "C")
+    other.ensure_account(99000)
+    store.save_nav("2026-11-20", dict(cash=37500, equity=37500, market_value=0))
+    store.save_positions(day.date(), [dict(symbol="600001", quantity=3000, avg_price=12, last_price=13)])
+    store.save_nav(day.date(), dict(cash=0, equity=39000, market_value=39000, positions_count=1))
+    store.save_nav("2026-11-24", dict(cash=50000, equity=50000, market_value=0))
+    early = daily_selection_service._scheduled_context("选股", config, day.replace(hour=8))
+    assert early.accounts[0].available_cash == 37500
+    assert early.metadata["paper_session"] == "2026-11-23"
+    after = daily_selection_service._scheduled_context("选股", config, day)
+    assert after.accounts[0].available_cash == 0
+    assert after.accounts[0].total_equity == 39000
+    assert after.positions[0].symbol == "600001" and after.positions[0].position_pct == 100
+    assert account_status(_account_summary(after))["status"] == "no_cash"
+    assert len(store.nav_curve()) == 3 and other.initial_cash() == 99000
+    config.agent_paper_trading_enabled = False
+    assert not daily_selection_service._scheduled_context("选股", config, day).accounts
+
+
+def test_scheduled_unreadable_ledger_does_not_fabricate_starting_cash(tmp_path):
+    from src.agent.paper_trading.store import store_path_for
+    from src.agent.stock_selection import _account_summary
+    from src.agent.selection_account import account_status
+
+    config = _config(tmp_path, agent_paper_trading_enabled=True)
+    path = store_path_for(config, "A")
+    path.parent.mkdir()
+    path.write_bytes(b"invalid ledger")
+    context = daily_selection_service._scheduled_context("选股", config, datetime(2026, 11, 23, 18))
+    assert not context.accounts and not context.positions
+    assert account_status(_account_summary(context))["status"] == "cash_unknown"
+    assert path.read_bytes() == b"invalid ledger"

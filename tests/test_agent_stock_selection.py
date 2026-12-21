@@ -2295,7 +2295,7 @@ def test_stock_selection_deep_dive_fills_missing_entry_fields_from_fallback_temp
     assert entry_quality["ideal_entry_zone"] == "等待回踩或突破确认"
     assert entry_quality["secondary_entry_zone"] == "突破后回踩不破"
     assert entry_quality["no_chase_line"] == "高于关键压力位且乖离扩大时不追"
-    assert entry_quality["stop_loss"] == "跌破关键支撑或账户止损线"
+    assert entry_quality["stop_loss"] == "跌破关键支撑，具体价位待确认"
     assert entry_quality["target_1"] == "前高或筹码压力位"
     assert entry_quality["target_2"] == "趋势延伸位"
 
@@ -2514,7 +2514,8 @@ def test_multi_agent_orchestrator_uses_expert_graph_stock_selection_for_watchlis
     assert not adapter.call_with_tools.called
 
 
-def test_stock_selection_regime_risk_off_downgrades_open_plan():
+@pytest.mark.parametrize("fallback", [False, True])
+def test_stock_selection_regime_risk_off_downgrades_open_plan(fallback):
     registry = _registry_with_candidates([{"code": "600001", "name": "测试一", "market": "cn", "source": "test"}])
     registry.register(ToolDefinition(
         name="detect_market_regime",
@@ -2538,7 +2539,9 @@ def test_stock_selection_regime_risk_off_downgrades_open_plan():
         _json_response({"stage": "candidate_discovery", "status": "ok", "summary": {"candidate_codes": ["600001"]}, "full": {"candidates": [{"code": "600001", "name": "测试一"}]}}),
         _json_response({"stage": "candidate_screening", "status": "ok", "summary": {"deep_dive_targets": ["600001"]}, "full": {"shortlist": [{"code": "600001", "name": "测试一", "screening_result": "deep_dive", "score": 80, "score_breakdown": {}}]}}),
         _json_response({"stage": "single_stock_deep_dive", "status": "ok", "summary": {"code": "600001", "name": "测试一", "action_bias": "open", "action_strength": "medium"}, "full": {"stock": {"code": "600001", "name": "测试一"}, "action_bias": "open", "missing_evidence": []}}),
-        _json_response({
+        _json_response({"stage": "meta_orchestrator", "summary": {}, "full": {"packages": []}}),
+        _json_response({"stage": "pricing_agent", "summary": {}, "full": {"if_then_order_matrix": []}}),
+        _json_response({}) if fallback else _json_response({
             "stage": "portfolio_allocation",
             "status": "ok",
             "summary": {"portfolio_action": "open", "recommended_position_count": 1, "initial_total_position_pct": 10, "reserved_cash_pct": 90, "core_reason": "模型认为可开仓", "main_constraint": ""},
@@ -2557,6 +2560,11 @@ def test_stock_selection_regime_risk_off_downgrades_open_plan():
     )
 
     allocation = result.final_report_json["portfolio_allocation"]
+    audit = result.to_dict()["allocation_audit"]
+    assert audit["source"] == ("fallback" if fallback else "pipeline")
+    assert audit["before_market"] == "open"
+    assert audit["before_review"] == "wait"
+    assert datetime.fromisoformat(audit["at"]).tzinfo
     assert allocation["summary"]["portfolio_action"] == "wait"
     assert allocation["summary"]["initial_total_position_pct"] == 0
     assert allocation["full"]["positions_plan"][0]["action"] == "wait"
@@ -3337,3 +3345,363 @@ def test_selection_keeps_one_gate_and_blocks_price_conflict():
     assert "暂停执行" in blocked and "条件入场 1" not in blocked
     assert report["decision_plans"]["300046"]["conflict"]
     assert position["execution_mode"] == "conditional_open"
+
+
+def _research_scenario():
+    return {
+        "scenario_name": "Mean_Reversion_Pullback", "action": "wait", "execution_mode": "conditional_open",
+        "entry_zone": "回踩10.00–10.20元", "condition": "缩量企稳", "stop_loss": "跌破9.60元",
+        "failure_condition": "放量跌破前低", "take_profit_condition": "11.50元分批止盈",
+        "signal_valid_days": 2, "review_trigger": "收盘复核成交量",
+    }
+
+
+def test_account_independent_research_and_guarded_execution():
+    stock = {"code": "600001", "name": "测试一"}
+    scenario = _research_scenario()
+    matrix = [{**stock, "selected_scenario": scenario["scenario_name"], "scenarios": [scenario], "data_status": "ok"}]
+    allocation = {**stock, "rank": 1, "action": "open", "execution_mode": "immediate_open",
+                  "initial_position_pct": 5, "initial_amount": 2500, "entry_condition": "回踩10.00–10.20元",
+                  "stop_loss_condition": "跌破9.60元", "signal_valid_days": 2}
+    stages = [
+        ("candidate_discovery", {"candidate_codes": ["600001"]}, {"candidates": [stock]}),
+        ("candidate_screening", {"deep_dive_targets": ["600001"]},
+         {"shortlist": [{**stock, "score": 86, "screening_result": "deep_dive"}]}),
+        ("single_stock_deep_dive", {**stock, "action_bias": "open", "action_strength": "medium",
+         "key_reason": "趋势和成交量同步改善", "quote_basis": "latest_trading_day"},
+         {"stock": stock, "action_bias": "open", "missing_evidence": []}),
+        ("meta_orchestrator", {}, {"packages": []}),
+        ("pricing_agent", {"priced_count": 1}, {"if_then_order_matrix": matrix}),
+        ("portfolio_allocation", {"portfolio_action": "open", "initial_total_position_pct": 5,
+         "recommended_position_count": 1}, {"positions_plan": [allocation]}),
+        ("adversarial_review", {"opposing_summary": "复核承接"}, {"opposing_thesis": {}}),
+        ("judge_decision", {"primary_plan_verdict": "accept", "final_action": "open",
+         "decision_summary": "同意", "next_step": "render_final_report"}, {"winner": "primary"}),
+    ]
+    plans = []
+    for status, cash in [("no_account", None), ("cash_unknown", None), ("no_cash", 0), ("cash_present", 50000)]:
+        ctx = _context()
+        if status == "no_account":
+            ctx.accounts = []
+        else:
+            ctx.accounts[0].available_cash = cash
+        adapter = MagicMock()
+        adapter.call_text.side_effect = [
+            _json_response({"stage": key, "status": "ok", "summary": summary, "full": full})
+            for key, summary, full in stages
+        ]
+        with patch.object(stock_selection_module, "score_symbol_composite", return_value={}):
+            result = run_stock_selection_pipeline(
+                task="比较本轮候选", agent_user_context=ctx, tool_registry=_registry_with_candidates([stock]),
+                llm_adapter=adapter, run_id="account-separation-" + status,
+            )
+        assert result.success, result.error
+        assert len(adapter.call_text.call_args_list) == 8
+        for call in adapter.call_text.call_args_list[:5]:
+            assert "5w账户" not in str(call) and "available_cash" not in str(call)
+        report = result.final_report_json
+        plan = report["opportunity_plans"]["600001"]
+        assert plan["status"] == "conditional", plan
+        plans.append(plan)
+        assert report["account_execution"]["status"] == status
+        audit = result.allocation_audit
+        assert audit["after_market"] == "open"
+        position = report["portfolio_allocation"]["full"]["positions_plan"][0]
+        if status == "cash_present":
+            assert audit["before_review"] == "open"
+            assert position["initial_position_pct"] > 0
+            continue
+        assert audit["before_review"] == "wait"
+        assert report["judge_decision"]["summary"]["final_action"] != "open"
+        assert position["initial_position_pct"] == 0 and not position["initial_amount"]
+        assert report["featured_picks"][0]["mode"] == "plain_wait"
+        assert "缩量企稳" in report["featured_picks"][0]["condition"]
+        for text in ("10.00", "缩量企稳", "9.60", "11.50", "放量跌破前低", "2 个交易日", "收盘复核成交量",
+                     "机会首选 | 600001", "执行首选 | 暂无可执行标的", report["account_execution"]["note"]):
+            assert text in result.final_markdown
+        assert "首仓比例" not in result.final_markdown
+        assert "accept" not in result.final_markdown
+    assert all(plan == plans[0] for plan in plans)
+
+
+def test_fallback_pricing_anchors_are_stock_specific():
+    ctx = SelectionRunContext(run_id="anchors", user_message="", market_regime={
+        "forward_probability": {"reentry_reference": {"reentry_price": 3805.3302}}
+    })
+    ctx.set_stage("meta_orchestrator", {"full": {"packages": [
+        {"stock": {"code": code}, "hard_constraints_for_pricing_agent": {"mean_reversion_anchor": {"reason": zone}}}
+        for code, zone in [("603667", "57.87–60.00"), ("603915", "17.39–18.00"), ("300215", "")]
+    ]}})
+    ctx.set_stage("symbol_regime_probability", {"full": {"results": [
+        {"stock_code": code, "reentry_reference": {"reentry_price": price}}
+        for code, price in [("603915", 17.39), ("603667", 52.7864)]
+    ]}})
+    fallback = stock_selection_module._fallback_pricing_agent(ctx)
+    assert "3805.3302" not in str(fallback)
+    assert "3805.3302" not in str(stock_selection_module._build_pricing_agent_input(ctx))
+    rows = fallback["full"]["if_then_order_matrix"]
+    assert [row["reentry_reference"] for row in rows] == [{"reentry_price": 52.7864}, {"reentry_price": 17.39}, None]
+    assert [s["entry_zone"] for row in rows for s in row["scenarios"]
+            if s["scenario_name"] == "Mean_Reversion_Pullback"] == [
+        "57.87–60.00", "17.39–18.00", "回踩均值锚点附近确认"
+    ]
+
+
+def test_unconfirmed_research_retains_observations_without_promoting_other_scenarios():
+    scenario = _research_scenario()
+    row = {"code": "600001", "selected_scenario": "none", "scenarios": [scenario]}
+    report = {
+        "pricing_agent": {"full": {"if_then_order_matrix": [row]}},
+        "single_stock_deep_dive": {"full": {"results": [{"summary": {
+            "code": "600001", "action_bias": "wait", "ideal_entry_zone": "回踩8.70–8.90元",
+            "pullback_trigger": "回踩企稳", "stop_loss": "跌破8.50元", "main_risks": ["资金净流出"],
+        }}]}},
+    }
+    plan = stock_selection_module._opportunity_plans(report)["600001"]
+    assert plan["status"] == "review" and "定价确认" in plan["missing"]
+    assert "8.70" in plan["entry_zone"] and "10.20" not in str(plan)
+    row["selected_scenario"] = scenario["scenario_name"]
+    row["scenarios"].append(deepcopy(scenario))
+    assert stock_selection_module._opportunity_plans(report)["600001"]["invalid"]
+    row["scenarios"].pop()
+    scenario["stop_loss"] = "跌破10.80元"
+    assert stock_selection_module._opportunity_plans(report)["600001"]["invalid"]
+
+
+@pytest.mark.parametrize("case", ["stale", "monitor", "reject", "incomplete", "empty_allocation"])
+def test_account_independent_observation_never_reopens_execution(case):
+    scenario = _research_scenario()
+    if case == "incomplete":
+        scenario.pop("signal_valid_days")
+    stock = {"code": "600001", "name": "测试一"}
+    summary = {**stock, "action_bias": "open", "quote_basis": "stale" if case == "stale" else "intraday"}
+    positions = [] if case == "empty_allocation" else [{**stock, "action": "wait", "execution_mode": "conditional_open"}]
+    report = {
+        "account_execution": stock_selection_module.account_status({}),
+        "pricing_agent": {"full": {"if_then_order_matrix": [
+            {**stock, "selected_scenario": scenario["scenario_name"], "scenarios": [scenario]}
+        ]}},
+        "single_stock_deep_dive": {"full": {"results": [{"summary": summary}]}},
+        "portfolio_allocation": {"full": {"positions_plan": positions}},
+        "judge_decision": {"summary": {"final_action": case if case in {"monitor", "reject"} else "wait"}},
+    }
+    report["opportunity_plans"] = stock_selection_module._opportunity_plans(report)
+    markdown = render_stock_selection_markdown(report)
+    assert report["decision_plans"]["600001"]["mode"] == "plain_wait"
+    if case not in {"monitor", "reject"}:
+        assert report["entry_status"] == report["decision_plans"]["600001"]["entry_status"] == "watch_only"
+        assert "| 最终动作 | 暂时观望 |" in markdown and "等待入场" not in markdown
+    else:
+        assert "entry_status" not in report
+    assert stock_selection_module._report_recommendation_items(report)[0]["execution_mode"] == "plain_wait"
+    assert "首仓比例" not in markdown
+    if case in {"stale", "monitor", "reject"}:
+        assert not report["featured_picks"]
+    if case == "incomplete":
+        assert "待补有效期" in markdown and "仅观察" in markdown
+        assert report["opportunity_plans"]["600001"]["opportunity"]
+
+
+def test_account_limits_clear_resumed_sizes_but_preserve_conditional_research():
+    payload = {"summary": {"portfolio_action": "open", "initial_total_position_pct": 15}, "full": {
+        "positions_plan": [{"code": "600001", "action": "open", "execution_mode": "immediate_open",
+                            "initial_position_pct": 15, "initial_amount": 3000},
+                           {"code": "600002", "action": "wait", "execution_mode": "conditional_open"}],
+        "account_constraints": {"available_cash": 20000},
+    }}
+    stock_selection_module.constrain_allocation(payload, {})
+    first, second = payload["full"]["positions_plan"]
+    assert payload["summary"]["portfolio_action"] == "wait"
+    assert not payload["summary"]["initial_total_position_pct"]
+    assert not payload["full"]["account_constraints"]["available_cash"]
+    assert first["execution_mode"] == "plain_wait" and not first["initial_amount"]
+    assert second["execution_mode"] == "conditional_open" and second["initial_position_pct"] == 0
+    judge = {"summary": {"final_action": "open"}}
+    stock_selection_module.constrain_judge(judge, {})
+    assert judge["summary"]["final_action"] == "wait"
+
+
+def test_manual_wait_requires_an_accepted_explicit_plan():
+    stock = dict(code="600001", name="测试一")
+    row = dict(stock, action="wait", execution_mode="conditional_open", signal_valid_days=2,
+               entry_condition="回踩10.00–10.20元并缩量企稳", stop_loss_condition="跌破9.60元")
+    report = {
+        "account_execution": stock_selection_module.account_status({"available_cash": 50000}),
+        "single_stock_deep_dive": {"full": {"results": [{"summary": dict(
+            stock, action_bias="wait", quote_basis="after_close", quote_trade_date="2026-11-23"
+        )}]}},
+        "portfolio_allocation": {"status": "ok", "summary": {"portfolio_action": "wait"},
+                                 "full": {"positions_plan": [row]}},
+        "judge_decision": {"status": "ok", "summary": {"final_action": "wait", "primary_plan_verdict": "accept"},
+                           "full": {"winner": "primary"}},
+    }
+    markdown = render_stock_selection_markdown(report)
+    assert "等待入场" in markdown and "不自动下单" in markdown
+    assert report["entry_status"] == report["decision_plans"]["600001"]["entry_status"] == "pending_entry"
+    assert "paper_orders" not in report
+    for change in ({"signal_valid_days": None}, {"execution_mode": "plain_wait"}, {"stop_loss_condition": "待确认"},
+                   {"signal_valid_until": "2026-11-23"}, {"signal_valid_until": "日期待定"}):
+        report["portfolio_allocation"]["full"]["positions_plan"] = [dict(row, **change)]
+        markdown = render_stock_selection_markdown(report)
+        assert "暂时观望" in markdown and "等待入场" not in markdown
+        assert report["entry_status"] == "watch_only"
+
+
+def test_scheduled_paper_order_through_selection_archive_and_settlement(tmp_path, monkeypatch):
+    from zoneinfo import ZoneInfo
+    from pathlib import Path
+    from src.agent.executor import AgentResult
+    from src.agent.paper_trading import conditional, featured, runner
+    from src.services import daily_selection_service as daily
+    from tests.test_paper_trading import DAY, _FakeDb, _bar, _config, _patch_session, _store
+
+    moment = datetime(2026, 11, 23, 18, tzinfo=ZoneInfo("Asia/Shanghai"))
+    cfg = _config(tmp_path, agent_daily_selection_enabled=True)
+    stock = {"code": "600001", "name": "测试一"}
+    scenario = dict(_research_scenario(), condition="次日开盘价在观察区间内", entry_zone="10.00–10.20元",
+                    take_profit_condition="11.50元止盈")
+    row = dict(stock, action="wait", execution_mode="conditional_open", action_strength="medium",
+               entry_condition=scenario["condition"], stop_loss_condition=scenario["stop_loss"],
+               take_profit_condition=scenario["take_profit_condition"], paper_position_pct=10, signal_valid_days=2)
+    stages = [
+        ("candidate_discovery", {"candidate_codes": ["600001"]}, {"candidates": [stock]}),
+        ("candidate_screening", {"deep_dive_targets": ["600001"]},
+         {"shortlist": [{**stock, "screening_result": "deep_dive", "score": 86}]}),
+        ("single_stock_deep_dive", {**stock, "action_bias": "wait", "action_strength": "medium",
+         "quote_basis": "after_close"}, {"stock": stock}),
+        ("meta_orchestrator", {}, {"packages": []}),
+        ("pricing_agent", {"priced_count": 1}, {"if_then_order_matrix": [
+            {**stock, "data_status": "ok", "selected_scenario": scenario["scenario_name"], "scenarios": [scenario]}
+        ]}),
+        ("portfolio_allocation", {"portfolio_action": "wait"}, {"positions_plan": [row]}),
+        ("adversarial_review", {"opposing_summary": "按收盘行情核对"}, {"opposing_thesis": {}}),
+        ("judge_decision", {"primary_plan_verdict": "accept", "final_action": "wait"},
+         {"winner": "primary", "approved_paper_codes": ["600001"]}),
+    ]
+    adapter = MagicMock()
+    adapter.call_text.side_effect = [
+        _json_response({"stage": key, "status": "ok", "summary": summary, "full": full})
+        for key, summary, full in stages
+    ]
+    registry = _registry_with_candidates([stock])
+    registry.register(ToolDefinition(
+        name="get_realtime_quote", description="quote",
+        parameters=[ToolParameter(name="stock_code", type="string", description="code")],
+        handler=lambda stock_code: {"code": stock_code, "price": 10.30, "quote_trade_date": "2026-11-23"},
+    ))
+
+    def chat(*, context, **kwargs):
+        result = run_stock_selection_pipeline(
+            task=kwargs["message"], agent_user_context=AgentUserContext(**context["agent_user_context"]),
+            tool_registry=registry, llm_adapter=adapter, run_id=kwargs["session_id"],
+        )
+        return AgentResult(success=result.success, stock_selection=result.to_dict(), content=result.final_markdown)
+
+    monkeypatch.setattr("src.agent.factory.build_agent_executor", lambda config: MagicMock(chat=chat))
+    monkeypatch.setattr(daily, "_report_dir", lambda: tmp_path)
+    with patch.object(stock_selection_module, "score_symbol_composite", return_value={}), patch(
+        "src.agent.trace_artifacts.datetime"
+    ) as clock:
+        clock.now.return_value = moment
+        saved = daily.run_daily_stock_selection(config=cfg, now=moment, notify=False)
+    assert saved["status"] == "ok"
+    folder = Path(saved["trace_dir"])
+    selection = json.loads((folder / "stock_selection.json").read_text())
+    report = selection["final_report_json"]
+    assert report["account_execution"]["paper_book"] == "A"
+    assert "approved_paper_codes" in str(adapter.call_text.call_args_list[-1])
+    assert "paper_position_pct" in str(adapter.call_text.call_args_list[-1])
+    assert "获批模拟条件单" in selection["final_markdown"], selection["final_markdown"]
+    assert report["entry_status"] == report["decision_plans"]["600001"]["entry_status"] == "pending_entry"
+    assert "| 最终动作 | 等待入场 |" in selection["final_markdown"]
+    brief = selection["final_markdown"].split("## 一、")[0]
+    assert brief.count("600001") == 1 and "次日开盘价" in brief and "盘中触价不算成交" in brief
+    assert "暂无可执行标的" not in selection["final_markdown"]
+    unapproved = deepcopy(report)
+    unapproved["judge_decision"]["full"]["approved_paper_codes"] = []
+    revised = render_stock_selection_markdown(unapproved)
+    assert unapproved["paper_orders"] == []
+    assert unapproved["entry_status"] == unapproved["decision_plans"]["600001"]["entry_status"] == "watch_only"
+    assert "暂时观望" in revised and "等待入场" not in revised and "到价也不会开仓" in revised
+    assert "次日开盘价在观察区间内" not in revised.split("## 一、")[0]
+    assert "次日开盘价在观察区间内" in revised and "收盘复核成交量" in revised.split("## 一、")[0]
+    assert unapproved["featured_picks"] == report["featured_picks"]
+    blocked = deepcopy(report)
+    blocked["market_regime"]["regime"] = "risk_off"
+    assert "未通过执行检查" in render_stock_selection_markdown(blocked)
+    assert blocked["entry_status"] == "watch_only" and not blocked["paper_orders"]
+    mixed = deepcopy(report)
+    other = dict(code="600002", name="测试二")
+    mixed["opportunity_plans"]["600002"] = dict(mixed["opportunity_plans"]["600001"], **other)
+    mixed["portfolio_allocation"]["full"]["positions_plan"].insert(0, dict(row, **other))
+    results = mixed["single_stock_deep_dive"]["full"]["results"]
+    results.insert(0, {"summary": dict(results[0]["summary"], **other)})
+    mixed_text = render_stock_selection_markdown(mixed)
+    assert mixed["entry_status"] == "pending_entry"
+    assert mixed["decision_plans"]["600002"]["entry_status"] == "watch_only"
+    assert "等待入场 1：600001" in mixed_text and "暂时观望 2：600002" in mixed_text
+    assert mixed["featured_picks"][0]["code"] == "600002"
+    assert [order["symbol"] for order in mixed["paper_orders"]] == ["600001"]
+    snapshot = folder / "stock_selection.json"
+    snapshot.write_text(json.dumps(dict(selection, final_report_json=mixed, final_markdown=mixed_text)))
+    assert [p["symbol"] for p in conditional.session_plans(folder.parent, DAY, [])] == ["600001"]
+    assert set(featured.signals(folder.parent, moment.date(), DAY)) == {"600002"}
+    snapshot.write_text(json.dumps(dict(selection, final_report_json=unapproved, final_markdown=revised)))
+    skips = []
+    assert conditional.session_plans(folder.parent, DAY, skips) == []
+    assert "暂时观望" in skips[0]["reason"]
+    snapshot.write_text(json.dumps(selection))
+    assert report["judge_decision"]["summary"]["final_action"] == "wait"
+    assert report["portfolio_allocation"]["full"]["positions_plan"][0]["initial_position_pct"] == 0
+    assert report["paper_orders"][0]["valid_until"] == DAY.isoformat()
+    assert not (tmp_path / "books").exists()
+    store = _store(tmp_path, "A")
+    bars = {"600001": _bar(open_=10.1, low=10.0)}
+    _patch_session(monkeypatch, bars)
+
+    def settle():
+        return runner.run_paper_session(book="A", as_of=DAY, config=cfg, store=store, db=_FakeDb(), write_report=False)
+
+    assert settle()["trades"] == 1
+    assert settle()["trades"] == 1
+    assert len(store.trades_on(DAY)) == 1
+    assert "条件单已成交" in store.recent_execution(DAY.isoformat())[0]["details"][0]["reason"]
+    trade = store.trades_on(DAY)[0]
+    assert trade["price"] == 10.1 and trade["quantity"] == 900 and trade["source"] == conditional.SOURCE
+    assert store.positions_on(DAY)[0]["stop_loss"] == 9.6
+    assert store.positions_on(DAY)[0]["target_1"] == 11.5
+    assert runner.run_paper_session(book="B", as_of=DAY, config=cfg, db=_FakeDb(), write_report=False)["trades"] == 0
+    bars["600001"] = _bar(open_=10.4, low=10.0)
+    assert settle()["trades"] == 0  # Intraday touch cannot replace an opening trigger.
+    assert "条件单已失效，开盘价未进入获批区间" in store.recent_execution(DAY.isoformat())[0]["details"][0]["reason"]
+    assert conditional.session_plans(folder.parent, DAY.replace(day=25), []) == []
+    for path, key, value in [
+        (("judge_decision", "full"), "approved_paper_codes", []),
+        (("judge_decision", "summary"), "primary_plan_verdict", "reject"),
+        (("judge_decision", "summary"), "final_action", "monitor"),
+        (("selection_context", "account_summary"), "available_cash", 0),
+        (("selection_context", "account_summary"), "paper_holdings", ["600001"]),
+        (("opportunity_plans", "600001"), "pricing_status", "insufficient_data"),
+        (("market_regime",), "regime", "risk_off"),
+        (("opportunity_plans", "600001"), "trigger", "缩量企稳"),
+        (("opportunity_plans", "600001"), "stop", "跌破10.10元"),
+        (("decision_plans", "600001"), "quote_trade_date", "2026-11-20"),
+        (("decision_plans", "600001"), "conflict", True),
+        (("decision_plans", "600001"), "signal_valid_until", "2026-11-23"),
+    ]:
+        altered = deepcopy(report)
+        node = altered
+        for step in path:
+            node = node[step]
+        node[key] = value
+        assert not conditional.approved_orders(altered), (key, value)
+    summary_path = folder / "summary.json"
+    summary = json.loads(summary_path.read_text())
+    for finished in ("2026-11-23", "2026-11-24T09:30:00+08:00", "2026-11-23T14:59:59+08:00"):
+        summary_path.write_text(json.dumps(dict(summary, finished_at=finished)))
+        assert conditional.session_plans(folder.parent, DAY, []) == []
+    summary_path.write_text(json.dumps(summary))
+    assert conditional.session_plans(folder.parent, DAY, [])
+    report["paper_orders"][0]["ai_position_pct"] = 99
+    (folder / "stock_selection.json").write_text(json.dumps(selection))
+    assert conditional.session_plans(folder.parent, DAY, []) == []

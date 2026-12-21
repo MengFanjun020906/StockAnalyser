@@ -43,6 +43,13 @@ _TERMS = {
     "judge_decision": "裁决", "llm_json_parse_failed": "未形成有效结果",
     "get_stock_business_context": "公司业务资料", "search_comprehensive_intel": "综合资讯检索",
     "fina_indicator": "财务指标", "forecast": "业绩预告",
+    "get_market_indices": "市场指数", "get_capital_flow": "资金流向", "get_volume_analysis": "成交量分析",
+    "get_tushare_stk_factor": "技术指标", "get_tushare_moneyflow_dc": "东方财富资金流",
+    "trend_strength": "趋势强度", "overbought": "超买", "CCI": "顺势指标",
+    "KDJ_J": "随机指标敏感线", "KDJ_K": "随机指标快线", "KDJ_D": "随机指标慢线",
+    "bucket_counts": "各来源数量", "canonical_desk_shortlist": "研究组入围名单",
+    "selection_mode": "筛选方式", "strategy": "策略", "null": "缺失",
+    "ai_accelerator": "人工智能加速器", "GPU": "图形处理器",
     "get_tushare_forecast": "业绩预告", "get_tushare_financial_indicators": "财务指标",
 }
 _ACTIONS = {key: _TERMS[key] for key in (
@@ -63,7 +70,11 @@ def _translate(text):
     text = re.sub(r"(\d{4})H([12])(?![0-9A-Za-z])", lambda m: m[1] + ("年上半年" if m[2] == "1" else "年下半年"), text)
     text = re.sub(r"(?<![A-Za-z0-9])H([12])(?=预告|财报|营收|收入)", lambda m: "上半年" if m[1] == "1" else "下半年", text)
     text = re.sub(r"(?i)Wyckoff\s*=\s*markdown", "威科夫下跌阶段", text)
-    text = text.replace("市场市场状态", "市场状态")
+    text = text.replace("市场市场状态", "市场状态").replace("DC与THS资金", "东方财富与同花顺资金")
+    text = text.replace("R:R", "盈亏比").replace("T-1主力", "上一交易日主力")
+    text = text.replace("威科夫阶段为markdown", "威科夫下跌阶段").replace("/markdown", "/下跌阶段")
+    text = re.sub(r"RSI_(\d+)", r"\1日相对强弱指标", text)
+    text = re.sub(r"(KDJ_K[^/\n]{0,16}/ *)J(?= *\d)", r"\1敏感线", text)
     text = text.replace("formalization_reason_codes", "正式评分限制原因")
     text = text.replace("数据质量有限（DATA_QUALITY_LIMITED）", "数据质量有限")
     text = re.sub(r"(?<![a-zA-Z])Q([1-4])(?![a-zA-Z0-9])", r"第\1季度", text)
@@ -71,6 +82,7 @@ def _translate(text):
         period + "日均线" for period in m[1].split("/")), text)
     # Keep Markdown links, security symbols and numbers intact.
     text = re.sub(r"(?i)(?<![a-z])MA\s*(\d+)", r"\1日均线", text)
+    text = re.sub(r"bias_(\d+)日均线", r"\1日均线乖离率", text)
     text = re.sub(r"(?i)(?<![a-z])N/A(?![a-z])", "暂无数据", text)
     text = re.sub(r"(?<![A-Za-z])A *股", "境内人民币普通股", text)
     text = re.sub(r"(?<![A-Za-z])K *线", "价格走势", text)

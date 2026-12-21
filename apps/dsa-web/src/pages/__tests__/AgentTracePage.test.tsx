@@ -60,15 +60,20 @@ describe('AgentTracePage', () => {
     mocks.listTraceThreads.mockResolvedValue({ threads: [] });
   });
 
-  it('opens a saved selection with the decision first and reveals the complete conditions on demand', async () => {
+  it.each([
+    ['本轮暂不开仓。', undefined],
+    ['等待入场 · A 盘按指定时点核验，盘中触价不算成交。', 'pending_entry'],
+    ['暂时观望 · A 盘没有获批条件单，到价也不会开仓。', 'watch_only'],
+  ])('opens a saved selection with the decision first and reveals conditions on demand: %s', async (headline, status) => {
     mocks.getAccounts.mockResolvedValue({ accounts: [] });
     mocks.getTraceSession.mockResolvedValue({ message: '选股', stockCode: '', status: 'success',
-      result: { success: true, session_id: 'trace-focus', stock_selection: { enabled: true },
-        content: '# 选股分析报告\n\n**本轮暂不开仓。**\n- 甲公司 观察 10.20 元\n\n## 一、核心推荐结论\n\n## 二、推荐排序与入场决策\n\n需要缩量确认',
+      result: { success: true, session_id: 'trace-focus', stock_selection: { enabled: true, final_report_json: { entry_status: status } },
+        content: `# 选股分析报告\n\n**${headline}**\n- 甲公司 观察 10.20 元\n\n## 一、核心推荐结论\n\n## 二、推荐排序与入场决策\n\n需要缩量确认`,
         tool_calls: [], events: [] } });
     renderPage('/agent-trace/trace-focus');
     const panel = await screen.findByRole('tabpanel', { name: '结论' });
     await waitFor(() => expect(panel).toHaveTextContent('甲公司 观察 10.20 元'));
+    expect(panel).toHaveTextContent(String(headline));
     fireEvent.click(screen.getByText('阅读完整报告 →'));
     const detail = screen.getByText('需要缩量确认');
     expect(detail).not.toBeVisible();
@@ -1653,7 +1658,11 @@ describe('AgentTracePage', () => {
               },
             },
             candidate_screening: { summary: { deep_dive_targets: ['600001'], main_limitations: ['资金面待确认'] } },
-            single_stock_deep_dive: { summary: { wait_targets: ['600001'], open_targets: [], reject_targets: [] } },
+            single_stock_deep_dive: { summary: { wait_targets: ['600001'], open_targets: [], reject_targets: [] },
+              full: { results: [{ summary: { code: '301183', action_bias: 'open' } }] } },
+            entry_status: 'pending_entry',
+            decision_plans: { '600001': { entry_status: 'pending_entry' }, '301183': { entry_status: 'watch_only' } },
+            paper_orders: [{ symbol: '600001', valid_until: '2026-11-24', trigger: '次日开盘价在观察区间内', entry_low: 10, entry_high: 10.2 }],
             portfolio_allocation: {
               summary: { portfolio_action: 'wait', core_reason: '等待确认' },
               full: {
@@ -1726,6 +1735,10 @@ describe('AgentTracePage', () => {
     expect(screen.getByText('人工智能')).toBeInTheDocument();
     expect(screen.getByText('AI 应用订单与算力投入持续升温')).toBeInTheDocument();
     expect(screen.getByText('候选入池榜')).toBeInTheDocument();
+    expect(screen.getByText('等待入场')).toBeInTheDocument();
+    expect(screen.getByText('暂时观望')).toBeInTheDocument();
+    expect(screen.getByText(/A 盘仅在 2026-11-24 核验/)).toBeInTheDocument();
+    expect(screen.queryByText('可小仓试探')).not.toBeInTheDocument();
     expect(screen.getByText('专家维度与原始候选分组')).toBeInTheDocument();
     expect(screen.getAllByText('策略候选').length).toBeGreaterThan(0);
     expect(screen.getAllByText('技术面候选').length).toBeGreaterThan(0);

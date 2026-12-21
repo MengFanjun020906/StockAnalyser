@@ -25,6 +25,8 @@ from src.agent.trade_plan_guard import compute_atr20_pct, validate_plan_fields, 
 from src.agent.llm_adapter import LLMResponse, LLMToolAdapter
 from src.agent.llm_telemetry import llm_telemetry_scope
 from src.agent.multi_expert import AgentState, ExpertOrchestrator
+from src.agent.regime import market_blocks_open
+from src.agent.selection_account import account_status, constrain_allocation, constrain_judge
 from src.agent.runner import try_parse_json
 from src.agent.scoring import CompositeSnapshotBuilder, score_symbol_composite
 from src.data.stock_index_loader import get_index_stock_name
@@ -235,6 +237,7 @@ class StockSelectionResult:
     total_tokens: int = 0
     models_used: List[str] = field(default_factory=list)
     error: Optional[str] = None
+    allocation_audit: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -242,6 +245,7 @@ class StockSelectionResult:
             "success": self.success,
             "skipped_reason": self.skipped_reason,
             "selection_context": self.context.to_dict(include_full=True) if self.context else None,
+            "allocation_audit": self.allocation_audit,
             "final_report_json": self.final_report_json,
             "final_markdown": self.final_markdown,
             "appendix_markdown": self.appendix_markdown,
@@ -432,7 +436,6 @@ def run_stock_selection_pipeline(
                     prompt=build_candidate_discovery_prompt({
                         "user_message": task,
                         "market": ctx.market,
-                        "account_summary": ctx.account_summary,
                         "investor_profile": ctx.investor_profile,
                         "target_symbols": list(agent_user_context.report.target_symbols or []),
                         "candidate_strategy": ctx.candidate_strategy,
@@ -521,7 +524,6 @@ def run_stock_selection_pipeline(
                 stage_name="candidate_screening",
                 prompt=build_candidate_screening_prompt({
                     "user_message": task,
-                    "account_summary": ctx.account_summary,
                     "investor_profile": ctx.investor_profile,
                     "candidate_pool_summary": ctx.stage_summary("candidate_discovery"),
                     "candidate_pool_full_ref": ctx.stages["candidate_discovery"].full_ref,
@@ -590,7 +592,6 @@ def run_stock_selection_pipeline(
                     "user_message": task,
                     "stock_code": code,
                     "stock_name": stock_name,
-                    "account_summary": ctx.account_summary,
                     "investor_profile": ctx.investor_profile,
                     "screening_summary": ctx.stage_summary("candidate_screening"),
                     "market_regime": _summarize_market_regime(ctx.market_regime),
@@ -611,6 +612,16 @@ def run_stock_selection_pipeline(
                     fallback=_fallback_deep_dive(code, stock_name, detailed_evidence),
                     timeout_seconds=timeout_seconds,
                 )
+                if ctx.account_summary.get("paper_book") == "A":
+                    # A model-written date cannot establish when a quote was observed.
+                    quote = detailed_evidence.get("get_realtime_quote") or {}
+                    snapshot = _normalize_quote_snapshot(quote)
+                    if (isinstance(quote, dict) and quote.get("status") not in {"failed", "tool_failed", "missing"}
+                            and _normalize_stock_identity_code(quote.get("stock_code") or quote.get("code") or code) == code
+                            and _safe_float(snapshot.get("price")) > 0):
+                        deep_payload["summary"]["paper_quote_date"] = snapshot.get("quote_trade_date")
+                    else:
+                        deep_payload["summary"]["paper_quote_date"] = None
                 _attach_evidence_cards(deep_payload, evidence_cards)
                 _attach_symbol_regime_to_deep_payload(deep_payload, detailed_evidence.get("get_symbol_regime_probability"))
                 if deep_dive_provenance.get(code) == "pool_fallback":
@@ -690,6 +701,8 @@ def run_stock_selection_pipeline(
 
         allocation_payload = _resume_stage_payload(resume_state, "portfolio_allocation")
         if allocation_payload:
+            result.allocation_audit = {"version": 1, "source": "resumed"}
+            constrain_allocation(allocation_payload, ctx.account_summary)
             reused_stages.append("portfolio_allocation")
             _emit_resumed_stage(progress_callback, "portfolio_allocation", ctx, allocation_payload, reused_stages)
         else:
@@ -716,9 +729,27 @@ def run_stock_selection_pipeline(
                 fallback=_fallback_portfolio_allocation(ctx),
                 timeout_seconds=timeout_seconds,
             )
+            # Snapshot scalars only. The judge may subsequently rewrite the allocation
+            # in place, and scheduled runs do not receive per-stage event callbacks.
+            failures = (allocation_payload.get("full") or {}).get("tool_failures")
+            fallback = isinstance(failures, list) and any(
+                isinstance(item, dict) and item.get("stage") == "portfolio_allocation"
+                and str(item.get("error")).startswith(("llm_json_parse_failed", "llm_stage_"))
+                for item in failures
+            )
+            result.allocation_audit = {
+                "version": 1,
+                "source": "fallback" if fallback else "pipeline",
+                "at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "before_market": (allocation_payload.get("summary") or {}).get("portfolio_action"),
+            }
             allocation_payload = _apply_market_regime_constraints(ctx, allocation_payload)
+            result.allocation_audit["after_market"] = (allocation_payload.get("summary") or {}).get("portfolio_action")
+            result.allocation_audit["account_status"] = account_status(ctx.account_summary)["status"]
+            constrain_allocation(allocation_payload, ctx.account_summary)
             _enforce_stage_stock_identity(ctx, allocation_payload, "portfolio_allocation")
             ctx.set_stage("portfolio_allocation", allocation_payload)
+            result.allocation_audit["before_review"] = ctx.stage_summary("portfolio_allocation").get("portfolio_action")
             _emit_stage_done(progress_callback, "selection_allocation_done", ctx, "portfolio_allocation")
 
         adversarial_payload = _resume_stage_payload(resume_state, "adversarial_review")
@@ -757,6 +788,7 @@ def run_stock_selection_pipeline(
                     "pricing_agent_summary": ctx.stage_summary("pricing_agent"),
                     "if_then_order_matrix": _compact_pricing_matrix_for_prompt(ctx),
                     "allocation_plan_summary": ctx.stage_summary("portfolio_allocation"),
+                    **_paper_review_input(ctx),
                     "market_regime": _summarize_market_regime(ctx.market_regime),
                     "evidence_ledger_summary": _compact_evidence_ledger_for_prompt(ctx),
                     "knowledge_graph_evidence": adversarial_graph_evidence,
@@ -772,6 +804,7 @@ def run_stock_selection_pipeline(
 
         judge_payload = _resume_stage_payload(resume_state, "judge_decision")
         if judge_payload:
+            constrain_judge(judge_payload, ctx.account_summary)
             reused_stages.append("judge_decision")
             _emit_resumed_stage(progress_callback, "judge_decision", ctx, judge_payload, reused_stages)
         else:
@@ -784,6 +817,7 @@ def run_stock_selection_pipeline(
                     "account_summary": ctx.account_summary,
                     "investor_profile": ctx.investor_profile,
                     "allocation_plan_summary": ctx.stage_summary("portfolio_allocation"),
+                    **_paper_review_input(ctx),
                     "meta_orchestrator_summary": ctx.stage_summary("meta_orchestrator"),
                     "meta_constraint_packages": _compact_meta_packages_for_prompt(ctx),
                     "pricing_agent_summary": ctx.stage_summary("pricing_agent"),
@@ -798,6 +832,7 @@ def run_stock_selection_pipeline(
                 timeout_seconds=timeout_seconds,
             )
             _stabilize_judge_decision(ctx, judge_payload)
+            constrain_judge(judge_payload, ctx.account_summary)
             judge_payload = apply_judge_sanity(
                 judge_payload,
                 allocation_payload=ctx.stages.get("portfolio_allocation", SelectionStage()).to_dict(include_full=True),
@@ -811,6 +846,7 @@ def run_stock_selection_pipeline(
             )
             if isinstance(sanitized_allocation, dict):
                 judge_payload["full"].pop("sanitized_allocation", None)
+                constrain_allocation(sanitized_allocation, ctx.account_summary)
                 ctx.set_stage("portfolio_allocation", sanitized_allocation)
             _apply_judge_position_overrides(ctx, judge_payload)
             _enforce_stage_stock_identity(ctx, judge_payload, "judge_decision")
@@ -894,7 +930,6 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
         deep_results=deep_results,
         judge=judge,
     )
-    review_note = _auxiliary_review_note(judge)
     recommendations = _recommendation_items(
         positions=positions,
         deep_results=deep_results,
@@ -918,7 +953,9 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
     recommended_items = [recommendation_by_code[code] for code in deep_dive_order if code in recommendation_by_code]
     displayed_recommendations = recommended_items[:5]
     action = judge.get("final_action") or allocation.get("portfolio_action")
-    ready = action in {"open", "buy"} and any(
+    account_note = (report.get("account_execution") or {}).get("note")
+    _attach_research_plans(report, recommendations)
+    ready = not account_note and action in {"open", "buy"} and any(
         item["execution_mode"] == "immediate_open" for item in displayed_recommendations
     )
     if action in {"open", "buy"} and not ready:
@@ -934,18 +971,82 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
         for item in displayed_recommendations
         if _is_observable_item(item) and _execution_mode(item) in {"immediate_open", "conditional_open"}
     ]
+    if account_note:
+        execution_recommendations = []
+        headline_opportunity_items = [
+            item for item in displayed_recommendations
+            if item.get("research", {}).get("opportunity")
+            and item.get("action") not in {"monitor", "reject", "avoid"}
+            and not item["decision_plan"]["conflict"] and not _has_opportunity_hard_exclusion(item)
+        ] if action not in {"reject", "monitor"} else []
     focus_items = headline_opportunity_items[:1] + execution_recommendations[:1]
     focus_codes = list(dict.fromkeys(item["code"] for item in focus_items))
     # Persist the same frozen plans used by the reader and the shadow books.
-    report["featured_picks"] = [recommendation_by_code[code]["decision_plan"] for code in focus_codes]
+    report["featured_picks"] = [dict(recommendation_by_code[code]["decision_plan"]) for code in focus_codes]
     report["decision_plans"] = {code: item["decision_plan"] for code, item in recommendation_by_code.items()
                                 if item.get("has_plan") or item.get("has_deep_dive")}
+    paper = (report.get("account_execution") or {}).get("paper_book") == "A"
+    paper_lines = []
+    report.pop("paper_orders", None)
+    if paper:
+        from src.agent.paper_trading.conditional import approved_orders, order_lines
+
+        report["paper_orders"] = approved_orders(report)
+        paper_lines = order_lines(report["paper_orders"], {
+            code: _markdown_cell(_stock_label(item)) for code, item in recommendation_by_code.items()
+        })
+    # Only presentation uses this distinction. Never authorize a fill from a display label.
+    report.pop("entry_status", None)
+    headline = "**已有可执行计划，先复核账户限制。**" if ready else "**本轮暂不开仓。**"
+    execution_row = f"| 执行首选 | {_markdown_cell(_execution_candidate_label(execution_recommendations))} |"
+    pending = []
+    if action == "wait" and report.get("account_execution"):
+        pending = ([order["symbol"] for order in report["paper_orders"]] if paper
+                   else _manual_entry_codes(report, execution_recommendations))
+        report["entry_status"] = "pending_entry" if pending else "watch_only"
+        for code, plan in report["decision_plans"].items():
+            if plan["mode"] != "reject":
+                plan["entry_status"] = "pending_entry" if code in pending else "watch_only"
+        if paper:
+            headline = ("**等待入场 · A 盘按指定时点核验，盘中触价不算成交。**" if pending
+                        else "**暂时观望 · A 盘没有获批条件单，到价也不会开仓。**")
+            execution_row = f"| 模拟条件单 | {len(pending)} 只获批 |" if pending else "| 模拟条件单 | 无 |"
+        elif pending:
+            headline = "**等待入场 · 到价后仍需自行核对全部条件，不自动下单。**"
+            labels = "、".join(_stock_label(recommendation_by_code[c]) for c in pending)
+            execution_row = f"| 等待入场 | {_markdown_cell(labels)} |"
+        else:
+            headline = "**暂时观望 · 价格仅供复查，到价也不开仓。**"
+            execution_row = "| 执行首选 | 暂无可执行标的 |"
+    display_action = report.get("entry_status", action)
+    verdict_label = "方案审查" if report.get("entry_status") else "裁决"
+    review_note = _auxiliary_review_note(judge, display_action)
+    detail_codes = list(dict.fromkeys(pending + focus_codes))
+    brief_codes = [code for code in detail_codes if not paper or code not in pending]
     headline_watch_items = _headline_watch_items(
         displayed_recommendations=displayed_recommendations,
-        primary_items=focus_items,
+        primary_items=[recommendation_by_code[code] for code in detail_codes],
     )
-    displayed_recommendations = [recommendation_by_code[code] for code in focus_codes] + [
-        item for item in displayed_recommendations if item["code"] not in focus_codes
+    if account_note:
+        observations = [item for item in displayed_recommendations
+                        if item.get("research", {}).get("status") in {"watch", "review"}
+                        and not item["research"]["invalid"] and _is_observable_item(item)]
+        lead = recommendation_by_code[detail_codes[0]] if detail_codes else next(iter(observations), None)
+        if lead:
+            reason = lead["research"].get("reason")
+            if not _has_text_value(reason) or str(reason).startswith("当前价"):
+                reason = lead.get("candidate_reason") or reason
+            if _has_text_value(reason):
+                core_reason = _brief_markdown_text(reason, 110)
+            risks = _as_text_list(lead.get("risk_flags"))
+            if risks:
+                prefix = core_reason.rstrip("。；") + "。" if _has_text_value(core_reason) else ""
+                core_reason = prefix + "主要风险为" + _brief_markdown_text(risks[0], 70)
+        headline_watch_items = [item for item in displayed_recommendations
+                                if item.get("research", {}).get("status") != "excluded"
+                                and item["code"] not in detail_codes and _is_observable_item(item)]
+    displayed_recommendations = [recommendation_by_code[code] for code in detail_codes] + [
+        item for item in displayed_recommendations if item["code"] not in detail_codes
     ]
     observation_items = [
         item for item in recommendations
@@ -953,42 +1054,55 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
     ]
     deterministic_scoring = report.get("deterministic_scoring", {})
 
+    if paper and display_action == "watch_only":
+        approvals = (report.get("judge_decision", {}).get("full") or {}).get("approved_paper_codes")
+        if approvals:
+            core_reason = "裁决提出的条件单未通过执行检查，本轮仅跟踪研究计划。"
+        elif _has_text_value(judge.get("decision_summary")) and judge["decision_summary"] != account_note:
+            core_reason = _brief_markdown_text(judge["decision_summary"], 110)
+
     lines = [
         "# 选股分析报告",
         "",
-        "**已有可执行计划，先复核账户限制。**" if ready else "**本轮暂不开仓。**",
-        *[_focus_line(recommendation_by_code[code]) for code in focus_codes],
-        *([_focus_line(headline_watch_items[0])] if headline_watch_items and not focus_codes else []),
+        headline, "",
+        *([account_note, ""] if account_note else []),
+        *paper_lines,
+        *[_focus_line(recommendation_by_code[code]) for code in brief_codes],
+        *([_focus_line(headline_watch_items[0])] if headline_watch_items and not detail_codes
+          and not (account_note and action == "reject") else []),
         "",
         "## 一、核心推荐结论",
         "",
         "| 项目 | 结论 |",
         "| --- | --- |",
-        f"| 最终动作 | {_markdown_cell(_final_action_label(action))} |",
-        f"| 裁决 | {_markdown_cell(_plan_verdict_label(judge.get('primary_plan_verdict')))} |",
+        f"| 最终动作 | {_markdown_cell(_final_action_label(display_action))} |",
+        f"| {verdict_label} | {_markdown_cell(_plan_verdict_label(judge.get('primary_plan_verdict')))} |",
         f"| 机会首选 | {_markdown_cell(_opportunity_candidate_label(headline_opportunity_items))} |",
-        f"| 执行首选 | {_markdown_cell(_execution_candidate_label(execution_recommendations))} |",
-        f"| 核心原因 | {_markdown_cell(core_reason)} |",
-        f"| 最大约束 | {_markdown_cell(allocation.get('main_constraint') or '-')} |",
+        execution_row,
+        *([f"| 核心原因 | {_markdown_cell(core_reason)} |"] if _has_text_value(core_reason) else []),
+        *([f"| 最大约束 | {_markdown_cell(allocation['main_constraint'])} |"]
+          if _has_text_value(allocation.get("main_constraint")) and allocation["main_constraint"] != account_note else []),
         f"| 候选池规模 | {_markdown_cell(discovery_summary.get('source_count') or discovery.get('candidate_count') or candidate_quality.get('candidate_count') or len(candidates))} 只 |",
         "",
     ]
 
-    if focus_codes:
+    if focus_codes and not account_note and not report.get("entry_status"):
         lines.extend(["两个交易日后复查相对强弱，若原计划先到期则提前复查。到价仍需确认。", ""])
     lines.extend([
-        "## 二、推荐排序与入场决策" if execution_recommendations else "## 二、深挖结果与等待/排除决策",
+        "## 二、逐股研究计划" if account_note else (
+            "## 二、推荐排序与入场决策" if execution_recommendations else "## 二、深挖结果与等待/排除决策"
+        ),
         "",
     ])
 
     if displayed_recommendations:
-        if not execution_recommendations:
+        if not execution_recommendations and not account_note:
             lines.extend([
                 "本轮深挖对象已完成取证，但当前没有形成可执行开仓计划。以下内容用于展示观察、等待或排除结论，不代表立即买入排序。",
                 "",
             ])
         for idx, item in enumerate(displayed_recommendations, start=1):
-            if idx == len(focus_codes) + 1 and headline_watch_items:
+            if idx == len(detail_codes) + 1 and headline_watch_items:
                 lines.extend([
                     "**其他跟踪对象（不计入首选）**", "",
                     "| 项目 | 名单 |", "| --- | --- |",
@@ -1021,7 +1135,8 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
             )
         lines.append("")
 
-    lines.extend(_render_deterministic_scoring_section(deterministic_scoring))
+    if not account_note:
+        lines.extend(_render_deterministic_scoring_section(deterministic_scoring))
 
     lines.extend([
         "",
@@ -1029,48 +1144,56 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
         "",
     ])
     risk_lines = _final_risk_lines(recommendations, adversarial, all_missing)
+    if account_note and not risk_lines:
+        risk_lines = [
+            f"{_stock_label(item)}：{item['research']['failure']}"
+            for item in displayed_recommendations if item.get("research", {}).get("failure")
+        ][:3]
     if risk_lines:
         lines.extend([f"- {_markdown_cell(item)}" for item in risk_lines])
     else:
         lines.append("- 当前没有结构化风险条目，但仍需按价格、仓位和数据时效执行风控。")
 
-    lines.extend([
-        "",
-        "## 四、组合配置简表",
-        "",
-        "| 排名 | 股票 | 动作 | 首仓比例 | 必要条件 | 有效期 | 复查触发 |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
-    ])
-    if positions:
+    if not account_note:
+        lines.extend([
+            "",
+            "## 四、组合配置简表",
+            "",
+            "| 排名 | 股票 | 动作 | 首仓比例 | 必要条件 | 有效期 | 复查触发 |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
+        ])
+    if positions and not account_note:
         for item in positions:
             code = _normalize_stock_identity_code(item.get("code") or item.get("stock_code"))
             decision = recommendation_by_code.get(code)
             if not decision:
                 continue
             blocked = decision["decision_plan"]["conflict"] or not ready
+            row_action = "wait" if blocked and item.get("action") in {"open", "buy"} else decision["action"]
             lines.append(
                 "| {rank} | {stock} | {action} | {pct} | {entry} | {validity} | {review} |".format(
                     rank=item.get("rank") or "-",
                     stock=_markdown_cell(f"{item.get('code') or '-'} {item.get('name') or ''}".strip()),
-                    action=_markdown_cell(_final_action_label("wait" if blocked and item.get("action") in {"open", "buy"} else decision["action"])),
+                    action=_markdown_cell(_final_action_label(decision["decision_plan"].get("entry_status", row_action))),
                     pct=_markdown_cell(_format_pct(0 if blocked else item.get("initial_position_pct"))),
                     entry=_markdown_cell(_necessary_conditions_text(decision)),
                     validity=_markdown_cell(_signal_validity_text(decision)),
                     review=_markdown_cell(item.get("review_trigger") or "-"),
                 )
             )
-    else:
-        lines.append("| - | - | 等待 | - | 候选不足或证据不足 | 未设置交易信号 | 补充候选或等待数据 |")
+    elif not account_note:
+        lines.append("| - | - | 暂时观望 | - | 候选不足或证据不足 | 未设置交易信号 | 补充候选或等待数据 |")
 
     lines.extend([
         "",
-        "## 五、风控复查摘要",
+        "## 四、风控复查摘要" if account_note else "## 五、风控复查摘要",
         "",
         "| 审查项 | 摘要 |",
         "| --- | --- |",
         f"| 辅助审查 | {_markdown_cell(review_note)} |",
         f"| 反方提醒 | {_markdown_cell(_brief_markdown_text(adversarial.get('opposing_summary') or '-', 180))} |",
-        f"| 最终裁决 | {_markdown_cell(_brief_markdown_text(judge.get('decision_summary') or '-', 180))} |",
+        *([f"| 最终裁决 | {_markdown_cell(_brief_markdown_text(judge['decision_summary'], 180))} |"]
+          if _has_text_value(judge.get("decision_summary")) else []),
     ])
     top_risks = adversarial.get("top_risk_points") if isinstance(adversarial.get("top_risk_points"), list) else []
     top_risks = [risk for risk in top_risks[:3] if risk not in risk_lines]
@@ -1087,6 +1210,8 @@ def render_stock_selection_markdown(report: Dict[str, Any]) -> str:
         "",
     ])
 
+    if account_note:
+        lines.extend(_render_deterministic_scoring_section(deterministic_scoring))
     lines.extend(_render_meta_agent_chain_section(report, recommendations=displayed_recommendations))
 
     lines.extend([
@@ -1487,6 +1612,8 @@ def _final_action_label(value: Any) -> str:
         "take_profit": "止盈",
         "stop_loss": "止损",
         "wait": "等待",
+        "pending_entry": "等待入场",
+        "watch_only": "暂时观望",
         "monitor": "观察",
         "watch": "观察",
         "reject": "放弃",
@@ -4157,7 +4284,7 @@ def _fallback_deep_dive(code: str, name: str, evidence: Dict[str, Any]) -> Dict[
             "quote_basis": quote_basis,
             "ideal_entry_zone": "等待回踩或突破确认",
             "no_chase_line": "高于关键压力位且乖离扩大时不追",
-            "stop_loss": "跌破关键支撑或账户止损线",
+            "stop_loss": "跌破关键支撑，具体价位待确认",
             "main_supporting_evidence": [f"当前价={price}" if price is not None else "行情价格缺失"],
             "main_risks": risks,
             "main_missing_evidence": _missing_from_evidence(evidence),
@@ -4175,7 +4302,7 @@ def _fallback_deep_dive(code: str, name: str, evidence: Dict[str, Any]) -> Dict[
                 "breakout_trigger": "放量突破关键压力位后不回落",
                 "pullback_trigger": "回踩关键支撑或均线不破后重新放量",
                 "no_chase_line": "高于关键压力位且乖离扩大时不追",
-                "stop_loss": "跌破关键支撑或账户止损线",
+                "stop_loss": "跌破关键支撑，具体价位待确认",
                 "failure_condition": "跌破关键支撑、资金转弱、突破后无承接或出现重大利空",
                 "target_1": "前高或筹码压力位",
                 "target_2": "趋势延伸位",
@@ -4238,7 +4365,6 @@ def _build_pricing_agent_input(ctx: SelectionRunContext) -> Dict[str, Any]:
         "scenario_constraint_packages": _compact_meta_packages_for_prompt(ctx),
         "deep_dive_results_summary": ctx.stage_summary("single_stock_deep_dive"),
         "realtime_or_recent_evidence": _pricing_recent_evidence(ctx),
-        "account_summary": ctx.account_summary,
         "investor_profile": ctx.investor_profile,
     }
 
@@ -4548,17 +4674,9 @@ def _pricing_action_for_scenario(name: str, asset_regime: str, market_regime: Di
     return "monitor", "plain_wait"
 
 
-def _pricing_entry_zone(
-    name: str,
-    constraints: Dict[str, Any],
-    *,
-    regime_probability: Optional[Dict[str, Any]] = None,
-) -> str:
+def _pricing_entry_zone(name: str, constraints: Dict[str, Any]) -> str:
+    # A historical percentile (even for this stock) is not a validated trading level.
     if name == "Mean_Reversion_Pullback":
-        reentry = (regime_probability or {}).get("reentry_reference") if isinstance(regime_probability, dict) else {}
-        if isinstance(reentry, dict) and reentry.get("reentry_price") not in (None, ""):
-            suffix = "（low_confidence，仅作弱参考）" if reentry.get("low_confidence") else ""
-            return f"参考回踩/买回价 {reentry.get('reentry_price')}{suffix}，触发后仍需量价确认"
         return _constraint_reason(constraints.get("mean_reversion_anchor")) or "回踩均值锚点附近确认"
     if name == "Breakout_Continuation":
         return "结构失效位上方回踩确认或放量续强"
@@ -4647,6 +4765,9 @@ def _compact_pricing_matrix_for_prompt(ctx: SelectionRunContext) -> List[Dict[st
                     "entry_zone": _truncate(str(scenario.get("entry_zone") or ""), 140),
                     "stop_loss": _truncate(str(scenario.get("stop_loss") or ""), 140),
                     "failure_condition": _truncate(str(scenario.get("failure_condition") or ""), 160),
+                    "take_profit_condition": _truncate(str(scenario.get("take_profit_condition") or ""), 140),
+                    "signal_valid_days": scenario.get("signal_valid_days"),
+                    "review_trigger": _truncate(str(scenario.get("review_trigger") or ""), 140),
                     "risk_reward_comment": _truncate(str(scenario.get("risk_reward_comment") or ""), 180),
                     "constraints_used": _short_list(scenario.get("constraints_used"), PROMPT_CONSTRAINT_LIMIT),
                 }
@@ -4671,13 +4792,9 @@ def _selected_pricing_scenario(item: Optional[Dict[str, Any]]) -> Optional[Dict[
         return None
     selected = str(item.get("selected_scenario") or "")
     scenarios = item.get("scenarios") if isinstance(item.get("scenarios"), list) else []
-    for scenario in scenarios:
-        if isinstance(scenario, dict) and str(scenario.get("scenario_name") or "") == selected:
-            return scenario
-    for scenario in scenarios:
-        if isinstance(scenario, dict) and scenario.get("execution_mode") in {"conditional_open", "immediate_open"}:
-            return scenario
-    return scenarios[0] if scenarios and isinstance(scenarios[0], dict) else None
+    matches = [scenario for scenario in scenarios if isinstance(scenario, dict)
+               and selected and scenario.get("scenario_name") == selected]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _deep_dive_results_for_meta(ctx: SelectionRunContext) -> List[Dict[str, Any]]:
@@ -4819,12 +4936,16 @@ def _fallback_meta_orchestrator(ctx: SelectionRunContext) -> Dict[str, Any]:
 
 def _fallback_pricing_agent(ctx: SelectionRunContext) -> Dict[str, Any]:
     packages = _meta_packages(ctx)
-    regime_probability = _compact_regime_forward_probability(
-        (ctx.market_regime or {}).get("forward_probability")
-    )
+    by_code = {}
+    for record in _symbol_regime_stage_items(ctx):
+        code = _normalize_stock_identity_code(record.get("stock_code"))
+        if code:
+            by_code.setdefault(code, []).append(record)
     matrix = []
     for package in packages:
         stock = package.get("stock") if isinstance(package.get("stock"), dict) else {}
+        matches = by_code.get(_normalize_stock_identity_code(stock.get("code")), [])
+        regime_probability = _compact_symbol_regime_probability(matches[0]) if len(matches) == 1 else {}
         constraints = package.get("hard_constraints_for_pricing_agent") if isinstance(package.get("hard_constraints_for_pricing_agent"), dict) else {}
         asset_regime = ((package.get("meta_analysis") or {}).get("asset_regime") if isinstance(package.get("meta_analysis"), dict) else "") or "Unknown"
         scenarios = []
@@ -4838,7 +4959,7 @@ def _fallback_pricing_agent(ctx: SelectionRunContext) -> Dict[str, Any]:
                 "condition": scenario.get("condition") or "等待条件触发",
                 "action": action,
                 "execution_mode": execution_mode,
-                "entry_zone": _pricing_entry_zone(name, constraints, regime_probability=regime_probability),
+                "entry_zone": _pricing_entry_zone(name, constraints),
                 "stop_loss": _constraint_reason(constraints.get("invalidation_level")) or "跌破结构失效位",
                 "failure_condition": _constraint_reason(constraints.get("invalidation_level")) or "右侧/低吸论点被证伪",
                 "risk_reward_comment": _pricing_risk_reward_comment(regime_probability),
@@ -4849,6 +4970,7 @@ def _fallback_pricing_agent(ctx: SelectionRunContext) -> Dict[str, Any]:
             "name": stock.get("name"),
             "asset_regime": asset_regime,
             "data_status": "partial",
+            "pricing_source": "fallback",
             "scenarios": scenarios,
             "selected_scenario": "Breakout_Continuation" if "Avoid" not in asset_regime else "Mean_Reversion_Pullback",
             "regime_probability": regime_probability,
@@ -4873,7 +4995,9 @@ def _fallback_pricing_agent(ctx: SelectionRunContext) -> Dict[str, Any]:
         "full": {
             "if_then_order_matrix": matrix,
             "constraints_echo": _main_meta_constraints(packages),
-            "regime_probability": regime_probability,
+            "regime_probability": _compact_regime_forward_probability(
+                (ctx.market_regime or {}).get("forward_probability")
+            ),
             "missing_evidence": ["realtime_orderbook", "atr"] if matrix else ["meta_orchestrator"],
         },
         "full_ref": "pricing_agent.json",
@@ -5001,7 +5125,6 @@ def _compact_regime_forward_probability(payload: Any) -> Dict[str, Any]:
         "brief": payload.get("brief"),
         "windows": compact_windows,
         "path_profile": payload.get("path_profile"),
-        "reentry_reference": payload.get("reentry_reference"),
     }
 
 
@@ -5010,6 +5133,7 @@ def _compact_symbol_regime_probability(payload: Any) -> Dict[str, Any]:
         return {}
     compact = _compact_regime_forward_probability(payload)
     compact.update({
+        "reentry_reference": payload.get("reentry_reference"),
         "stock_code": payload.get("stock_code"),
         "index_symbol": payload.get("index_symbol"),
         "regime": payload.get("regime"),
@@ -5041,11 +5165,7 @@ def _apply_market_regime_constraints(
     trend_up = trend_direction == "up" or regime_name in {"trending_up", "bull_volatile"}
     breadth_confirmed = regime.get("breadth_confirmed")
     breadth_ok = breadth_confirmed is not False
-    restrictive = (
-        regime_name in {"risk_off", "panic"}
-        or risk_level in {"high", "extreme"}
-        or (volatility == "extreme" and not trend_up)
-    )
+    restrictive = market_blocks_open(regime)
     high_vol = (
         restrictive
         or volatility in {"elevated", "high_vol", "extreme"}
@@ -5482,6 +5602,7 @@ def _apply_trade_plan_validation(ctx: SelectionRunContext) -> None:
 def _build_final_report_json(ctx: SelectionRunContext) -> Dict[str, Any]:
     report = {
         "selection_context": ctx.to_dict(include_full=False),
+        "account_execution": account_status(ctx.account_summary),
         "market_regime": ctx.market_regime,
         "orchestration_mode": ctx.orchestration_mode,
         "expert_state": ctx.expert_state.to_trace_dict() if ctx.expert_state else None,
@@ -5498,6 +5619,7 @@ def _build_final_report_json(ctx: SelectionRunContext) -> Dict[str, Any]:
         "judge_decision": ctx.stages.get("judge_decision", SelectionStage()).to_dict(include_full=True),
         "evidence_ledger": ctx.evidence_ledger,
     }
+    report["opportunity_plans"] = _opportunity_plans(report)
     _record_decision_outcomes(ctx, report)
     return report
 
@@ -5521,7 +5643,7 @@ def _record_decision_outcomes(ctx: SelectionRunContext, report: Dict[str, Any]) 
         logger.warning("decision outcome record failed", exc_info=True)
 
 
-def _report_recommendation_items(report: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _report_recommendation_items(report: Dict[str, Any], *, research_only: bool = False) -> List[Dict[str, Any]]:
     """Read-only extraction mirroring the markdown recommendation list."""
 
     discovery = report.get("candidate_discovery", {})
@@ -5562,13 +5684,153 @@ def _report_recommendation_items(report: Dict[str, Any]) -> List[Dict[str, Any]]
         if isinstance(portfolio_full, dict) and isinstance(portfolio_full.get("positions_plan"), list)
         else []
     )
-    return _recommendation_items(
-        positions=positions,
+    items = _recommendation_items(
+        positions=[] if research_only else positions,
         deep_results=deep_results,
         candidates=candidates,
         llm_candidate_by_code=llm_candidate_by_code,
         screening_scores=screening_scores,
     )
+
+    if not research_only:
+        _attach_research_plans(report, items)
+    return items
+
+
+def _attach_research_plans(report: Dict[str, Any], items: List[Dict[str, Any]]) -> None:
+    """Share the reader's frozen conditions with outcome tracking and shadow books."""
+    if not (report.get("account_execution") or {}).get("note"):
+        return
+    for item in items:
+        research = (report.get("opportunity_plans") or {}).get(item["code"])
+        approved = item.get("has_plan") and item.get("execution_mode") == "conditional_open"
+        item.update(initial_amount=None, initial_position_pct=0)
+        if item.get("action") in {"open", "buy", "add", "increase"}:
+            item["action"] = "wait"
+        if not research or item.get("action") in {"reject", "avoid"}:
+            item["execution_mode"] = item["decision_plan"]["mode"] = (
+                "reject" if item.get("action") in {"reject", "avoid"} else "plain_wait"
+            )
+            continue
+        verdict = (report.get("judge_decision", {}).get("summary") or {}).get("final_action")
+        if verdict in {"monitor", "reject"} or item.get("action") == "monitor":
+            approved = False
+            if research["status"] == "conditional":
+                research = {**research, "status": "watch"}
+        item["research"] = research
+        prior = item["decision_plan"]
+        mode = "conditional_open" if (
+            approved and research["status"] == "conditional" and item.get("action") == "wait"
+            and not prior["conflict"]
+        ) else "plain_wait"
+        parts = [str(research[k]) for k in ("entry_zone", "trigger") if _has_text_value(research[k])]
+        condition = "，".join(dict.fromkeys(parts))
+        if research["invalid"] or research["status"] == "excluded":
+            condition = ""
+        item.update(execution_mode=mode, entry_condition=condition, ideal_entry_zone=condition,
+                    stop_loss_condition=research["stop"] if condition else None,
+                    review_trigger=research["review"], take_profit_condition=research["target"] if condition else None)
+        plan = _decision_plan({
+            "code": item["code"], "name": item.get("name"), "execution_mode": mode,
+            "entry_condition": condition, "stop_loss_condition": item["stop_loss_condition"],
+            "signal_valid_until": research.get("signal_valid_until") or prior["signal_valid_until"],
+            "quote_trade_date": prior["quote_trade_date"],
+            "review_trigger": item["review_trigger"],
+        })
+        plan["signal_valid_days"] = research.get("signal_valid_days")
+        plan["conflict"] |= prior["conflict"] or research["invalid"]
+        if plan["conflict"]:
+            plan["mode"] = item["execution_mode"] = "plain_wait"
+        item["decision_plan"] = plan
+
+
+def _opportunity_plans(report: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Freeze market research separately from account sizes and judge overrides."""
+    matrix = (report.get("pricing_agent", {}).get("full") or {}).get("if_then_order_matrix") or []
+    plans = {}
+    for item in _report_recommendation_items(report, research_only=True):
+        if not item.get("has_deep_dive"):
+            continue
+        code = item["code"]
+        rows = [row for row in matrix if isinstance(row, dict)
+                and _normalize_stock_identity_code(row.get("code")) == code]
+        row = rows[0] if len(rows) == 1 else {}
+        selected = row.get("selected_scenario")
+        matches = [x for x in row.get("scenarios") or []
+                   if isinstance(x, dict) and selected and x.get("scenario_name") == selected]
+        # Unconfirmed pricing can only describe the original deep-dive observations.
+        scenario = _selected_pricing_scenario(row) if row.get("pricing_source") != "fallback" else None
+        scenario = scenario or {}
+        excluded = (item.get("action") in {"reject", "avoid"} or scenario.get("action") in {"reject", "avoid"}
+                    or scenario.get("execution_mode") == "reject")
+        zone = scenario.get("entry_zone") if scenario else item.get("ideal_entry_zone")
+        trigger = scenario.get("condition") if scenario else item.get("pullback_trigger")
+        stop = scenario.get("stop_loss") if scenario else item.get("stop_loss")
+        failure = scenario.get("failure_condition") if scenario else item.get("failure_condition")
+        target = scenario.get("take_profit_condition") if scenario else item.get("target_1")
+        review = scenario.get("review_trigger") if scenario else item.get("review_trigger")
+        days = scenario.get("signal_valid_days") if scenario else item.get("signal_valid_days")
+        until = scenario.get("signal_valid_until") if scenario else item.get("signal_valid_until")
+        if zone == "等待回踩或突破确认":
+            zone = None
+        if stop in ("跌破关键支撑或账户止损线", "跌破关键支撑，具体价位待确认"):
+            stop = None
+        if target == "前高或筹码压力位":
+            target = None
+        validity = f"截至 {until}" if until else (
+            f"{days} 个交易日" if str(days).isdigit() and int(days) > 0 else None
+        )
+        check = validate_plan_fields({**scenario, "zone": zone, "stop": stop},
+                                     entry_field="zone", stop_field="stop")
+        invalid = check["status"] == "invalid" or len(rows) > 1 or len(matches) > 1
+        missing = [label for label, value in (
+            ("入场区间", zone), ("确认条件", trigger), ("止损", stop), ("失效条件", failure),
+            ("退出目标", target), ("有效期", validity), ("复查触发", review),
+        ) if not _has_text_value(value)]
+        if not scenario:
+            missing.insert(0, "定价确认")
+        if check["status"] == "needs_review" and zone and stop:
+            missing.append("价格复核")
+        if item.get("quote_basis") not in {"intraday", "after_close", "latest_trading_day", "pre_open"}:
+            missing.append("行情时效")
+        status = "excluded" if excluded else "review" if invalid or missing else "watch"
+        # Research can rank an observation even while exit or timing details are pending.
+        opportunity = (
+            not excluded and not invalid and set(missing) <= {"退出目标", "有效期", "复查触发"}
+            and scenario.get("execution_mode") in {"conditional_open", "immediate_open", "strong_watch"}
+            and scenario.get("action") in {"wait", "open"} and item.get("action") not in {"monitor", "watch"}
+            and not _has_opportunity_hard_exclusion(item)
+        )
+        if (opportunity and not missing and scenario.get("execution_mode") != "strong_watch"
+                and not _has_hard_bearish_risk(item)):
+            status = "conditional"
+        plans[code] = {
+            "code": code, "name": item.get("name"), "status": status, "reason": item.get("reason"),
+            "opportunity": opportunity, "pricing_mode": scenario.get("execution_mode"),
+            "pricing_status": row.get("data_status"),
+            "entry_zone": zone, "trigger": trigger, "no_chase": item.get("no_chase_line"),
+            "stop": stop, "failure": failure, "target": target, "validity": validity,
+            "review": review, "missing": missing, "invalid": invalid,
+            "signal_valid_until": until, "signal_valid_days": days,
+        }
+    return plans
+
+
+def _research_rows(plan: Dict[str, Any]) -> List[str]:
+    if plan["status"] == "excluded":
+        return ["本轮排除，不设置入场计划。", ""]
+    if plan["invalid"]:
+        return ["定价情景不明确或价格关系冲突，待重新核实。", ""]
+    rows = [
+        ("观察区间", plan["entry_zone"]), ("确认条件", plan["trigger"]), ("禁止追高", plan["no_chase"]),
+        ("止损参考", plan["stop"]), ("退出目标", plan["target"]), ("失效条件", plan["failure"]),
+        ("研究有效期", plan["validity"]), ("复查触发", plan["review"]),
+    ]
+    lines = ["| 项目 | 研究计划 |", "| --- | --- |"]
+    lines.extend(f"| {label} | {_markdown_cell(value)} |" for label, value in rows if _has_text_value(value))
+    if plan["missing"]:
+        lines.append(f"| 待补证据 | {'、'.join(plan['missing'])}，补齐后再评估 |")
+    return [*lines, ""]
 
 
 def _combine_deep_dive_outputs(outputs: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -6088,9 +6350,16 @@ def _resolve_market(context: AgentUserContext) -> str:
 
 def _account_summary(context: AgentUserContext) -> Dict[str, Any]:
     account = context.accounts[0] if context.accounts else None
+    paper = {}
+    if context.metadata.get("source") == "daily_scheduler" and context.metadata.get("paper_book") == "A":
+        paper = {key: context.metadata.get(key) for key in (
+            "paper_book", "paper_as_of", "paper_cap_pct", "paper_basis", "paper_session",
+        )}
+        paper["paper_holdings"] = [position.symbol for position in context.positions if position.quantity > 0]
     if not account:
-        return {}
+        return paper
     return {
+        **paper,
         "account_id": account.account_id,
         "account_name": account.account_name,
         "broker": account.broker,
@@ -6117,6 +6386,16 @@ def _investor_profile(context: AgentUserContext) -> Dict[str, Any]:
         "allow_short_selling": investor.allow_short_selling,
         "notes": investor.notes,
     }
+
+
+def _paper_review_input(ctx: SelectionRunContext) -> Dict[str, Any]:
+    if ctx.account_summary.get("paper_book") != "A":
+        return {}
+    positions = ctx.stage_full("portfolio_allocation").get("positions_plan") or []
+    fields = ("code", "action", "execution_mode", "entry_condition", "stop_loss_condition",
+              "take_profit_condition", "paper_position_pct", "signal_valid_days", "signal_valid_until")
+    return {"paper_proposals": [{key: row.get(key) for key in fields}
+                                for row in positions if isinstance(row, dict) and row.get("paper_position_pct")]}
 
 
 def _positions_summary(context: AgentUserContext) -> List[Dict[str, Any]]:
@@ -6309,16 +6588,14 @@ def _primary_report_core_reason(
     return "-"
 
 
-def _auxiliary_review_note(judge: Dict[str, Any]) -> str:
+def _auxiliary_review_note(judge: Dict[str, Any], action: str) -> str:
     verdict = str(judge.get("primary_plan_verdict") or "").strip()
-    action = str(judge.get("final_action") or "").strip()
-    if verdict and action:
-        return f"{verdict}，最终动作 {action}；详见辅助审查摘要。"
+    parts = []
     if verdict:
-        return f"{verdict}；详见辅助审查摘要。"
+        parts.append(_plan_verdict_label(verdict))
     if action:
-        return f"最终动作 {action}；详见辅助审查摘要。"
-    return "-"
+        parts.append(f"最终动作{_final_action_label(action)}")
+    return "，".join(parts) or "-"
 
 
 def _meta_report_note(summary: Dict[str, Any]) -> str:
@@ -6370,7 +6647,7 @@ def _recommendation_items(
             "action": summary.get("action_bias") or full.get("action_bias") or "wait",
             "action_strength": summary.get("action_strength") or full.get("action_strength") or "weak",
             "has_deep_dive": True,
-            "quote_trade_date": stock.get("quote_trade_date") or summary.get("quote_trade_date"),
+            "quote_trade_date": summary.get("paper_quote_date", stock.get("quote_trade_date") or summary.get("quote_trade_date")),
             "reference_price": stock.get("price") or stock.get("current_price") or (
                 full["reentry_reference"].get("current_price") if isinstance(full.get("reentry_reference"), dict) else None
             ),
@@ -6388,6 +6665,7 @@ def _recommendation_items(
             "entry_expiry_days": summary.get("entry_expiry_days") or entry_quality.get("entry_expiry_days"),
             "signal_valid_days": summary.get("signal_valid_days") or entry_quality.get("signal_valid_days"),
             "signal_valid_until": summary.get("signal_valid_until") or entry_quality.get("signal_valid_until"),
+            "review_trigger": summary.get("review_trigger") or entry_quality.get("review_trigger"),
             "signal_validity_label": summary.get("signal_validity_label") or entry_quality.get("signal_validity_label"),
             "supporting_evidence": _as_text_list(full.get("key_evidence") or summary.get("main_supporting_evidence")),
             "risk_flags": _as_text_list(full.get("risk_flags") or summary.get("main_risks")),
@@ -6705,6 +6983,49 @@ def _opportunity_candidate_label(items: List[Dict[str, Any]]) -> str:
     return _stock_label(items[0])
 
 
+def _manual_entry_codes(report: Dict[str, Any], items: List[Dict[str, Any]]) -> List[str]:
+    """A score-inferred condition alone is never an accepted manual plan."""
+    judge = report.get("judge_decision") or {}
+    verdict = judge.get("summary") or {}
+    allocation = report.get("portfolio_allocation") or {}
+    if (report["account_execution"].get("status") != "cash_present"
+            or judge.get("status") != "ok" or verdict.get("final_action") != "wait"
+            or verdict.get("primary_plan_verdict") != "accept"
+            or verdict.get("next_step") in {"stop_no_trade", "wait_for_more_data", "request_user_input", "rerun_candidate_discovery"}
+            or (judge.get("full") or {}).get("winner") not in {"primary", "mixed"}
+            or (judge.get("full") or {}).get("required_plan_changes")
+            or allocation.get("status") != "ok" or (allocation.get("summary") or {}).get("portfolio_action") != "wait"
+            or market_blocks_open(report.get("market_regime") or {})):
+        return []
+    rows = (allocation.get("full") or {}).get("positions_plan") or []
+    pending = []
+    for item in items:
+        plan = item["decision_plan"]
+        matches = [row for row in rows if isinstance(row, dict) and row.get("code") == item["code"]]
+        if (len(matches) != 1 or plan["conflict"] or _has_opportunity_hard_exclusion(item)
+                or _has_hard_bearish_risk(item)
+                or item.get("quote_basis") not in {"intraday", "after_close", "latest_trading_day", "pre_open"}):
+            continue
+        row = matches[0]
+        if plan["signal_valid_until"]:
+            try:
+                until = date.fromisoformat(str(plan["signal_valid_until"])[:10])
+                basis = date.fromisoformat(str(plan["quote_trade_date"])[:10])
+            except ValueError:
+                continue
+            if until < basis or (until == basis and item.get("quote_basis") == "after_close"):
+                continue
+        elif not _safe_float(row.get("signal_valid_days")) > 0:
+            continue
+        if (row.get("action") == "wait" and row.get("execution_mode") == "conditional_open"
+                and plan["mode"] == "conditional_open" and _has_text_value(row.get("entry_condition"))
+                and plan["entry_low"] and _has_text_value(plan["stop"])
+                and validate_price_plan(entry_low=plan["entry_low"], entry_high=plan["entry_high"],
+                                        stop_text=plan["stop"], stop_loss=row.get("stop_loss_price"))["status"] == "ok"):
+            pending.append(item["code"])
+    return pending
+
+
 def _execution_candidate_label(items: List[Dict[str, Any]]) -> str:
     if not items:
         return "暂无可执行标的"
@@ -6761,7 +7082,14 @@ def _observation_risk(item: Dict[str, Any]) -> str:
 def _render_recommendation_block(rank: int, item: Dict[str, Any]) -> List[str]:
     action = str(item.get("action") or "").strip().lower()
     mode = _execution_mode(item)
-    if mode == "immediate_open":
+    research = item.get("research")
+    status = item["decision_plan"].get("entry_status")
+    if status and not (research and research["status"] in {"excluded", "review"}):
+        medal = f"{_final_action_label(status)} {rank}"
+    elif research:
+        label = {"excluded": "排除", "review": "待核实", "watch": "观察", "conditional": "条件观察"}
+        medal = f"{label[research['status']]} {rank}"
+    elif mode == "immediate_open":
         medal = {1: "🥇 首选", 2: "🥈 次选", 3: "🥉 观察"}.get(rank, f"第 {rank} 顺位")
     elif mode == "conditional_open":
         medal = f"⚡ 条件入场 {rank}"
@@ -6779,8 +7107,10 @@ def _render_recommendation_block(rank: int, item: Dict[str, Any]) -> List[str]:
         f"### {medal}：{_markdown_cell(_stock_label(item))}{title_suffix}",
         "",
     ]
-    if item["decision_plan"]["conflict"]:
+    if item["decision_plan"]["conflict"] and not (research and research["invalid"]):
         lines.extend([_necessary_conditions_text(item), ""])
+    elif research:
+        lines.extend(_research_rows(research))
     elif mode == "conditional_open":
         lines.extend(_render_conditional_entry_table(item))
     elif mode == "strong_watch":
@@ -6789,6 +7119,10 @@ def _render_recommendation_block(rank: int, item: Dict[str, Any]) -> List[str]:
         actionable = mode == "immediate_open"
         lines.extend(_render_standard_recommendation_table(item, actionable=actionable))
     reasons = _recommendation_reasons(item)
+    if research:
+        reasons = list(dict.fromkeys(_as_text_list(item.get("supporting_evidence")) +
+                                     _as_text_list(research.get("reason") or item.get("candidate_reason"))))[:3]
+    reasons = [reason for reason in reasons if _has_text_value(reason)]
     if reasons:
         lines.append("入选理由：")
         lines.extend([f"- {_markdown_cell(reason)}" for reason in reasons[:5]])
@@ -6804,7 +7138,7 @@ def _render_standard_recommendation_table(item: Dict[str, Any], *, actionable: b
     rows: List[str] = [
         "| 项目 | 决策 |",
         "| --- | --- |",
-        f"| 入场结论 | {_markdown_cell(item.get('action') or 'wait')} |",
+        f"| 入场结论 | {_markdown_cell(_final_action_label(item['decision_plan'].get('entry_status') or item.get('action') or 'wait'))} |",
         f"| 动作强度 | {_markdown_cell(item.get('action_strength') or '-')} |",
         f"| 行情口径 | {_markdown_cell(_quote_basis_label(item.get('quote_basis')))} |",
     ]
@@ -6925,10 +7259,12 @@ def _watch_validity_text(item: Dict[str, Any]) -> str:
 
 
 def _render_conditional_entry_table(item: Dict[str, Any]) -> List[str]:
+    status = item["decision_plan"].get("entry_status")
+    action = {"pending_entry": "等待入场，需自行确认", "watch_only": "暂时观望，到价后重新评估"}
     return [
         "| 项目 | 决策 |",
         "| --- | --- |",
-        "| 看盘动作 | 条件入场，不是无条件追买 |",
+        f"| 看盘动作 | {action.get(status, '条件入场，不是无条件追买')} |",
         f"| 动作强度 | {_markdown_cell(_action_strength_label(item.get('action_strength')))} |",
         f"| 行情口径 | {_markdown_cell(_quote_basis_label(item.get('quote_basis')))} |",
         f"| 必要条件 | {_markdown_cell(_necessary_conditions_text(item))} |",
@@ -7022,6 +7358,25 @@ def _necessary_conditions_text(item: Dict[str, Any]) -> str:
 
 def _focus_line(item: Dict[str, Any]) -> str:
     plan = item["decision_plan"]
+    research = item.get("research")
+    if research and not plan["conflict"]:
+        if research["invalid"] or research["status"] == "excluded":
+            return f"- **{_markdown_cell(_stock_label(item))}**　暂不参与，需核对风险与价格"
+        watch_only = plan.get("entry_status") == "watch_only"
+        parts = ["仅观察" if watch_only or research["status"] != "conditional" else "条件观察"]
+        zone = re.split(r"[（(]", str(research.get("entry_zone") or ""), maxsplit=1)[0]
+        trigger = str(research.get("review" if watch_only else "trigger") or "")
+        if zone and zone not in trigger:
+            parts.append(zone)
+        if trigger:
+            parts.append(_brief_markdown_text(trigger, 55))
+        if research.get("missing"):
+            gaps = research["missing"]
+            parts.append("待补" + "、".join(gaps[:2]) + ("等" + str(len(gaps)) + "项" if len(gaps) > 2 else ""))
+        elif not watch_only and research.get("stop"):
+            parts.append("止损参考 " + str(research["stop"]))
+            parts.append(str(research["validity"]))
+        return f"- **{_markdown_cell(_stock_label(item))}**　" + " · ".join(_markdown_cell(x) for x in parts)
     next_step = _necessary_conditions_text(item)
     if plan["entry_low"] and not plan["conflict"]:
         low, high = plan["entry_low"], plan["entry_high"]
@@ -7042,7 +7397,8 @@ def _focus_line(item: Dict[str, Any]) -> str:
     expiry = f" · 有效至 {until}" if until else ""
     if not until and item.get("signal_valid_days"):
         expiry = f" · {item['signal_valid_days']} 个交易日内复核"
-    return f"- **{_markdown_cell(_stock_label(item))}**　{_markdown_cell(next_step + expiry)}"
+    prefix = _final_action_label(plan["entry_status"]) + " · " if plan.get("entry_status") else ""
+    return f"- **{_markdown_cell(_stock_label(item))}**　{_markdown_cell(prefix + next_step + expiry)}"
 
 
 def _take_profit_condition_text(item: Dict[str, Any]) -> str:
@@ -7461,6 +7817,7 @@ def _translate_report_text(value: Any) -> str:
         "fundamental_quality": "基本面质量",
         "llm_friendly": "",
     }
+    text = text.replace("balanced_candidate_evidence", _INTERNAL_FIELD_LABELS["balanced_candidate_evidence"])
     for raw, label in {**REPORT_STRATEGY_LABELS, **replacements}.items():
         if label:
             text = text.replace(raw, label)
@@ -7883,6 +8240,17 @@ def _markdown_cell(value: Any) -> str:
 # Internal schema keys and tool names must never leak into the Chinese report;
 # only proper nouns (Tushare, Wyckoff, MACD, ATR, ocfps) stay in English.
 _INTERNAL_FIELD_LABELS = {
+    "available_cash": "可用现金",
+    "balanced_candidate_evidence": "候选股对照证据",
+    "candidate_score": "候选分",
+    "deep_dive_targets": "深挖对象",
+    "deep_dive": "深度分析",
+    "post_close": "盘后",
+    "stk_factor": "技术指标",
+    "sentiment": "市场情绪",
+    "fear": "恐慌",
+    "news": "新闻",
+    "report": "报告",
     "action_bias": "动作倾向",
     "pricing_agent": "定价模块",
     "tradable_count": "可成交标的数",
@@ -8076,7 +8444,10 @@ def _brief_markdown_text(value: Any, max_chars: int) -> str:
     text = " ".join(str(value if value is not None else "-").split())
     if len(text) <= max_chars:
         return text
-    return text[:max_chars].rstrip() + "..."
+    cut = text[:max_chars].rstrip()
+    if re.match(r"[A-Za-z_]", text[max_chars:]):
+        cut = re.sub(r"[A-Za-z_]+$", "", cut).rstrip()
+    return cut + "..."
 
 
 def _truncate(value: str, max_chars: int) -> str:

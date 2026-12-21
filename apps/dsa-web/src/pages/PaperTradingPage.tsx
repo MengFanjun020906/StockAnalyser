@@ -532,7 +532,7 @@ const PaperTradingPage: React.FC = () => {
     <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 p-4 sm:p-6">
       <PageHeader
         title="模拟盘"
-        description="A 跟随 AI，B 跟踪价格区间。C、E 仅模拟报告首选，分别测试回踩与动态入场，不提交真实委托。"
+        description="A 盘只执行明确开仓和获批条件单，暂时观望时不下单。B 跟踪价格区间。C、E 仅模拟报告首选，分别测试回踩与动态入场，不提交真实委托。"
         actions={
           <>
             <Badge variant={market?.isLive ? 'success' : 'warning'}>
