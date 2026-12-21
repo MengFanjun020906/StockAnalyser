@@ -126,9 +126,9 @@ class MainScheduleModeTestCase(unittest.TestCase):
         self.assertEqual(scheduled_call["schedule_time"], "18:00")
         self.assertTrue(scheduled_call["run_immediately"])
         self.assertEqual(scheduled_call["resolved_schedule_time"], "18:00")
-        self.assertEqual(len(scheduled_call["background_tasks"]), 1)
-        self.assertEqual(scheduled_call["background_tasks"][0]["name"], "position_watch_scheduler")
-        self.assertEqual(scheduled_call["background_tasks"][0]["interval_seconds"], 300)
+        tasks = {item["name"]: item for item in scheduled_call["background_tasks"]}
+        self.assertEqual(set(tasks), {"position_watch_scheduler", "daily_bar_sync"})
+        self.assertEqual(tasks["position_watch_scheduler"]["interval_seconds"], 300)
         run_full_analysis.assert_called_once_with(config, args, None)
         warning_log.assert_any_call(
             "定时模式下检测到 --stocks 参数；计划执行将忽略启动时股票快照，并在每次运行前重新读取最新的 STOCK_LIST。"
@@ -139,6 +139,7 @@ class MainScheduleModeTestCase(unittest.TestCase):
         config = self._make_config(
             schedule_enabled=True,
             agent_sector_flow_observation_enabled=True,
+            backtest_enabled=True,
         )
         scheduled_call = {}
 
@@ -162,6 +163,7 @@ class MainScheduleModeTestCase(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         names = [item["name"] for item in scheduled_call["background_tasks"]]
         self.assertIn("sector_flow_shadow", names)
+        self.assertIn("post_trade_reviews", names)
 
     def test_trading_day_filter_keeps_closed_market_stock_when_latest_data_missing(self) -> None:
         args = self._make_args()

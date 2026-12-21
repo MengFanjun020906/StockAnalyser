@@ -29,9 +29,12 @@ describe('AgentVerdictReviewsPage', () => {
   });
 
   it('renders stock-selection and single-stock verdict review rows', async () => {
+    mocks.list.mockResolvedValue({ ...makeResponse(), autoSession: '2026-12-18', autoStatus: 'ok', updatedAt: '2026-12-18T09:15:00Z' });
     render(<AgentVerdictReviewsPage />);
 
     expect(await screen.findByText('Agent 后验复盘')).toBeInTheDocument();
+    expect(await screen.findByText(/17:15.*已复盘至 2026-12-18/)).toBeInTheDocument();
+    expect(mocks.rebuild).not.toHaveBeenCalled();
     expect(screen.getAllByText('选股链路').length).toBeGreaterThan(0);
     expect(screen.getAllByText('单股链路').length).toBeGreaterThan(0);
     expect(screen.getAllByText('错过上涨').length).toBeGreaterThan(0);

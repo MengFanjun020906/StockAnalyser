@@ -28,7 +28,7 @@ class StockRepository:
     封装 StockDaily 表的数据库操作
     """
     
-    def __init__(self, db_manager: Optional[DatabaseManager] = None):
+    def __init__(self, db_manager: Optional[DatabaseManager] = None, *, as_of: Optional[date] = None):
         """
         初始化数据访问层
         
@@ -36,6 +36,7 @@ class StockRepository:
             db_manager: 数据库管理器（可选，默认使用单例）
         """
         self.db = db_manager or DatabaseManager.get_instance()
+        self.as_of = as_of
     
     def get_latest(self, code: str, days: int = 2) -> List[StockDaily]:
         """
@@ -148,6 +149,8 @@ class StockRepository:
 
     def get_start_daily(self, *, code: str, analysis_date: date) -> Optional[StockDaily]:
         """Return StockDaily for analysis_date (preferred) or nearest previous date."""
+        if self.as_of and analysis_date > self.as_of:
+            return None
         with self.db.get_session() as session:
             row = session.execute(
                 select(StockDaily)
@@ -163,6 +166,7 @@ class StockRepository:
             rows = session.execute(
                 select(StockDaily)
                 .where(and_(StockDaily.code == code, StockDaily.date > analysis_date))
+                .where(StockDaily.date <= self.as_of if self.as_of else True)
                 .order_by(StockDaily.date)
                 .limit(eval_window_days)
             ).scalars().all()
@@ -185,6 +189,8 @@ class StockRepository:
         """
         calendar_padding = max(10, int(eval_window_days or 1) * 2)
         end_date = analysis_date + timedelta(days=calendar_padding)
+        if self.as_of:
+            end_date = min(end_date, self.as_of)
         with self.db.get_session() as session:
             rows = session.execute(
                 select(StockMinuteBar)

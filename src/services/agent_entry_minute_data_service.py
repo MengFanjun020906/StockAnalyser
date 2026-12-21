@@ -88,6 +88,7 @@ class AgentEntryMinuteDataService:
         adjustflag: str = DEFAULT_MINUTE_ADJUSTFLAG,
         current_date: Optional[date] = None,
         incremental: bool = True,
+        closed_sessions_only: bool = False,
         progress_callback: Optional[Callable[[int, int, Dict[str, Any]], None]] = None,
     ) -> EntryMinuteSyncResult:
         """Fetch final-report minute bars through today; scan all traces by default.
@@ -142,7 +143,7 @@ class AgentEntryMinuteDataService:
                     frequency=normalized_frequency,
                     adjustflag=normalized_adjustflag,
                 )
-                covered_until = _coverage_end_date(coverage)
+                covered_until = _coverage_end_date(coverage, closed_sessions_only=closed_sessions_only)
                 if covered_until is not None and covered_until >= target_end:
                     result.covered_symbols += 1
                     item = {
@@ -200,9 +201,12 @@ class AgentEntryMinuteDataService:
                 result.fetched_symbols += 1
                 result.fetched_rows += len(records)
                 result.written_rows += written
+                incomplete = closed_sessions_only and (
+                    _coverage_end_date(coverage, closed_sessions_only=True) or date.min
+                ) < target_end
                 item = {
                     "symbol": symbol,
-                    "status": "ok" if records else "empty",
+                    "status": "partial" if records and incomplete else "ok" if records else "empty",
                     "start_date": start_text,
                     "end_date": end_text,
                     "fetched_rows": len(records),
@@ -335,13 +339,17 @@ def _latest_trading_day(value: date) -> date:
     return value
 
 
-def _coverage_end_date(coverage: Dict[str, Any]) -> Optional[date]:
+def _coverage_end_date(coverage: Dict[str, Any], *, closed_sessions_only: bool = False) -> Optional[date]:
     """Parse the cached minute-bar coverage end date."""
     raw = coverage.get("max_datetime") if isinstance(coverage, dict) else None
     if not raw:
         return None
     try:
-        return datetime.fromisoformat(str(raw)).date()
+        last = datetime.fromisoformat(str(raw))
+        if closed_sessions_only and last.hour < 15:
+            # A manual intraday sync may have left just the first part of this day.
+            return last.date() - timedelta(days=1)
+        return last.date()
     except (TypeError, ValueError):
         return None
 

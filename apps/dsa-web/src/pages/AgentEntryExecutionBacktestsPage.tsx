@@ -1,4 +1,5 @@
 import type React from 'react';
+import { reviewStatus } from '../utils/reviewStatus';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as echarts from 'echarts';
 import { Activity, BarChart3, CalendarDays, ChevronLeft, ChevronRight, CloudDownload, Database, Filter, GitCompareArrows, Percent, RefreshCw, Search } from 'lucide-react';
@@ -916,7 +917,7 @@ const AgentEntryExecutionBacktestsPage: React.FC = () => {
             </Button>
           </div>
           <p className="mt-3 text-[11px] leading-relaxed text-muted-text">
-            分钟线已写入本地数据库；「同步历史分钟线至最新」只补缺失尾部，已覆盖标的会自动跳过。北交所标的（如 920491）不支持 Baostock 分钟线，会使用日线兜底。
+            开启自动回测后，后台会在收盘后增量同步沪深股票的 5 分钟行情，并更新回测。北交所标的使用日线。
           </p>
         </Card>
 
@@ -951,7 +952,7 @@ const AgentEntryExecutionBacktestsPage: React.FC = () => {
         />
 
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <StatCard label="样本数" value={String(summary.total ?? data?.total ?? 0)} hint={data?.exists ? 'entry_execution_backtest.jsonl' : '文件未生成'} icon={<Database className="h-4 w-4" />} />
+          <StatCard label="样本数" value={String(summary.total ?? data?.total ?? 0)} hint={reviewStatus(data)} icon={<Database className="h-4 w-4" />} />
           <StatCard label="严格入场成交率" value={fmtPct(summary.fillRatePct)} hint="filled / final outputs" icon={<Activity className="h-4 w-4" />} tone="primary" />
           <StatCard label="当前策略均值" value={fmtPct(summary.avgPnlPct?.[selectedStrategy])} hint={strategyLabels[selectedStrategy] || selectedStrategy} icon={<BarChart3 className="h-4 w-4" />} />
           <StatCard label="当前策略中位数" value={fmtPct(summary.medianPnlPct?.[selectedStrategy])} hint="不设本金，逐信号等权" icon={<GitCompareArrows className="h-4 w-4" />} />
@@ -974,7 +975,7 @@ const AgentEntryExecutionBacktestsPage: React.FC = () => {
             <Card padding="none">
               <EmptyState
                 title="还没有可展示的入场执行样本"
-                description="先点击重建样本，或运行 scripts/build_agent_entry_execution_backtests.py 生成 data/agent_reviews/entry_execution_backtest.jsonl。"
+                description="有符合条件的入场计划后，后台会随收盘行情更新。也可以放宽日期或股票筛选条件。"
                 icon={<Database className="h-7 w-7" />}
               />
             </Card>

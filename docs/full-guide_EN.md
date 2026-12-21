@@ -963,7 +963,7 @@ Set the following variables in `.env` (all optional, have defaults):
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `BACKTEST_ENABLED` | `true` | Whether to auto-run backtest after daily analysis |
+| `BACKTEST_ENABLED` | `true` | Run backtests after daily analysis and automatic reviews in scheduled mode. Manual actions remain available when disabled. |
 | `BACKTEST_EVAL_WINDOW_DAYS` | `10` | Evaluation window (trading days) |
 | `BACKTEST_MIN_AGE_DAYS` | `14` | Only backtest records older than N days to avoid incomplete data |
 | `BACKTEST_ENGINE_VERSION` | `v1` | Engine version, used to distinguish results when logic is updated |
@@ -971,7 +971,9 @@ Set the following variables in `.env` (all optional, have defaults):
 
 ### Auto-run
 
-Backtesting triggers automatically after the daily analysis flow completes (non-blocking; failures do not affect notifications). It can also be triggered manually via API.
+With `BACKTEST_ENABLED=true`, `python main.py --schedule` or the Docker `analyzer` checks on startup and every 30 minutes. It waits for the latest closed Shanghai session and whole-market daily data, using a 15:30 China time cutoff. Each job records its progress independently in `data/agent_reviews/automatic_reviews.json`. Failed jobs retry after 30, 60 and 120 minutes, then every six hours. Check the scheduler logs for `[AutoReview]`.
+
+The worker evaluates archived selection and single-stock decisions over 7 and 30 sessions, fills outstanding next-session evaluations for the latest snapshot on each of the last 200 seed dates and rebuilds entry backtests. It refreshes the CSI All Share cache and missing five-minute bars for Shanghai and Shenzhen as needed. The daily selection branch also evaluates eligible analysis history in batches of 200. Manual controls remain available. Reviews do not run models, send notifications or modify trading decisions.
 
 ### Evaluation Metrics
 

@@ -1147,7 +1147,7 @@ rtk .venv/bin/python scripts/pricing_entry_compare.py early.json late.json
 
 | 变量 | 默认值 | 说明 |
 |------|-------|------|
-| `BACKTEST_ENABLED` | `true` | 是否在每日分析后自动运行回测 |
+| `BACKTEST_ENABLED` | `true` | 每日分析自动回测和定时模式收盘后复盘，关闭仍可手动更新 |
 | `BACKTEST_EVAL_WINDOW_DAYS` | `10` | 评估窗口（交易日数） |
 | `BACKTEST_MIN_AGE_DAYS` | `14` | 仅回测 N 天前的记录，避免数据不完整 |
 | `BACKTEST_ENGINE_VERSION` | `v1` | 引擎版本号，升级逻辑时用于区分结果 |
@@ -1386,8 +1386,15 @@ A: 检查是否启用了 Actions，以及 cron 表达式是否正确（注意是
 
 ### Agent 后验复盘界面
 
+在 `python main.py --schedule` 或 Docker 的 `analyzer` 服务中启用 `BACKTEST_ENABLED` 后，无需打开网页。后台启动时检查一次，此后每 30 分钟检查一次。按北京时间 15:30 和上交所交易日历确定最近应完成的交易日，主库当日日线达到全市场同步门槛后运行。周末、节假日和重启时会检查最近一场交易，已成功的项目不会重复计算。
+
+- 全部历史报告按 7、30 个交易日重新评估。每日选股模式还会补算已到期的历史分析，按原有冷却期、窗口和每批 200 条的规则执行。
+- 候选池扫描最近 200 个有快照的日期，只补当天最新快照中未成功评估的股票。下一交易日缺指数行情时按需同步中证全指缓存，缺行情时保留待补状态，不借用更晚的交易日。
+- 入场回测使用已有沪深 5 分钟行情，按需通过 Baostock 补到已收盘的交易日。分钟线同步超时或数据不全时仍用现有行情更新回测，补齐后刷新。页面上的重建、同步按钮保留。
+- 任务进度记录在 `data/agent_reviews/automatic_reviews.json`。异常后依次间隔 30、60、120 分钟重试，此后最多间隔 6 小时。可在定时任务日志中过滤 `[AutoReview]` 查看各项状态。复盘服务不调用模型、不推送消息，不修改交易决策或模拟仓位。
+
 - Web 侧边栏「研究 → 后验复盘」（`/agent-verdict-reviews`）面向复盘场景，回答“Agent 过去的判断事后看对不对”，与信号预览的「影子评估」不是同一套数据：前者扫描历史 Agent Trace 与本地 `StockDaily`，后者评估信号触发后的表现，两者样本来源、标签口径和统计方式都不同，不能混算。
-- 页面数据来自 `data/agent_reviews/verdict_review.jsonl`，由 `scripts/build_agent_verdict_reviews.py` 或页面上的「重建样本」生成。重建只扫描本地 Trace 和本地行情，**不重跑 Agent、不拉取外网行情**，并把扫描 Trace 数、输出样本数、跳过数和已完成数回报到页面。
+- 页面数据来自 `data/agent_reviews/verdict_review.jsonl`，由上述任务自动更新。也可运行 `scripts/build_agent_verdict_reviews.py` 或使用页面上的「重建样本」。裁决复盘只读取本地报告和日线。
 - 每条样本按落盘的决策方向在 7 / 30 个交易日后回看，标签为 `hit`（命中）、`missed_up`（错过上涨）、`avoided_down`（避开下跌）、`wrong_direction`（方向错误）、`no_edge`（无明显优势）、`neutral_ok`（中性）或 `insufficient_data`（数据不足）。
 - 页面支持按链路（选股 / 单股）、标签和股票代码筛选；顶部展示样本数、完成率、平均后验收益和链路覆盖，并单独列出窗口状态（已完成 / 待评估 / 数据不足 / 评估异常）。
 - 收益口径：平均后验收益**只统计窗口已完成的样本**，收益优先取 30 日、其次 7 日；`pending` 和 `insufficient_data` 只计入样本数，不参与均值，避免未来行情不足时把未成熟样本算成收益。

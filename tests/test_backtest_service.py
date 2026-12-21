@@ -113,6 +113,16 @@ class BacktestServiceTestCase(unittest.TestCase):
             session.add_all(forward_bars)
             session.commit()
 
+    def test_scheduled_pass_defers_incomplete_windows_until_the_last_close(self):
+        service = BacktestService(db_manager=self.db)
+        with patch.object(service, "_try_fill_daily_data", side_effect=AssertionError("offline")):
+            early = service.run_backtest(as_of=date(2024, 1, 3), eval_window_days=3)
+            self.assertEqual(early["saved"], 0)
+            ready = service.run_backtest(as_of=date(2024, 1, 4), eval_window_days=3)
+            self.assertEqual(ready["completed"], 1)
+            self.assertEqual(ready["saved"], 1)
+            self.assertEqual(service.run_backtest(as_of=date(2024, 1, 4), eval_window_days=3)["processed"], 0)
+
     def tearDown(self) -> None:
         DatabaseManager.reset_instance()
         self._temp_dir.cleanup()

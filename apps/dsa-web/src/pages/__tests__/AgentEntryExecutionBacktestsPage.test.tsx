@@ -207,6 +207,13 @@ describe('AgentEntryExecutionBacktestsPage', () => {
     });
   });
 
+  it('keeps cached rows visible while background minute sync is pending', async () => {
+    mocks.list.mockResolvedValue({ ...makeResponse(), autoStatus: 'minute_pending' });
+    render(<AgentEntryExecutionBacktestsPage />);
+    expect(await screen.findByText(/部分分钟线待补/)).toBeInTheDocument();
+    expect(mocks.createMinuteSyncJob).not.toHaveBeenCalled();
+  });
+
   it('shows empty state when no samples exist', async () => {
     mocks.list.mockResolvedValue({ exists: false, total: 0, summary: {}, items: [] });
 

@@ -166,9 +166,20 @@ class SeedPoolQualityService:
         )
         return {"status": "ok", **result}
 
-    def evaluate_seed_date(self, seed_date: date, *, limit: int = 500) -> Dict[str, Any]:
-        pending = self.repo.list_items_requiring_evaluation(seed_date=seed_date, limit=limit, include_ok=True)
+    def evaluate_seed_date(
+        self, seed_date: date, *, limit: int = 500, pending_only: bool = False,
+        expected_session: Optional[date] = None,
+    ) -> Dict[str, Any]:
+        pending = self.repo.list_items_requiring_evaluation(
+            seed_date=seed_date, limit=limit, include_ok=not pending_only,
+        )
         preflight = self._preflight_evaluation(seed_date=seed_date, items=pending)
+        if pending and expected_session and preflight["expected_evaluation_date"] != expected_session:
+            raise SeedPoolEvaluationPreconditionError(
+                status_code=409, error="missing_benchmark_ohlc",
+                message="下一交易日的基准行情尚未齐备，不能使用后续日期替代。",
+                details={"expected_evaluation_date": expected_session.isoformat()},
+            )
         results = [
             self.evaluate_item(
                 int(item["item_id"]),

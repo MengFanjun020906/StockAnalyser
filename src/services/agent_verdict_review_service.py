@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from src.config import get_config
+from src.services.review_files import review_metadata, write_review_rows
 from src.core.backtest_engine import BacktestEngine, EvaluationConfig
 from src.repositories.stock_repo import StockRepository
 from src.storage import DatabaseManager
@@ -231,13 +232,7 @@ class AgentVerdictReviewService:
     ) -> VerdictReviewBuildResult:
         rows = list(reviews)
         path = Path(output_path) if output_path is not None else self.default_output_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        with tmp.open("w", encoding="utf-8") as fh:
-            for row in rows:
-                fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True, default=str))
-                fh.write("\n")
-        tmp.replace(path)
+        write_review_rows(path, rows)
         return VerdictReviewBuildResult(
             trace_count=len({row.get("trace_id") for row in rows}),
             review_count=len(rows),
@@ -288,6 +283,7 @@ class AgentVerdictReviewService:
         return {
             "source_path": str(path),
             "exists": path.exists(),
+            **review_metadata(path, "verdict"),
             "total": len(filtered),
             "items": filtered[:safe_limit],
             "summary": _summarize_review_rows(filtered),
