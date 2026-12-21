@@ -403,14 +403,14 @@ const SeedPoolQualityPage: React.FC = () => {
                 <RefreshCw className={cn('h-4 w-4', loading ? 'animate-spin' : '')} />
                 刷新
               </button>
-              <button type="button" className="btn-primary inline-flex h-10 items-center gap-2" onClick={() => void handleEvaluate()} disabled={!selectedDate || evaluating}>
+              <button type="button" className="btn-secondary inline-flex h-10 items-center gap-2" onClick={() => void handleEvaluate()} disabled={!selectedDate || evaluating}>
                 <Activity className={cn('h-4 w-4', evaluating ? 'animate-pulse' : '')} />
                 手动更新 T+1
               </button>
             </div>
           </div>
           <p className="mt-3 text-xs leading-5 text-muted-text">
-            快照在选股链路生成 seed pool 时自动更新；T+1 评估需要读取 seed 日和下一交易日 OHLC，可在行情补齐后手动更新。
+            开启自动回测后，后台在下一交易日收盘后评估候选池。个股或基准行情未齐时会自动重试。
           </p>
         </header>
 

@@ -1,4 +1,5 @@
 import type React from 'react';
+import { reviewStatus } from '../utils/reviewStatus';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Activity, BarChart3, Database, Filter, GitBranch, RefreshCw, Search } from 'lucide-react';
 import { agentVerdictReviewsApi, type VerdictReviewBuildResult, type VerdictReviewResponse, type VerdictReviewRow } from '../api/agentVerdictReviews';
@@ -359,7 +360,7 @@ const AgentVerdictReviewsPage: React.FC = () => {
       <div className="flex flex-col gap-5">
         <PageHeader
           title="Agent 后验复盘"
-          description="扫描历史 Agent Trace 与本地 StockDaily，回看 7 / 30 个交易日后给每条决策打标签：命中、错过上涨、避开下跌、方向错误或数据不足。样本只来自本地，不重跑 Agent、不拉外网行情，复盘结果也不回灌线上决策。"
+          description="开启自动回测后，收盘行情入库即自动复盘选股和单股决策。分别观察后续 7 个、30 个交易日，数据不足的样本会随行情更新。"
           actions={
             <>
               <Button
@@ -374,7 +375,7 @@ const AgentVerdictReviewsPage: React.FC = () => {
                 刷新
               </Button>
               <Button
-                variant="primary"
+                variant="secondary"
                 size="md"
                 onClick={() => void rebuildData()}
                 disabled={busy}
@@ -453,7 +454,7 @@ const AgentVerdictReviewsPage: React.FC = () => {
           <StatCard
             label="样本数"
             value={String(summary.total ?? data?.total ?? 0)}
-            hint={data?.exists ? 'verdict_review.jsonl' : '文件未生成'}
+            hint={reviewStatus(data)}
             icon={<Database className="h-4 w-4" />}
           />
           <StatCard
@@ -505,7 +506,7 @@ const AgentVerdictReviewsPage: React.FC = () => {
             <Card padding="none">
               <EmptyState
                 title="还没有可展示的复盘样本"
-                description="先运行 scripts/build_agent_verdict_reviews.py 生成 data/agent_reviews/verdict_review.jsonl，或调整筛选条件。"
+                description="有历史报告后，后台会随收盘行情更新。已有样本时可尝试放宽筛选条件。"
                 icon={<Database className="h-7 w-7" />}
               />
             </Card>

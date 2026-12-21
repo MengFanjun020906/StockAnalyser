@@ -33,7 +33,7 @@ def entries(bars, previous, atr, ceiling, rising, tick):
     return result
 
 
-def trade(bars, fill, horizon, atr, tick, original=False):
+def trade(bars, fill, horizon, atr, tick, original=False, *, stop_atr=None):
     if fill is None:
         return {"net": 0, "reason": "no_fill"}
     index, price = fill
@@ -44,7 +44,11 @@ def trade(bars, fill, horizon, atr, tick, original=False):
     high_close = max(price, bars[index]["close"])
     for offset, bar in enumerate(bars[index+1:], 2):
         reason = None
-        if horizon == "trail":
+        if stop_atr is not None:
+            stop = _floor_tick(price - stop_atr * atr, tick)
+            if bar["low"] <= stop:
+                reason, exit_price = "stop", min(stop, bar["open"])
+        elif horizon == "trail":
             stop = high_close - Decimal("1.5") * atr
             target = price + 2 * atr
             if bar["low"] <= stop:

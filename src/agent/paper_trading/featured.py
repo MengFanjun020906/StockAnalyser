@@ -44,22 +44,27 @@ def headlines(markdown):
     return groups
 
 
-def _completion_in_window(summary, stamp, previous, day):
-    """Use half-open windows between successive Shanghai opens, including weekends."""
+def completion_time(summary, stamp):
+    """Shanghai wall time. Legacy records only establish end-of-day availability."""
     raw = summary.get("finished_at")
     if not raw or len(str(raw)) <= 10:
-        return datetime.combine(stamp, time.max) if previous <= stamp < day else None
+        return datetime.combine(stamp, time.max)
     completed = datetime.fromisoformat(raw)
     if completed.tzinfo:
         completed = completed.astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None)
     if completed.date() < stamp:
         raise ValueError("completion before trace date")
+    return completed
+
+
+def _completion_in_window(summary, stamp, previous, day):
+    completed = completion_time(summary, stamp)
     if datetime.combine(previous, time(9, 30)) <= completed < datetime.combine(day, time(9, 30)):
         return completed
     return None
 
 
-def _read_action(folder, selection):
+def read_action(folder, selection):
     report = selection.get("final_report_json") or {}
     stages = (selection.get("selection_context") or {}).get("stages") or {}
     decisions = [report.get("judge_decision"), stages.get("judge_decision")]
@@ -69,6 +74,40 @@ def _read_action(folder, selection):
     actions = {(item.get("summary") or {}).get("final_action") for item in decisions if item}
     actions.discard(None)
     return actions.pop() if len(actions) == 1 else None
+
+
+def read_focus(folder, selection, groups=None):
+    report = selection.get("final_report_json") or {}
+    focus = report.get("featured_picks")
+    if focus is None:
+        if groups is None:
+            groups = headlines((folder / "final.md").read_text(encoding="utf-8"))
+        positions = (report.get("portfolio_allocation") or {}).get("full", {}).get("positions_plan", [])
+        by_code = {str(row.get("code")): row for row in positions}
+        focus = [dict(by_code.get(code, {}), code=code) for code in sorted(groups.get("featured", []))]
+    return focus
+
+
+def focus_error(item, day):
+    if not isinstance(item, dict):
+        return "首选记录格式无效"
+    code = str(item.get("code", ""))
+    if not re.fullmatch(r"[0-9]{6}", code):
+        return "标的代码无效"
+    expiry = item.get("signal_valid_until")
+    basis = item.get("quote_trade_date")
+    try:
+        expiry = date.fromisoformat(str(expiry)[:10]) if expiry else None
+        basis = date.fromisoformat(str(basis)[:10]) if basis else None
+    except ValueError:
+        return code + " 有效期或行情日期无效"
+    if expiry and expiry < day:
+        return code + " 已过期"
+    elif basis and basis >= day:
+        return code + " 行情日期不早于模拟交易日"
+    elif item.get("conflict"):
+        return code + " 价格与失效条件冲突"
+    return None
 
 
 def signals(root, previous, day, skips=None):
@@ -96,41 +135,18 @@ def signals(root, previous, day, skips=None):
             if summary.get("success") is not True or selection.get("success") is not True:
                 skip("报告未成功完成")
                 continue
-            if _read_action(folder, selection) not in ("wait", "monitor", "open"):
+            if read_action(folder, selection) not in ("wait", "monitor", "open"):
                 skip("裁决缺失、冲突或不允许参与")
                 continue
-            report = selection.get("final_report_json") or {}
-            focus = report.get("featured_picks")
-            if focus is None:
-                groups = headlines((folder / "final.md").read_text(encoding="utf-8"))
-                positions = (report.get("portfolio_allocation") or {}).get("full", {}).get("positions_plan", [])
-                by_code = {str(row.get("code")): row for row in positions}
-                focus = [dict(by_code.get(code, {}), code=code) for code in sorted(groups.get("featured", []))]
+            focus = read_focus(folder, selection)
             if not focus:
                 skip("本次没有首选")
             for item in focus:
-                if not isinstance(item, dict):
-                    skip("首选记录格式无效")
-                    continue
-                code = str(item.get("code", ""))
-                if not re.fullmatch(r"[0-9]{6}", code):
-                    skip("标的代码无效")
-                    continue
-                expiry = item.get("signal_valid_until")
-                basis = item.get("quote_trade_date")
-                try:
-                    expiry = date.fromisoformat(str(expiry)[:10]) if expiry else None
-                    basis = date.fromisoformat(str(basis)[:10]) if basis else None
-                except ValueError:
-                    skip(code + " 有效期或行情日期无效")
-                    continue
-                if expiry and expiry < day:
-                    skip(code + " 已过期")
-                elif basis and basis >= day:
-                    skip(code + " 行情日期不早于模拟交易日")
-                elif item.get("conflict"):
-                    skip(code + " 价格与失效条件冲突")
+                error = focus_error(item, day)
+                if error:
+                    skip(error)
                 else:
+                    code = str(item["code"])
                     if code in picks and completed < completed_at[code]:
                         skip(code + " 重复，采用较新报告")
                         continue

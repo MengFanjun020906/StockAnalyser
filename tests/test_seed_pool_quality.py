@@ -693,6 +693,8 @@ class SeedPoolQualityTestCase(unittest.TestCase):
         )
         first = SeedPoolQualityService().evaluate_seed_date(seed_date)
         self.assertEqual(first["updated"], 1)
+        auto = SeedPoolQualityService().evaluate_seed_date(seed_date, pending_only=True, expected_session=eval_date)
+        self.assertEqual(auto["requested"], 0)
 
         self._save_bars(
             "600001",

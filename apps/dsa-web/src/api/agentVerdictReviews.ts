@@ -48,6 +48,9 @@ export type VerdictReviewSummary = {
 };
 
 export type VerdictReviewResponse = {
+  updatedAt?: string | null;
+  autoSession?: string | null;
+  autoStatus?: string | null;
   sourcePath?: string;
   exists?: boolean;
   total?: number;
@@ -88,6 +91,9 @@ export const agentVerdictReviewsApi = {
     const data = toCamelCase<VerdictReviewResponse>(response.data);
     return {
       sourcePath: data.sourcePath,
+      updatedAt: data.updatedAt,
+      autoSession: data.autoSession,
+      autoStatus: data.autoStatus,
       exists: data.exists,
       total: data.total ?? 0,
       items: data.items ?? [],

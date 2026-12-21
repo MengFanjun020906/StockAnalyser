@@ -17,6 +17,7 @@ from statistics import mean, median
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from src.config import get_config
+from src.services.review_files import review_metadata, write_review_rows
 from src.agent.pricing.backtest import evaluate_price_plan_backtest
 from src.agent.pricing.repository import PricePlanRepository
 from src.agent.trade_plan_guard import (
@@ -273,13 +274,7 @@ class AgentEntryExecutionBacktestService:
     ) -> EntryExecutionBacktestResult:
         rows = _dedupe_signal_rows(list(backtests))
         path = Path(output_path) if output_path is not None else self.default_output_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        with tmp.open("w", encoding="utf-8") as fh:
-            for row in rows:
-                fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True, default=str))
-                fh.write("\n")
-        tmp.replace(path)
+        write_review_rows(path, rows)
         return EntryExecutionBacktestResult(
             trace_count=len({row.get("trace_id") for row in rows}),
             review_count=len(rows),
@@ -335,6 +330,7 @@ class AgentEntryExecutionBacktestService:
         return {
             "source_path": str(path),
             "exists": path.exists(),
+            **review_metadata(path, "entry"),
             "total": len(filtered),
             "page": safe_page,
             "page_size": safe_page_size,

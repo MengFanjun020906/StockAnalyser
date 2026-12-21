@@ -35,7 +35,7 @@ import {
   type AgentTraceToolCall,
 } from '../api/agent';
 import { portfolioApi } from '../api/portfolio';
-import { CandidateDecisionTable, type CandidateDecisionRow, type CandidateDecisionTone } from '../components/candidates/CandidateDecisionTable';
+import { CandidateDecisionTable, type CandidateDecisionAction, type CandidateDecisionRow, type CandidateDecisionTone } from '../components/candidates/CandidateDecisionTable';
 import { TraceStepNav, type TraceNavStep } from '../components/agent/TraceStepNav';
 import { TraceVerdictPanel } from '../components/agent/TraceVerdictPanel';
 import {
@@ -874,14 +874,6 @@ type CandidateHardExclusionDisplay = {
   policy: Record<string, unknown>;
 };
 
-type CandidateActionSuggestion = {
-  key: string;
-  label: string;
-  tone?: CandidateDecisionTone;
-  strength?: string;
-  reason?: string;
-};
-
 type EventImpactWatch = {
   eventId: string;
   title: string;
@@ -1267,7 +1259,7 @@ const actionStrengthLabel = (strength: string): string => {
   return mapping[strength] || strength;
 };
 
-const inferCandidateActionFromScore = (candidate: DisplayCandidate): CandidateActionSuggestion => {
+const inferCandidateActionFromScore = (candidate: DisplayCandidate): CandidateDecisionAction => {
   const isFallback = candidate.source === 'fallback_seed_pool' || candidate.recallSources.includes('fallback_seed_pool');
   if (isFallback) {
     return {
@@ -2016,7 +2008,27 @@ const extractScreeningByCode = (stockSelection: Record<string, unknown> | null):
 const suggestTraceCandidateAction = (
   candidate: DisplayCandidate,
   stockSelection: Record<string, unknown> | null,
-): CandidateActionSuggestion => {
+): CandidateDecisionAction => {
+  const report = asRecord(stockSelection?.final_report_json);
+  const plan = asRecord(asRecord(report?.decision_plans)?.[candidate.code]);
+  if (plan?.entry_status === 'pending_entry') {
+    const order = toRecordList(report?.paper_orders).find(item => item.symbol === candidate.code);
+    return {
+      key: 'pending_entry', label: '等待入场', tone: 'warning',
+      entryNote: order
+        ? `A 盘仅在 ${order.valid_until} 核验，${order.trigger}（${order.entry_low}–${order.entry_high} 元）。`
+        : `需自行确认，不自动下单。${plan.condition || ''}`,
+    };
+  }
+  if (plan?.entry_status === 'watch_only') {
+    return {
+      key: 'watch_only', label: '暂时观望', tone: 'info',
+      entryNote: plan.conflict ? '价格计划有冲突，需重新核对。' : `到价也不开仓。${plan.review_trigger || ''}`,
+    };
+  }
+  if (plan?.mode === 'reject') {
+    return { key: 'reject', label: '暂不纳入', tone: 'danger', reason: '本轮已排除。' };
+  }
   const screeningSummary = findScreeningSummary(stockSelection);
   const deepTargets = new Set(toStringList(screeningSummary.deep_dive_targets));
   const monitorTargets = new Set(toStringList(screeningSummary.monitor_targets));
@@ -2124,8 +2136,9 @@ const sectorFlowRiskFlags = (sectorFlow?: SectorFlowDisplay): string[] => {
 };
 
 const candidateDecisionRank = (actionKey: string): number => {
+  if (actionKey === 'pending_entry') return -1;
   if (['buy', 'open', 'add', 'conditional_buy', 'deep_dive'].includes(actionKey)) return 0;
-  if (['monitor', 'wait'].includes(actionKey)) return 1;
+  if (['monitor', 'wait', 'watch_only'].includes(actionKey)) return 1;
   if (['hold', 'reduce'].includes(actionKey)) return 2;
   if (['reject', 'avoid'].includes(actionKey)) return 4;
   return 3;
@@ -2160,7 +2173,7 @@ const toTraceCandidateDecisionRows = (
       const sectorBadge = sectorFlowBadge(candidate.sectorFlow);
       const evidence = [
         ...(screening ? [{
-          label: `初筛：${displayCandidateAction(String(screening.screening_result || action.key)).label}`,
+          label: `初筛：${displayCandidateAction(String(screening.screening_result || 'monitor')).label}`,
           detail: displayReasonText(screeningReason || action.reason || ''),
           tone: action.tone,
         }] : []),
@@ -3488,7 +3501,10 @@ const AgentTracePage: React.FC = () => {
     && report.main.startsWith('# 选股分析报告\n') && !['fallback', 'target_mismatch'].includes(String(reportQuality?.status))
     ? report.main.slice(0, summaryEnd) : '';
   const selectionReason = selectionBrief && report.main.match(/^\| 核心原因 \| (.+) \|$/m)?.[1];
-  const selectionDetails = selectionBrief.includes('本轮暂不开仓。') ? report.main.indexOf('\n## 二、') : -1;
+  const entryStatus = asRecord(stockSelection?.final_report_json)?.entry_status;
+  const waiting = entryStatus === 'pending_entry' || entryStatus === 'watch_only'
+    || /\*\*(本轮暂不开仓。|等待入场 ·|暂时观望 ·)/.test(selectionBrief);
+  const selectionDetails = selectionBrief && waiting ? report.main.indexOf('\n## 二、') : -1;
   const chartIndex = chartRun && result?.success && riskPayload?.trade_plan_result && !stockSelection
     ? report.main.search(/\n## (?:[一二三四五六七八九十]+、)?(?:初步分析|公司与投资逻辑|多维证据|双方分歧与裁决|确定性价格计划|分析计划摘要|取证证据摘要|关键证据|初步判断|入场决策表格)/) : -1;
   const finalReportContent = result ? (

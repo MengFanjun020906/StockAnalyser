@@ -10,13 +10,15 @@ It does not alter selection thresholds, scoring, or prompts.
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Any, Dict, Optional
 
-from src.backtest.calendar import CnTradingCalendar
+from src.backtest.calendar import CnTradingCalendar, as_shanghai_naive
 from src.config import get_config
 from src.schemas.agent_context import (
+    AccountContext,
     AgentUserContext,
+    PositionContext,
     InvestorProfile,
     ReportContext,
 )
@@ -54,6 +56,48 @@ def _build_context(task: str) -> AgentUserContext:
     )
 
 
+def _scheduled_context(task: str, config: Any, moment: datetime) -> AgentUserContext:
+    context = _build_context(task)
+    if not getattr(config, "agent_paper_trading_enabled", False):
+        return context
+    from src.agent.paper_trading.conditional import adjacent_session
+    from src.agent.paper_trading.store import selection_snapshot
+
+    try:
+        moment = as_shanghai_naive(moment)
+        session = moment.date()
+        before_open = moment.time() < time(9, 30)
+        basis = adjacent_session(session, previous=True) if before_open else session
+        target = session if before_open else adjacent_session(session, previous=False)
+        snapshot = selection_snapshot(config, basis)
+        equity = snapshot["total_equity"]
+        positions = []
+        for row in snapshot["positions"]:
+            value = row["quantity"] * row["last_price"] if row["last_price"] is not None else None
+            positions.append(PositionContext(
+                symbol=row["symbol"], quantity=row["quantity"], avg_cost=row["avg_price"],
+                last_price=row["last_price"], market_value=value,
+                position_pct=100 * value / equity if equity and value is not None else None,
+            ))
+        context.accounts = [AccountContext(
+            account_name="严格模拟盘（虚拟资金）", available_cash=snapshot["available_cash"],
+            total_equity=equity, total_market_value=snapshot["total_market_value"],
+        )]
+        context.positions = positions
+        cap = float(getattr(config, "agent_paper_trading_position_cap_pct", 0))
+        budget = float(getattr(config, "agent_paper_trading_max_position_pct", 20))
+        context.metadata.update(
+            paper_book="A", paper_as_of=snapshot["as_of"], paper_basis=basis.isoformat(),
+            paper_session=target.isoformat() if before_open or moment.time() >= time(15) else None,
+            paper_cap_pct=min(budget, cap) if cap > 0 else budget,
+        )
+    except Exception as exc:
+        logger.warning("[DailySelection] 模拟账本不可用，仅保留研究计划 (%s)", type(exc).__name__)
+        context.accounts, context.positions = [], []
+        context.metadata.update(paper_book="A")
+    return context
+
+
 def run_daily_stock_selection(
     *,
     config: Any = None,
@@ -85,7 +129,7 @@ def run_daily_stock_selection(
     session_id = f"trace-daily-selection-{moment.date().isoformat()}"
     context = {
         "session_id": session_id,
-        "agent_user_context": _build_context(task).model_dump(),
+        "agent_user_context": _scheduled_context(task, config, moment).model_dump(),
     }
 
     from src.agent.trace_artifacts import ScheduledTraceWriter

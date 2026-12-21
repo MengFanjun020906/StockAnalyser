@@ -815,3 +815,19 @@ def test_scheduled_legacy_report_reaches_ledger_and_explains_risk(tmp_path, monk
     assert "风险预算" in history[0]["details"][0]["reason"]
     assert store.ingests()[0]["payload"]["picks"] == {"688825": folder.name}
     engine.dispose()
+
+
+@pytest.mark.parametrize("bar,expected", [
+    (_bar(open_=10.9, high=11, low=10.1, close=10.3), 10.3),
+    (_bar(open_=10.2, high=11, low=10.1, close=10.9), None),
+    (_bar(open_=10.2, high=11, low=9.4, close=10.3), None),
+    (_bar(open_=10.2, high=10.2, low=10.2, close=10.2), None),
+    (_bar(open_=10.2, high=10.5, low=10.3, close=10.4), None),
+])
+def test_conditional_close_requires_valid_quote_and_intact_stop(bar, expected):
+    from src.agent.paper_trading.conditional import fill
+
+    plan = dict(_plan(), trigger="次日收盘价在观察区间内")
+    price, reason = fill(plan, bar)
+    assert price == expected
+    assert bool(reason) == (expected is None)

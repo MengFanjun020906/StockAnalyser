@@ -867,7 +867,22 @@ You can tune the behavior in `.env`:
 
 **Daily featured paper books**
 
-With `AGENT_PAPER_TRADING_ENABLED=true` and `main.py --schedule`, the existing 30-minute task settles local bars on weekdays after 18:00 by default. A and B retain their existing policies. C and E use c.db and e.db for the pullback and gap/trend rules below. They read successful wait, monitor or open report picks completed from the previous session’s 09:30 opening (inclusive) to the current session’s 09:30 opening (exclusive), China time. Legacy reports without a reliable completion time still use the session following the folder date. These hypothetical trades include conditional picks without granting order authority. No new selection or LLM call occurs. Missing bars or scheduler downtime can cause missed sessions.
+With `AGENT_PAPER_TRADING_ENABLED=true` and `main.py --schedule`, the existing 30-minute task settles local bars on weekdays after 18:00 by default. A follows explicit decisions, including approved one-session orders. B follows engine price zones. C and E use c.db and e.db for the pullback and gap/trend rules below. They read successful wait, monitor or open report picks completed from the previous session’s 09:30 opening (inclusive) to the current session’s 09:30 opening (exclusive), China time. Legacy reports without a reliable completion time still use the session following the folder date. These hypothetical trades include conditional picks without granting order authority. No new selection or LLM call occurs. Missing bars or scheduler downtime can cause missed sessions.
+
+**Next-session orders in book A**
+
+With both daily selection and paper trading enabled, scheduled allocation reads the settled cash, equity and holdings of book A. An empty ledger uses the configured initial capital (default CNY 100,000). Subsequent reports use the balance without topping up, including at zero. A ledger or calendar error leaves research available with no new paper orders. Interactive selection receives no virtual funding.
+
+Book A retains explicit opens. It also checks `final_report_json.paper_orders` from the most recent scheduled report completed between the previous close at 15:00 and the current open at 09:30 exclusive, Shanghai time. A proposal must specify a separate simulated weight, match a complete pricing scenario and use the preceding session's quote. The judge must accept unchanged, wait and explicitly list each approved symbol in `approved_paper_codes`. A wait alone grants no permission. Books B, C and E retain their own rules.
+
+New selection reports distinguish two kinds of wait. Check the status of each symbol even when the headline says “等待入场”.
+
+- **等待入场 (pending entry)**. Book A shows the approved session, opening or closing check, range and simulated weight cap. A longer research horizon does not extend the order. In interactive selection, an accepted conditional plan with available cash and verified levels, stop and validity requires manual confirmation. It places no order.
+- **暂时观望 (watch only)**. Reaching the observation range calls for review. Research remains available without an account.
+
+`final_report_json.entry_status` and `decision_plans[symbol].entry_status` capture the report and symbol states at publication (`pending_entry` or `watch_only`). Neither field authorizes execution. Check the paper trading review for fills and expiry reasons after settlement. Archived reports retain their original wording.
+
+Only the specified opening or closing print inside the approved interval qualifies. An intraday touch is insufficient. Closing entries are cancelled if the stop was touched earlier. Missing quotes, suspended names, single-price sessions and additional non-price conditions cannot fill. These daily-bar simulations assume fills at the observed print without queue or slippage modeling. Cash, position limits, drawdown rules, fees and lot sizes are checked at settlement. The order expires after one session. Trades use source `daily_conditional` and follow existing T+1 and exit rules. Old reports receive no retroactive orders. Compare book A separately before and after deployment.
 
 New selections share portfolio conditions and invalidation references through `final_report_json.decision_plans` and `featured_picks`. The default verdict shows the decision first. Expand the report for individual conditions and risk details. Conflicting levels suspend execution. Missing allocations no longer imply a default starter position. Both scheduled inline and manual standalone verdicts are supported. Conflicting verdicts, expired picks and explicit same-day or future quote dates are skipped. Experimental books still apply their own pricing formulas.
 
@@ -885,7 +900,25 @@ After the selection replay, run `rtk .venv/bin/python scripts/featured_execution
 
 Run `rtk .venv/bin/python scripts/selection_alpha_replay.py > selection-alpha.json`. Use `--data` for an alternative directory containing agent_traces, stock_analysis.db, adj_factors.db and factor_eval_cache. This offline replay requires cached 000985.CSI prices. Reports now put opportunity and execution picks first and move ordinary watch names into the body. The two-session review note changes neither order validity nor scheduling or paper trading.
 
-Successful reports with wait, monitor or open decisions are evaluated from the first session open after the trace date to the second, fifth, tenth and twentieth session closes. Picks are deduplicated by entry date and symbol, then weighted equally within and across entry dates. Factor-adjusted stock returns are compared with the index over matching dates. Net excess includes reference costs and slippage. Missing data, one-price endpoints and immature windows are counted. Paired spreads compare groups in the same report before averaging by entry day. The remaining pool comparison requires picks to be in the original pool. Spreads are percentage points, without factor neutralization. Windows can overlap. Results do not measure actual fills or account returns.
+Successful reports with wait, monitor or open decisions are evaluated from the first Shanghai open strictly after completion (legacy records use the end of the trace date) to the second, fifth, tenth and twentieth session closes. Picks are deduplicated by entry date and symbol, then weighted equally within and across entry dates. Factor-adjusted stock returns are compared with the index over matching dates. Net excess includes reference costs and slippage. Missing data, one-price endpoints and immature windows are counted. Paired spreads compare groups in the same report before averaging by entry day. The remaining pool comparison requires picks to be in the original pool. Spreads are percentage points, without factor neutralization. Windows can overlap. Results do not measure actual fills or account returns.
+
+**Reading a selection report without an account**
+
+Daily and interactive selection use the same research stages. The existing `account_fit` score measures risk preference and holding horizon. Discovery, screening, deep dives and pricing receive no automatic account summary. Amounts typed into the original question remain visible.
+
+New reports store per-symbol research under `final_report_json.opportunity_plans`. Check the entry zone, confirmation, chase limit, stop, invalidation, exit target, validity and review trigger. A research pick may still need an exit target, expiry or review trigger. An unconfirmed pricing scenario leaves only deep-dive observations. Conflicting prices require review. Fallback pricing uses stock-specific anchors and keeps statistical references separate.
+
+`account_execution` distinguishes no account, unknown cash, nonpositive cash and positive cash. Only the last allows personal sizing or an immediate opening, subject to market and risk checks. The original paper book follows execution decisions. Featured shadow books can test research picks independently. Archived reports remain unchanged.
+
+**Offline decision experiments**
+
+Run `rtk .venv/bin/python scripts/decision_experiments.py --output reports/decision-run-01` with a fresh output directory. The same `--data` option applies. Both replays share the paper book's inline verdict, structured pick and validity rules. An internal benchmark gap on a locally recorded mainland session stops the replay. The command reads local archives without calling models, sending notifications or placing orders. Keep `report.md` and `results.json` private. The latter includes per-run decisions, exclusions, paired comparisons and hypothetical trades.
+
+New selections retain normalized allocation actions before and after market controls and after account controls, before review in `stock_selection.json` under `allocation_audit`, including the timestamp and fallback source. This snapshot contains no balances. See `opening` and `audit[].opening` for the breakdown. Reused allocations and conflicting sources are excluded. Legacy runs use ordered events and approximate session timing from directory timestamps. The experiment compares hypothetical market vetoes against revision 50b6392. It cannot reconstruct missing pre-control decisions. Failed scheduled selections are reported separately. Model decisions and trading permissions are unchanged.
+
+Keep original rejections fixed. Compare the highest total, each leave-one-component-out ranking and an equal-weight basket. Split ties equally. Exclude fallback rounds, fewer than two eligible symbols, inconsistent or out-of-range eligible scores and incomplete prices. Average paired differences within each opening date before averaging across dates, retaining unchanged days. Compare single final picks only within the same eligible basket. Removing points measures ranking sensitivity only.
+
+Cross open, pullback and trend entries with and without a 1.5 ATR protective stop from day two. Exit by the second close. Use the paper book's raw trailing history and adjust future prices to the prior session's units. Report unchanged-factor results separately. Unfilled slots earn zero. No portfolio sizing is applied. Blocked single-stock opens are hypothetical comparisons. Neither the risk gate nor the debate can be judged causally from these observations.
 
 **Offline A-share entry comparison**
 
@@ -930,7 +963,7 @@ Set the following variables in `.env` (all optional, have defaults):
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `BACKTEST_ENABLED` | `true` | Whether to auto-run backtest after daily analysis |
+| `BACKTEST_ENABLED` | `true` | Run backtests after daily analysis and automatic reviews in scheduled mode. Manual actions remain available when disabled. |
 | `BACKTEST_EVAL_WINDOW_DAYS` | `10` | Evaluation window (trading days) |
 | `BACKTEST_MIN_AGE_DAYS` | `14` | Only backtest records older than N days to avoid incomplete data |
 | `BACKTEST_ENGINE_VERSION` | `v1` | Engine version, used to distinguish results when logic is updated |
@@ -938,7 +971,11 @@ Set the following variables in `.env` (all optional, have defaults):
 
 ### Auto-run
 
-Backtesting triggers automatically after the daily analysis flow completes (non-blocking; failures do not affect notifications). It can also be triggered manually via API.
+With `BACKTEST_ENABLED=true`, `python main.py --schedule` or the Docker `analyzer` checks on startup and every 30 minutes. It waits for the latest closed Shanghai session and whole-market daily data, using a 15:30 China time cutoff. Each job records its progress independently in `data/agent_reviews/automatic_reviews.json`. Failed jobs retry after 30, 60 and 120 minutes, then every six hours. Check the scheduler logs for `[AutoReview]`. While waiting for daily data, the worker can resume pending work on the previous verified session. Unsupported Beijing listings, including 920 codes, are counted as skipped for minute data.
+
+The worker evaluates archived selection and single-stock decisions over 7 and 30 sessions, fills outstanding next-session evaluations for the latest snapshot on each of the last 200 seed dates and rebuilds entry backtests. It refreshes the CSI All Share cache and missing five-minute bars for Shanghai and Shenzhen as needed. The daily selection branch also evaluates eligible analysis history in batches of 200. Manual controls remain available. Reviews do not run models, send notifications or modify trading decisions.
+
+For web single-stock traces without a selection report, reviews use the archived risk gate action. Entry, position and risk reviews require a completed report, passing or repaired quality, a matching symbol and a recognized action. No trade direction is inferred from Q&A or fallback text.
 
 ### Evaluation Metrics
 

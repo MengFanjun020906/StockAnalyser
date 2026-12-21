@@ -37,6 +37,7 @@ class BacktestService:
         eval_window_days: Optional[int] = None,
         min_age_days: Optional[int] = None,
         limit: int = 200,
+        as_of: Optional[date] = None,
     ) -> Dict[str, Any]:
         config = get_config()
 
@@ -54,6 +55,7 @@ class BacktestService:
             engine_version=str(engine_version),
         )
 
+        stock_repo = StockRepository(self.db, as_of=as_of) if as_of else self.stock_repo
         candidates = self.repo.get_candidates(
             code=code,
             min_age_days=int(min_age_days),
@@ -91,14 +93,16 @@ class BacktestService:
                         )
                     )
                     continue
-                start_daily = self.stock_repo.get_start_daily(code=analysis.code, analysis_date=analysis_date)
+                start_daily = stock_repo.get_start_daily(code=analysis.code, analysis_date=analysis_date)
 
-                if start_daily is None or start_daily.close is None:
+                if not as_of and (start_daily is None or start_daily.close is None):
                     self._try_fill_daily_data(code=analysis.code, analysis_date=analysis_date, eval_window_days=eval_window_days)
                     start_daily = self.stock_repo.get_start_daily(code=analysis.code, analysis_date=analysis_date)
 
                 if start_daily is None or start_daily.close is None:
                     insufficient += 1
+                    if as_of:
+                        continue  # Keep missing data eligible for the next scheduled pass.
                     results_to_save.append(
                         BacktestResult(
                             analysis_history_id=analysis.id,
@@ -113,13 +117,16 @@ class BacktestService:
                     )
                     continue
 
-                forward_bars = self.stock_repo.get_forward_bars(
+                forward_bars = stock_repo.get_forward_bars(
                     code=analysis.code,
                     analysis_date=start_daily.date,
                     eval_window_days=int(eval_window_days),
                 )
 
                 if len(forward_bars) < int(eval_window_days):
+                    if as_of:
+                        insufficient += 1
+                        continue
                     self._try_fill_daily_data(code=analysis.code, analysis_date=start_daily.date, eval_window_days=eval_window_days)
                     forward_bars = self.stock_repo.get_forward_bars(
                         code=analysis.code,
@@ -195,6 +202,9 @@ class BacktestService:
                 )
 
         saved = 0
+        if as_of:
+            # Never make an incomplete background evaluation permanent.
+            results_to_save = [row for row in results_to_save if row.eval_status == "completed"]
         if results_to_save:
             saved = self.repo.save_results_batch(results_to_save, replace_existing=force)
 

@@ -3,7 +3,7 @@
 
 Two isolated books share the same fills, fees and quotes:
 
-* ``A`` — strict chain: only the AI's ``open`` action is executed.
+* ``A`` — strict chain: explicit opens and approved next-session paper orders.
 * ``B`` — price-first: engine entry zones are executed regardless of AI wording.
 
 Both books consume persisted artifacts (selection traces and single-stock

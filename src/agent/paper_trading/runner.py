@@ -10,7 +10,7 @@ The shadow account is a consumer, not a producer:
 
 Two books share the same execution rules, fees and quotes:
 
-* ``A`` — strict chain: only buy when the AI final action is ``open``.
+* ``A`` — strict chain: explicit openings and approved one-session paper orders.
 * ``B`` — price-first: buy whenever the engine entry zone is touched (and the
   name is not limit-locked up); the AI action is recorded but not executed.
 
@@ -35,7 +35,7 @@ from src.backtest.factor_eval.data import load_benchmark_series, normalize_bench
 from src.config import get_config
 from src.storage import DatabaseManager, StockDaily
 
-from . import featured
+from . import conditional, featured
 from .artifacts import (
     SOURCE_SELECTION,
     ArtifactRecord,
@@ -185,6 +185,14 @@ def run_paper_session(
             picks = featured.signals(trace_root(config), previous, session_date, skips)
         store.expire_plans(session_date)
         active_plans = store.active_plans(session_date)
+        pending = conditional.session_plans(trace_root(config), session_date, skips) if book == BOOK_A else []
+        if pending:
+            # Never let a stale engine zone substitute for today's approved trigger.
+            symbols = {item["symbol"] for item in pending}
+            active_plans = [plan for plan in active_plans if plan["symbol"] not in symbols]
+            active_plans = [p for p in pending if conditional.TRIGGERS[p["trigger"]] == "open"] + active_plans + [
+                p for p in pending if conditional.TRIGGERS[p["trigger"]] == "close"
+            ]
         wanted = set(picks) | set(positions) | {plan["symbol"] for plan in active_plans}
 
         # A book with nothing to price still gets a cash-only NAV row: otherwise
@@ -227,7 +235,7 @@ def run_paper_session(
                 session_date,
             )
         else:
-            reserved = max(0.0, cash - opening_cash) if shadow else 0.0
+            reserved = max(0.0, cash - opening_cash) if shadow or pending else 0.0
             cash -= reserved
             cash, trades = _apply_buys(
                 book=book,
@@ -269,6 +277,8 @@ def run_paper_session(
         filled = {trade["symbol"] for trade in trades if trade["side"] == "buy"}
         audit = {"filled": sorted(filled), "outcomes": outcomes, "skips": skips,
                  "stop_opening": risk_guard["stop_opening"]}
+        if pending:
+            audit["conditional_orders"] = pending
         if shadow:
             audit.update(picks=picks, triggered=sorted(plan["symbol"] for plan in active_plans))
         store.record_ingest({
@@ -852,7 +862,9 @@ def _apply_buys(
             outcomes[symbol] = "持仓数量达到上限"
             continue
         if not _book_allows(book, plan):
-            outcomes[symbol] = "原裁决未允许开仓"
+            observing = (book == BOOK_A and plan.get("source") == SOURCE_SELECTION
+                         and plan.get("ai_action") in {"wait", "monitor"})
+            outcomes[symbol] = "暂时观望，未获开仓授权" if observing else "原裁决未允许开仓"
             continue
         bar = bars.get(symbol)
         if bar is None or not bar.tradable:
@@ -873,7 +885,14 @@ def _apply_buys(
             target_1_exit_ratio=float(plan.get("target_1_exit_ratio") or 0.5),
             valid_until=plan.get("valid_until"),
         )
-        price = plan["entry_high"] if shadow else entry_fill_price(bar, levels, mode=fill_mode)
+        is_conditional = book == BOOK_A and plan.get("source") == conditional.SOURCE
+        if is_conditional:
+            price, reason = conditional.fill(plan, bar)
+            if price is None:
+                outcomes[symbol] = reason
+                continue
+        else:
+            price = plan["entry_high"] if shadow else entry_fill_price(bar, levels, mode=fill_mode)
         if price is None:
             outcomes[symbol] = (f"收盘 {bar.close:.2f} 未在计划区间" if fill_mode == "close"
                                 else f"未到上沿 {levels.entry_high:.2f}，最低 {bar.low:.2f}")
@@ -882,13 +901,15 @@ def _apply_buys(
         budget_pct = _size_pct(book, plan, fallback_pct)
         if position_cap_pct > 0:
             budget_pct = min(budget_pct, position_cap_pct)
+        if is_conditional:
+            budget_pct = min(fallback_pct, budget_pct)
         if shadow:
             budget_pct = min(15.0, fallback_pct, budget_pct)
         budget = max(0.0, equity_ref * budget_pct / 100.0)
         quantity = affordable_quantity(
             cash=cash, budget=budget, price=price, trade_date=session_date
         )
-        if quantity <= 0 or (shadow and symbol.startswith("688") and quantity < 200):
+        if quantity <= 0 or ((shadow or is_conditional) and symbol.startswith("688") and quantity < 200):
             outcomes[symbol] = "现金或仓位上限不足最低买入数量"
             continue
         if shadow:
@@ -912,7 +933,7 @@ def _apply_buys(
                 "quantity": quantity,
                 "fees": round(fees, 2),
                 "amount": round(notional, 2),
-                "reason": "entry",
+                "reason": plan["trigger"] if is_conditional else "entry",
                 "decision_id": decision_id,
                 "run_id": plan.get("run_id"),
                 "source": plan.get("source"),
@@ -954,7 +975,8 @@ def _book_allows(book: str, plan: Dict[str, Any]) -> bool:
     if book in featured.FEATURED_BOOKS:
         return plan.get("source") == "featured_" + book
     if book == BOOK_A:
-        # Strict chain: the AI must have said "open".
+        if plan.get("source") == conditional.SOURCE:
+            return plan.get("trigger") in conditional.TRIGGERS
         return str(plan.get("ai_action") or "") == "open"
     # Price-first book: engine levels decide; AI action is recorded only.
     return str(plan.get("source") or "") == SOURCE_SELECTION

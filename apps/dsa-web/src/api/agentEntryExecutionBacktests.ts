@@ -128,6 +128,9 @@ export type EntryExecutionHeadlineMetrics = {
 };
 
 export type EntryExecutionBacktestResponse = {
+  updatedAt?: string | null;
+  autoSession?: string | null;
+  autoStatus?: string | null;
   sourcePath?: string;
   exists?: boolean;
   total?: number;
@@ -297,6 +300,9 @@ export const agentEntryExecutionBacktestsApi = {
     const data = toCamelCase<EntryExecutionBacktestResponse>(response.data);
     return {
       sourcePath: data.sourcePath,
+      updatedAt: data.updatedAt,
+      autoSession: data.autoSession,
+      autoStatus: data.autoStatus,
       exists: data.exists,
       total: data.total ?? 0,
       page: data.page ?? 1,
