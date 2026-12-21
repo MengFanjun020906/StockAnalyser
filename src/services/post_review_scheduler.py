@@ -117,6 +117,7 @@ def _minute_worker(session: date) -> None:
     print(json.dumps({
         "status": "pending" if result.failed_symbols or missing else "ok",
         "symbols": result.symbol_count, "failed": result.failed_symbols,
+        "unsupported": result.skipped_symbols,
         "incomplete": missing, "written": result.written_rows,
     }))
 
@@ -129,14 +130,22 @@ def run_post_reviews(config, *, now: datetime | None = None, path: Path | None =
     calendar = CnTradingCalendar(allow_fallback=False)
     if calendar.fallback_used:
         return {"status": "calendar_unavailable"}
-    session = _ready_session(moment, calendar)
-    if not session:
-        return {"status": "waiting_daily_bars"}
     path = path or state_path()
     previous = read_state(path)
+    session = _ready_session(moment, calendar)
+    if not session and previous.get("session") and moment.time() >= time(15, 30):
+        # While today's feed is pending, finish outstanding work on the last
+        # verified session only. Never roll a newer checkpoint backwards.
+        prior = _ready_session(moment.replace(hour=0, minute=0), calendar)
+        if prior and previous["session"] == prior.isoformat():
+            session = prior
+    if not session:
+        return {"status": "waiting_daily_bars"}
     if previous.get("session") != session.isoformat():
         previous = {"session": session.isoformat(), "steps": {}}
     steps = previous["steps"]
+    if steps.get("minute", {}).get("failed") and "unsupported" not in steps["minute"]:
+        steps.pop("minute")
     # Invalidate only the selection-only snapshot when upgrading mid-session.
     if previous.get("verdict_version") != 2:
         steps.pop("verdict", None)

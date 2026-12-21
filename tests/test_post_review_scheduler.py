@@ -13,6 +13,28 @@ BEFORE_CLOSE = datetime(2026, 12, 21, 15, 29)
 CONFIG = SimpleNamespace(backtest_enabled=True, agent_daily_selection_enabled=True)
 
 
+def test_baostock_skips_new_beijing_codes():
+    from src.services.agent_entry_minute_data_service import _is_supported_baostock_stock
+
+    assert not _is_supported_baostock_stock("920748.BJ")
+    assert _is_supported_baostock_stock("600519.SH")
+
+
+def test_pending_today_only_resumes_verified_previous_session(tmp_path, monkeypatch):
+    path = tmp_path / "automatic_reviews.json"
+    steps = {name: {"status": "ok"} for name in ("entry", "verdict", "history", "seed")}
+    steps["minute"] = {"failed": 1, "status": "pending", "retry_after": "2099"}
+    write_review_rows(path, [{"session": DAY.isoformat(), "steps": steps, "verdict_version": 2}])
+    monkeypatch.setattr(jobs, "_ready_session", lambda now, _: DAY if not now.hour else None)
+    sync = Mock(return_value={"status": "ok", "unsupported": 1, "written": 0})
+    monkeypatch.setattr(jobs, "_sync_minutes", sync)
+    now = BEFORE_CLOSE.replace(hour=16)
+    assert jobs.run_post_reviews(CONFIG, now=now, path=path)["session"] == DAY.isoformat()
+    write_review_rows(path, [{"session": "2026-12-21", "steps": {}}])
+    assert jobs.run_post_reviews(CONFIG, now=now, path=path)["status"] == "waiting_daily_bars"
+    sync.assert_called_once_with(DAY)
+
+
 def test_morning_cache_does_not_mark_whole_session_complete():
     from src.services.agent_entry_minute_data_service import _coverage_end_date
 

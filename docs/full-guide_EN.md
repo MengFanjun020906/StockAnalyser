@@ -971,7 +971,7 @@ Set the following variables in `.env` (all optional, have defaults):
 
 ### Auto-run
 
-With `BACKTEST_ENABLED=true`, `python main.py --schedule` or the Docker `analyzer` checks on startup and every 30 minutes. It waits for the latest closed Shanghai session and whole-market daily data, using a 15:30 China time cutoff. Each job records its progress independently in `data/agent_reviews/automatic_reviews.json`. Failed jobs retry after 30, 60 and 120 minutes, then every six hours. Check the scheduler logs for `[AutoReview]`.
+With `BACKTEST_ENABLED=true`, `python main.py --schedule` or the Docker `analyzer` checks on startup and every 30 minutes. It waits for the latest closed Shanghai session and whole-market daily data, using a 15:30 China time cutoff. Each job records its progress independently in `data/agent_reviews/automatic_reviews.json`. Failed jobs retry after 30, 60 and 120 minutes, then every six hours. Check the scheduler logs for `[AutoReview]`. While waiting for daily data, the worker can resume pending work on the previous verified session. Unsupported Beijing listings, including 920 codes, are counted as skipped for minute data.
 
 The worker evaluates archived selection and single-stock decisions over 7 and 30 sessions, fills outstanding next-session evaluations for the latest snapshot on each of the last 200 seed dates and rebuilds entry backtests. It refreshes the CSI All Share cache and missing five-minute bars for Shanghai and Shenzhen as needed. The daily selection branch also evaluates eligible analysis history in batches of 200. Manual controls remain available. Reviews do not run models, send notifications or modify trading decisions.
 

@@ -433,7 +433,7 @@ def _is_supported_baostock_stock(symbol: str) -> bool:
     code = _normalize_symbol(symbol)
     if not re.match(r"^\d{6}$", code):
         return False
-    if code.startswith(("4", "8")):
+    if code.startswith(("4", "8", "920")):
         return False
     return code.startswith(("0", "1", "2", "3", "5", "6", "9"))
 
