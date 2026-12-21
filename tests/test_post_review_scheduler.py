@@ -71,6 +71,19 @@ def test_retries_only_failed_stages_and_refreshes_entry_after_sync(tmp_path, mon
     assert history.call_count == 2 and build.call_count == 5
 
 
+def test_upgrade_rebuilds_only_outdated_verdict_once(tmp_path, monkeypatch):
+    path = tmp_path / "automatic_reviews.json"
+    steps = {name: {"status": "ok"} for name in ("entry", "minute", "verdict", "history", "seed")}
+    write_review_rows(path, [{"session": DAY.isoformat(), "steps": steps}])
+    monkeypatch.setattr(jobs, "_ready_session", lambda *_: DAY)
+    build = Mock(return_value={"status": "ok", "rows": 27})
+    monkeypatch.setattr(jobs, "_rebuild", build)
+    for _ in range(2):
+        state = jobs.run_post_reviews(CONFIG, now=BEFORE_CLOSE, path=path)
+        assert state["steps"]["verdict"]["rows"] == 27
+    build.assert_called_once_with("verdict", DAY)
+
+
 def test_seed_uses_exact_next_session_and_retries_index_gap(monkeypatch):
     from src.backtest.factor_eval import data
     from src.services import seed_pool_quality_service as seed

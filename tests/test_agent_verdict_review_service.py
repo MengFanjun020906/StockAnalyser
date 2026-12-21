@@ -81,6 +81,42 @@ def test_agent_verdict_review_builds_rows_from_trace_and_stock_daily():
         DatabaseManager.reset_instance()
 
 
+def test_web_single_stock_archive_requires_verified_target_and_gate(tmp_path):
+    trace = tmp_path / "20261211-101010-trace-a"
+    trace.mkdir()
+    context = {"stock_code": "600519", "agent_user_context": {"report": {"intent": "entry_analysis"}}}
+    gate = {"trade_plan": {"symbol": "600519", "action": "buy"}, "risk_gate": {"allowed_action": "monitor"}}
+    files = {
+        "risk_gate": gate, "context": {"context": context},
+        "report_quality": {"status": "repaired"}, "summary": {"success": True}, "request": {},
+    }
+    for key, payload in files.items():
+        _write_json(trace / f"{key}.json", payload)
+    with patch.object(AgentVerdictReviewService, "_evaluate_symbol", return_value={}):
+        service = AgentVerdictReviewService(db_manager=object(), stock_repo=object())
+        assert service.build_reviews(trace_root=tmp_path) == []
+        (trace / "final.md").write_text("复查", encoding="utf-8")
+        row, = service.build_reviews(trace_root=tmp_path)
+        assert row["chain_type"] == "single_stock_analysis"
+        assert row["decision_date"] == "2026-12-11" and row["symbol_action"] == "wait"
+        for key, payload in [
+            ("report_quality", {"status": "fallback"}), ("summary", {"success": False}),
+            ("request", {"stock_code": "600001"}), ("request", {"report_intent": "qa"}),
+            ("context", {"context": {**context, "research_plan": {"topic": "x"}}}),
+            ("risk_gate", {**gate, "risk_gate": {}}), ("risk_gate", {**gate, "error_code": "mismatch"}),
+            ("stock_selection", {"final_report_json": {}}),
+        ]:
+            path = trace / f"{key}.json"
+            _write_json(path, payload)
+            assert service.build_reviews(trace_root=tmp_path) == [], key
+            if key in files:
+                _write_json(path, files[key])
+            else:
+                path.unlink()
+        _write_json(trace / "risk_gate.json", {**gate, "risk_gate": {"allowed_action": "open"}})
+        assert service.build_reviews(trace_root=tmp_path)[0]["symbol_action"] == "open"
+
+
 def test_agent_verdict_review_builds_single_stock_trace_shape():
     with tempfile.TemporaryDirectory() as tmp:
         os.environ["DATABASE_PATH"] = str(Path(tmp) / "test.db")

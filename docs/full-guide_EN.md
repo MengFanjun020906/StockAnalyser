@@ -975,6 +975,8 @@ With `BACKTEST_ENABLED=true`, `python main.py --schedule` or the Docker `analyze
 
 The worker evaluates archived selection and single-stock decisions over 7 and 30 sessions, fills outstanding next-session evaluations for the latest snapshot on each of the last 200 seed dates and rebuilds entry backtests. It refreshes the CSI All Share cache and missing five-minute bars for Shanghai and Shenzhen as needed. The daily selection branch also evaluates eligible analysis history in batches of 200. Manual controls remain available. Reviews do not run models, send notifications or modify trading decisions.
 
+For web single-stock traces without a selection report, reviews use the archived risk gate action. Entry, position and risk reviews require a completed report, passing or repaired quality, a matching symbol and a recognized action. No trade direction is inferred from Q&A or fallback text.
+
 ### Evaluation Metrics
 
 | Metric | Description |

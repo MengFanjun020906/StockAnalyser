@@ -116,7 +116,10 @@ class AgentVerdictReviewService:
             stock_selection = _read_json(trace_dir / "stock_selection.json")
             final_report = stock_selection.get("final_report_json") if isinstance(stock_selection, dict) else {}
         if not isinstance(final_report, dict) or not final_report:
-            return []
+            # Web single-stock traces store the final action in risk_gate.json.
+            if (trace_dir / "stock_selection.json").exists() or (trace_dir / "final_report.json").exists():
+                return []
+            final_report = {}
         if not _is_stock_selection_report(final_report):
             single_stock = self._build_single_stock_review(
                 trace_dir=trace_dir,
@@ -183,6 +186,25 @@ class AgentVerdictReviewService:
         context = _read_json(trace_dir / "context.json")
         summary = _read_json(trace_dir / "summary.json")
         risk_gate = _read_json(trace_dir / "risk_gate.json")
+        if not final_report:
+            target = _nested_dict(context, "context")
+            report = _nested_dict(target, "agent_user_context", "report")
+            quality = _read_json(trace_dir / "report_quality.json")
+            plan_symbol = _normalize_symbol(_nested_dict(risk_gate, "trade_plan").get("symbol"))
+            action = _nested_dict(risk_gate, "risk_gate").get("allowed_action")
+            if (
+                summary.get("success") is not True or summary.get("error")
+                or quality.get("status") not in ("ok", "repaired")
+                or report.get("intent") not in ("entry_analysis", "position_review", "risk_review")
+                or request.get("report_intent") in ("qa", "watchlist_scan")
+                or target.get("research_plan") or risk_gate.get("error") or risk_gate.get("error_code")
+                or not plan_symbol or plan_symbol != _normalize_symbol(target.get("stock_code"))
+                or (request.get("stock_code") and plan_symbol != _normalize_symbol(request["stock_code"]))
+                or not _normalize_single_stock_action(action)
+                or not _parse_date(_date_from_trace_dir(trace_dir))
+                or not (trace_dir / "final.md").is_file()
+            ):
+                return None
         symbol = _resolve_single_stock_symbol(
             final_report=final_report,
             request=request,
@@ -869,7 +891,7 @@ def _normalize_single_stock_action(value: Any) -> str:
     if not text:
         return ""
     if text in {"buy", "open", "add", "买入", "加仓", "增持", "强烈买入"}:
-        return "open" if text in {"buy", "买入", "强烈买入"} else "add"
+        return "open" if text in {"buy", "open", "买入", "强烈买入"} else "add"
     if text in {"sell", "reduce", "trim", "卖出", "减仓", "清仓", "强烈卖出"}:
         return "sell" if text in {"sell", "卖出", "清仓", "强烈卖出"} else "reduce"
     if text in {"hold", "monitor", "wait", "manual_review", "持有", "观望", "等待", "震荡"}:

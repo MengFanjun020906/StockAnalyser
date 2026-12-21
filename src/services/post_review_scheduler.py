@@ -137,6 +137,10 @@ def run_post_reviews(config, *, now: datetime | None = None, path: Path | None =
     if previous.get("session") != session.isoformat():
         previous = {"session": session.isoformat(), "steps": {}}
     steps = previous["steps"]
+    # Invalidate only the selection-only snapshot when upgrading mid-session.
+    if previous.get("verdict_version") != 2:
+        steps.pop("verdict", None)
+        previous["verdict_version"] = 2
 
     def run(name, callback):
         step = steps.get(name, {})
