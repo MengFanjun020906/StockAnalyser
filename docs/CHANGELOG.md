@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [改进] 更新 Sequoia-X 与 alphasift 子模块到上游最新版本（alphasift v0.5.0 策略参数）；AlphaSift 候选源按 `market_scope` 过滤策略，美股专用策略不再参与 A 股选股。
 - [修复] 后验复盘从网页单股分析的风控记录读取最终动作，补回合格的单股样本，排除问答、降级报告和标的不一致的记录。分钟行情同步跳过不支持的北交所 920 代码。
 - [改进] 定时模式在收盘行情入库后自动更新选股和单股后验复盘、候选池次日评估与入场回测，增量补充分钟行情，失败项目单独重试。每日选股模式也会补算历史分析回测。
 - [改进] 新选股报告和候选列表逐股区分“等待入场”和“暂时观望”。A 盘展示获批条件单的核验时点和有效日，开仓复盘注明成交或失效原因。手动计划标明需自行确认。
