@@ -42,6 +42,7 @@ class AlphaSiftStrategy:
     risk_profile: Dict[str, Any] = field(default_factory=dict)
     ranking_hints: str = ""
     max_output: int = 5
+    market_scope: List[str] = field(default_factory=list)
 
 
 class AlphaSiftCandidateProvider:
@@ -204,6 +205,10 @@ class AlphaSiftCandidateProvider:
             except Exception as exc:
                 errors.append(f"{file_path.name}: {exc}")
                 continue
+            # Upstream ships market-specific YAML files (e.g. us_momentum_quality);
+            # only cn-scoped strategies may screen the local A-share cache.
+            if strategy.market_scope and "cn" not in strategy.market_scope:
+                continue
             if wanted is not None and strategy.name.strip().lower() not in wanted_set:
                 continue
             strategies.append(strategy)
@@ -275,6 +280,11 @@ def _load_strategy_file(path: Path) -> AlphaSiftStrategy:
         risk_profile=risk_profile if isinstance(risk_profile, dict) else {},
         ranking_hints=str(screening.get("ranking_hints") or ""),
         max_output=int(screening.get("max_output") or 5),
+        market_scope=[
+            str(item).strip().lower()
+            for item in (screening.get("market_scope") or [])
+            if str(item or "").strip()
+        ],
     )
 
 

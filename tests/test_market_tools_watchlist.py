@@ -594,6 +594,43 @@ def test_alphasift_provider_returns_yaml_strategy_candidates(tmp_path):
     assert "ranking_hints" in candidate
 
 
+def test_alphasift_provider_skips_non_cn_market_scope_strategies(tmp_path):
+    db_path = tmp_path / "alphasift.db"
+    strategy_dir = tmp_path / "strategies"
+    _write_daily_db(db_path, _bars_for_alphasift_breakout("600003"))
+    _write_alphasift_strategy_dir(strategy_dir)
+    (strategy_dir / "us_momentum_quality.yaml").write_text(
+        "\n".join(
+            [
+                "name: us_momentum_quality",
+                "display_name: US Momentum Quality",
+                "description: US-only strategy that must not screen the A-share cache.",
+                "category: framework",
+                "tags:",
+                "  - us",
+                "screening:",
+                "  enabled: true",
+                "  market_scope: [us]",
+                "  hard_filters:",
+                "    change_pct_min: 0.1",
+                "  factor_weights:",
+                "    momentum: 1.0",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    provider = AlphaSiftCandidateProvider(str(db_path), str(strategy_dir))
+    result = provider.discover(limit=5, strategy_names=["all"])
+    direct = provider.discover(limit=5, strategy_names=["us_momentum_quality"])
+
+    assert "us_momentum_quality" not in result["strategy_names"]
+    assert "unit_breakout" in result["strategy_names"]
+    assert all("us_momentum_quality" not in (item.get("matched_strategies") or []) for item in result["candidates"])
+    assert direct["status"] == "empty"
+
+
 def test_alphasift_provider_consumes_scoring_and_risk_profiles(tmp_path):
     db_path = tmp_path / "alphasift.db"
     strategy_dir = tmp_path / "strategies"
