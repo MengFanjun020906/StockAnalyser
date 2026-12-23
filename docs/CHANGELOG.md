@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/MengFanjun020906/StockAnalyser/compare/v3.14.2...HEAD)
 
+- [修复] 模拟盘总览的总资产、区间/累计/超额收益与仓位在收盘后到结算前也按最新收盘价估算，与持仓现价口径一致，C/E 账本同步生效。
 - [修复] 模拟盘持仓现价在收盘后继续取最新收盘报价，不再停留在上一结算日价格，避免收盘到晚间结算之间的行情缺口显示错误。
 - [修复] 模拟盘盘中估值可用时，累计收益与超额收益按盘中口径展示（与总资产一致），不再出现总资产高于本金但累计收益仍为负。
 - [改进] 更新 Sequoia-X 与 alphasift 子模块到上游最新版本（alphasift v0.5.0 策略参数）；AlphaSift 候选源按 `market_scope` 过滤策略，美股专用策略不再参与 A 股选股。

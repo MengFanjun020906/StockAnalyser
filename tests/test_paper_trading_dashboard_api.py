@@ -278,6 +278,63 @@ class PaperTradingDashboardApiTestCase(unittest.TestCase):
         self.assertEqual(item["current_price"], 25.0)
         self.assertEqual(item["price_source"], "realtime")
 
+    def _overview_with_quote(self, moment: datetime, quotes=None):
+        paper_trading_dashboard_service._QUOTE_CACHE.clear()
+        self.addCleanup(paper_trading_dashboard_service._QUOTE_CACHE.clear)
+        config = SimpleNamespace(
+            enable_realtime_quote=True,
+            agent_paper_trading_enabled=True,
+            agent_paper_trading_initial_cash=200000,
+            agent_paper_trading_db_dir=str(self.paper_dir),
+        )
+        service = PaperTradingDashboardService(config=config, now=moment)
+        with patch.object(
+            paper_trading_dashboard_service,
+            "_fetch_tencent_quotes",
+            return_value={"600519": (25.0, "贵州茅台")} if quotes is None else quotes,
+        ):
+            return service.overview("A")
+
+    def test_post_close_overview_uses_latest_close_estimate(self) -> None:
+        # After the close the settled account still reflects yesterday's
+        # close; the overview estimate must include the held stock at today's close.
+        self._seed_book()
+
+        payload = self._overview_with_quote(datetime(2026, 12, 10, 16, 30))
+
+        self.assertEqual(payload["settlement"]["state"], "pending")
+        account = payload["account"]
+        self.assertEqual(account["equity"], 210000.0)
+        self.assertEqual(account["total_return_pct"], 5.0)
+        intraday = payload["intraday"]
+        self.assertTrue(intraday["available"])
+        self.assertEqual(intraday["basis"], "close")
+        self.assertEqual(intraday["equity"], 215000.0)
+        self.assertEqual(intraday["market_value"], 25000.0)
+        self.assertEqual(intraday["total_return"], 15000.0)
+        self.assertEqual(intraday["total_return_pct"], 7.5)
+        self.assertEqual(intraday["today_return"], 15000.0)
+        self.assertEqual(intraday["today_return_pct"], 7.5)
+        self.assertFalse(intraday["stale"])
+
+    def test_live_overview_marks_realtime_basis(self) -> None:
+        self._seed_book()
+
+        payload = self._overview_with_quote(datetime(2026, 12, 10, 10, 30))
+
+        intraday = payload["intraday"]
+        self.assertTrue(intraday["available"])
+        self.assertEqual(intraday["basis"], "realtime")
+        self.assertEqual(intraday["equity"], 215000.0)
+
+    def test_post_close_overview_falls_back_without_quotes(self) -> None:
+        self._seed_book()
+
+        payload = self._overview_with_quote(datetime(2026, 12, 10, 16, 30), quotes={})
+
+        self.assertIsNone(payload["intraday"])
+        self.assertEqual(payload["account"]["equity"], 210000.0)
+
     def test_empty_ledger_is_displayed_not_failed(self) -> None:
         response = self.client.get("/api/v1/paper-trading/overview", params={"book": "B"})
         self.assertEqual(response.status_code, 200)

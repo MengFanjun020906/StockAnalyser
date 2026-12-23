@@ -394,31 +394,44 @@ class PaperTradingDashboardService:
         }
 
         positions = store.positions_on(latest.get("as_of")) if latest.get("as_of") else []
-        if positions and self._phase.get("is_live"):
+        is_live = bool(self._phase.get("is_live"))
+        # The quote endpoint keeps returning the day's close after the session,
+        # so the same estimate covers the post-close gap before evening settlement.
+        post_close_gap = (
+            self._phase.get("phase") == "closed"
+            and payload["settlement"].get("state") == "pending"
+        )
+        if positions and (is_live or post_close_gap):
             quotes = self._live_quotes([str(pos["symbol"]) for pos in positions])
-            est_mv = 0.0
-            missing = 0
-            for pos in positions:
-                symbol = str(pos["symbol"])
-                price = quotes.get(symbol)
-                if price is None:
-                    price = _num(pos.get("last_price")) or 0.0
-                    missing += 1
-                est_mv += int(pos.get("quantity") or 0) * price
-            est_equity = cash + est_mv
-            payload["intraday"] = {
-                "available": True,
-                "equity": round(est_equity, 2),
-                "cash": round(cash, 2),
-                "market_value": round(est_mv, 2),
-                "total_return": round(est_equity - initial_cash, 2),
-                "total_return_pct": _pct(est_equity - initial_cash, initial_cash),
-                "today_return": round(est_equity - day_base, 2),
-                "today_return_pct": _pct(est_equity - day_base, day_base),
-                "quote_as_of": self._phase.get("as_of"),
-                "stale": missing > 0,
-                "note": "盘中估值仅用于展示，不写入账本",
-            }
+            if is_live or quotes:
+                est_mv = 0.0
+                missing = 0
+                for pos in positions:
+                    symbol = str(pos["symbol"])
+                    price = quotes.get(symbol)
+                    if price is None:
+                        price = _num(pos.get("last_price")) or 0.0
+                        missing += 1
+                    est_mv += int(pos.get("quantity") or 0) * price
+                est_equity = cash + est_mv
+                payload["intraday"] = {
+                    "available": True,
+                    "basis": "realtime" if is_live else "close",
+                    "equity": round(est_equity, 2),
+                    "cash": round(cash, 2),
+                    "market_value": round(est_mv, 2),
+                    "total_return": round(est_equity - initial_cash, 2),
+                    "total_return_pct": _pct(est_equity - initial_cash, initial_cash),
+                    "today_return": round(est_equity - day_base, 2),
+                    "today_return_pct": _pct(est_equity - day_base, day_base),
+                    "quote_as_of": self._phase.get("as_of"),
+                    "stale": missing > 0,
+                    "note": (
+                        "盘中估值仅用于展示，不写入账本"
+                        if is_live
+                        else "收盘后按最新收盘价估算，仅用于展示，不写入账本"
+                    ),
+                }
 
         today = self._today()
         try:
