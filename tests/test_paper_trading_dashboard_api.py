@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -21,6 +22,7 @@ from api.app import create_app
 from src.agent.paper_trading.store import PaperTradingStore
 from src.config import Config
 from src.services import market_index_service
+from src.services import paper_trading_dashboard_service
 from src.services.market_index_service import market_phase
 from src.services.paper_trading_dashboard_service import PaperTradingDashboardService
 from src.storage import DatabaseManager
@@ -234,6 +236,130 @@ class PaperTradingDashboardApiTestCase(unittest.TestCase):
         by_book = {row["book"]: row for row in books["books"]}
         self.assertTrue(by_book["A"]["available"])
         self.assertFalse(by_book["B"]["available"])
+
+    def _positions_with_quote(self, moment: datetime):
+        paper_trading_dashboard_service._QUOTE_CACHE.clear()
+        self.addCleanup(paper_trading_dashboard_service._QUOTE_CACHE.clear)
+        config = SimpleNamespace(
+            enable_realtime_quote=True,
+            agent_paper_trading_enabled=True,
+            agent_paper_trading_initial_cash=200000,
+            agent_paper_trading_db_dir=str(self.paper_dir),
+        )
+        service = PaperTradingDashboardService(config=config, now=moment)
+        with patch.object(
+            paper_trading_dashboard_service,
+            "_fetch_tencent_quotes",
+            return_value={"600519": (25.0, "贵州茅台")},
+        ):
+            return service.positions("A")
+
+    def test_post_close_positions_use_latest_close_quote(self) -> None:
+        # Between the close and the evening settlement the ledger still holds
+        # yesterday's close, so the display must pick up today's close quote.
+        self._seed_book()
+
+        payload = self._positions_with_quote(datetime(2026, 12, 9, 16, 30))
+
+        item = payload["items"][0]
+        self.assertEqual(item["current_price"], 25.0)
+        self.assertEqual(item["price_source"], "close")
+        self.assertEqual(item["last_price"], 20.0)
+        self.assertEqual(item["market_value"], 25000.0)
+        self.assertEqual(item["settled_market_value"], 20000.0)
+        self.assertEqual(payload["equity"], 215000.0)
+
+    def test_live_positions_mark_quote_as_realtime(self) -> None:
+        self._seed_book()
+
+        payload = self._positions_with_quote(datetime(2026, 12, 9, 10, 30))
+
+        item = payload["items"][0]
+        self.assertEqual(item["current_price"], 25.0)
+        self.assertEqual(item["price_source"], "realtime")
+
+    def _overview_with_quote(self, moment: datetime, quotes=None):
+        paper_trading_dashboard_service._QUOTE_CACHE.clear()
+        self.addCleanup(paper_trading_dashboard_service._QUOTE_CACHE.clear)
+        config = SimpleNamespace(
+            enable_realtime_quote=True,
+            agent_paper_trading_enabled=True,
+            agent_paper_trading_initial_cash=200000,
+            agent_paper_trading_db_dir=str(self.paper_dir),
+        )
+        service = PaperTradingDashboardService(config=config, now=moment)
+        with patch.object(
+            paper_trading_dashboard_service,
+            "_fetch_tencent_quotes",
+            return_value={"600519": (25.0, "贵州茅台")} if quotes is None else quotes,
+        ):
+            return service.overview("A")
+
+    def test_post_close_overview_uses_latest_close_estimate(self) -> None:
+        # After the close the settled account still reflects yesterday's
+        # close; the overview estimate must include the held stock at today's close.
+        self._seed_book()
+
+        payload = self._overview_with_quote(datetime(2026, 12, 10, 16, 30))
+
+        self.assertEqual(payload["settlement"]["state"], "pending")
+        account = payload["account"]
+        self.assertEqual(account["equity"], 210000.0)
+        self.assertEqual(account["total_return_pct"], 5.0)
+        intraday = payload["intraday"]
+        self.assertTrue(intraday["available"])
+        self.assertEqual(intraday["basis"], "close")
+        self.assertEqual(intraday["equity"], 215000.0)
+        self.assertEqual(intraday["market_value"], 25000.0)
+        self.assertEqual(intraday["total_return"], 15000.0)
+        self.assertEqual(intraday["total_return_pct"], 7.5)
+        self.assertEqual(intraday["today_return"], 15000.0)
+        self.assertEqual(intraday["today_return_pct"], 7.5)
+        self.assertFalse(intraday["stale"])
+
+    def test_live_overview_marks_realtime_basis(self) -> None:
+        self._seed_book()
+
+        payload = self._overview_with_quote(datetime(2026, 12, 10, 10, 30))
+
+        intraday = payload["intraday"]
+        self.assertTrue(intraday["available"])
+        self.assertEqual(intraday["basis"], "realtime")
+        self.assertEqual(intraday["equity"], 215000.0)
+
+    def test_post_close_overview_falls_back_without_quotes(self) -> None:
+        self._seed_book()
+
+        payload = self._overview_with_quote(datetime(2026, 12, 10, 16, 30), quotes={})
+
+        self.assertIsNone(payload["intraday"])
+        self.assertEqual(payload["account"]["equity"], 210000.0)
+
+    def test_books_return_pct_uses_latest_close_estimate(self) -> None:
+        # The book tabs show cumulative return, so they must follow the same
+        # latest-price estimate as the overview instead of the settled equity.
+        self._seed_book()
+        paper_trading_dashboard_service._QUOTE_CACHE.clear()
+        self.addCleanup(paper_trading_dashboard_service._QUOTE_CACHE.clear)
+        config = SimpleNamespace(
+            enable_realtime_quote=True,
+            agent_paper_trading_enabled=True,
+            agent_paper_trading_initial_cash=200000,
+            agent_paper_trading_db_dir=str(self.paper_dir),
+        )
+
+        with patch.object(
+            paper_trading_dashboard_service,
+            "_fetch_tencent_quotes",
+            return_value={"600519": (25.0, "贵州茅台")},
+        ):
+            payload = PaperTradingDashboardService(
+                config=config, now=datetime(2026, 12, 10, 16, 30)
+            ).books()
+
+        by_book = {row["book"]: row for row in payload["books"]}
+        self.assertEqual(by_book["A"]["equity"], 215000.0)
+        self.assertEqual(by_book["A"]["return_pct"], 7.5)
 
     def test_empty_ledger_is_displayed_not_failed(self) -> None:
         response = self.client.get("/api/v1/paper-trading/overview", params={"book": "B"})

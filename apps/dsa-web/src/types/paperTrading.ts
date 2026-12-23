@@ -28,6 +28,8 @@ export interface PaperTradingAccount {
 
 export interface PaperTradingIntraday {
   available: boolean;
+  /** realtime = 盘中实时行情；close = 收盘后到结算前按最新收盘价估算 */
+  basis?: 'realtime' | 'close' | string;
   equity: number;
   cash: number;
   marketValue: number;

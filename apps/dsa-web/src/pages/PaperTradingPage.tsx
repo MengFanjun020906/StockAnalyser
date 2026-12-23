@@ -509,19 +509,26 @@ const PaperTradingPage: React.FC = () => {
   const intraday = overview?.intraday ?? null;
   const featured = book === 'C' || book === 'E';
   const risk = overview?.risk ?? null;
-  const displayEquity = intraday?.available ? intraday.equity : account?.equity;
-  const displayTodayReturn = intraday?.available ? intraday.todayReturn : account?.todayReturn;
-  const displayTodayPct = intraday?.available ? intraday.todayReturnPct : account?.todayReturnPct;
+  const estimate = intraday?.available ? intraday : null;
+  const estimateActive = Boolean(estimate);
+  const estimateLabel = estimate?.basis === 'close' ? '收盘估值' : '盘中估值';
+  const estimateShort = estimate?.basis === 'close' ? '收盘' : '盘中';
+  const displayEquity = estimate ? estimate.equity : account?.equity;
+  const displayMarketValue = estimate ? estimate.marketValue : account?.marketValue;
+  const displayTodayReturn = estimate ? estimate.todayReturn : account?.todayReturn;
+  const displayTodayPct = estimate ? estimate.todayReturnPct : account?.todayReturnPct;
   // Keep total/excess return on the same basis as the displayed equity:
-  // intraday estimates must not lift 总资产 while 累计收益 stays at the settled value.
-  const displayTotalReturn = intraday?.available ? intraday.totalReturn : account?.totalReturn;
-  const displayTotalReturnPct = intraday?.available ? intraday.totalReturnPct : account?.totalReturnPct;
+  // estimates must not lift 总资产 while 累计收益 stays at the settled value.
+  const displayTotalReturn = estimate ? estimate.totalReturn : account?.totalReturn;
+  const displayTotalReturnPct = estimate ? estimate.totalReturnPct : account?.totalReturnPct;
   const displayExcessPct =
-    intraday?.available
+    estimateActive
       ? displayTotalReturnPct != null && account?.benchmarkReturnPct != null
         ? Math.round((displayTotalReturnPct - account.benchmarkReturnPct) * 100) / 100
         : null
       : account?.excessReturnPct;
+  const displayWeightPct =
+    displayEquity && displayMarketValue != null ? (displayMarketValue / displayEquity) * 100 : null;
   const activeIndex =
     indexDashboard?.indices.find((item) => item.code === selectedIndex) ?? indexDashboard?.indices[0] ?? null;
   const market = indexDashboard?.market ?? overview?.market ?? null;
@@ -604,9 +611,13 @@ const PaperTradingPage: React.FC = () => {
 
       <div className="grid grid-cols-2 gap-4 rounded-xl border border-border bg-card p-4 tabular-nums sm:grid-cols-3 xl:grid-cols-6">
         <Metric
-          label={intraday?.available ? '总资产（盘中估值）' : '总资产（收盘结算）'}
+          label={estimateActive ? `总资产（${estimateLabel}）` : '总资产（收盘结算）'}
           value={loading && displayEquity == null ? '--' : `¥ ${fmtMoney(displayEquity)}`}
-          hint={intraday?.available ? '盘中估值不写入账本' : `结算日 ${overview?.asOf || '--'}`}
+          hint={
+            estimateActive
+              ? `${estimateLabel}不写入账本${overview?.asOf ? ` · 结算日 ${overview.asOf}` : ''}`
+              : `结算日 ${overview?.asOf || '--'}`
+          }
         />
         <Metric
           label="区间收益"
@@ -623,7 +634,7 @@ const PaperTradingPage: React.FC = () => {
           value={fmtPct(displayTotalReturnPct)}
           hint={
             account
-              ? `¥ ${fmtMoney(displayTotalReturn)} / 本金 ¥ ${fmtMoney(account.initialCash)}${intraday?.available ? ' · 盘中估值' : ''}`
+              ? `¥ ${fmtMoney(displayTotalReturn)} / 本金 ¥ ${fmtMoney(account.initialCash)}${estimateActive ? ` · ${estimateLabel}` : ''}`
               : '--'
           }
           tone={displayTotalReturnPct}
@@ -633,7 +644,7 @@ const PaperTradingPage: React.FC = () => {
           value={fmtPct(displayExcessPct)}
           hint={
             account?.benchmarkReturnPct != null
-              ? `基准 ${fmtPct(account.benchmarkReturnPct)}${intraday?.available ? ' · 盘中估算' : ''}`
+              ? `基准 ${fmtPct(account.benchmarkReturnPct)}${estimateActive ? ` · ${estimateShort}估算` : ''}`
               : '基准数据待生成'
           }
           tone={displayExcessPct}
@@ -641,8 +652,12 @@ const PaperTradingPage: React.FC = () => {
         <Metric label="最大回撤" value={fmtPct(account?.maxDrawdownPct)} hint="按收盘净值峰谷计算" />
         <Metric
           label="仓位"
-          value={account && account.equity ? fmtPct((account.marketValue / account.equity) * 100) : '--'}
-          hint={account ? `现金 ¥ ${fmtMoney(account.cash)} · 结算口径` : '--'}
+          value={fmtPct(displayWeightPct)}
+          hint={
+            account
+              ? `现金 ¥ ${fmtMoney(account.cash)} · ${estimateActive ? estimateLabel : '结算口径'}`
+              : '--'
+          }
         />
       </div>
 
@@ -777,7 +792,7 @@ const PaperTradingPage: React.FC = () => {
         <NavChart nav={nav} />
       </SectionCard>
 
-      <SectionCard title="持仓" subtitle="Positions" description="现价在盘中取实时行情，收盘后取结算价；仓位按总资产计算。">
+      <SectionCard title="持仓" subtitle="Positions" description="现价在盘中取实时行情，收盘后取最新收盘报价；仓位按总资产计算。">
         {positions?.settledMismatch ? (
           <p className="mb-2 text-[11px] text-warning">
             持仓重算市值（{fmtMoney(positions.settledMarketValue)}）与净值行记录的市值（

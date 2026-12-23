@@ -159,9 +159,14 @@ class PaperTradingDashboardService:
         return get_market_now("cn", current_time=self._now).date()
 
     def _live_quotes(self, symbols: List[str]) -> Dict[str, float]:
-        """Realtime prices for held symbols, one bounded batch quote request."""
+        """Latest available prices for held symbols, one bounded batch quote request.
 
-        if not self._phase.get("is_live") or not symbols:
+        The quote endpoint keeps returning the latest close after the session,
+        so this also runs outside trading hours; callers decide whether the
+        price counts as realtime or as a close quote.
+        """
+
+        if not symbols:
             return {}
         if not bool(getattr(self._config, "enable_realtime_quote", False)):
             return {}
@@ -207,6 +212,42 @@ class PaperTradingDashboardService:
                     if price:
                         prices[symbol] = price
         return prices
+
+    def _estimate_positions_market_value(
+        self, positions: List[Dict[str, Any]], latest_as_of: Optional[str]
+    ) -> Optional[tuple[float, bool]]:
+        """Latest-price market value for held positions, or None when unavailable.
+
+        Realtime quotes are used while the session is live; after the close the
+        quote endpoint still returns today's close, covering the gap before the
+        evening settlement writes today's NAV.
+        """
+
+        if not positions:
+            return None
+        is_live = bool(self._phase.get("is_live"))
+        today = self._today().isoformat()
+        pending = bool(self._phase.get("is_trading_day")) and (
+            not latest_as_of or latest_as_of < today
+        )
+        post_close_gap = self._phase.get("phase") == "closed" and pending
+        if not (is_live or post_close_gap):
+            return None
+
+        quotes = self._live_quotes([str(pos["symbol"]) for pos in positions])
+        if not is_live and not quotes:
+            return None
+
+        market_value = 0.0
+        missing = 0
+        for pos in positions:
+            symbol = str(pos["symbol"])
+            price = quotes.get(symbol)
+            if price is None:
+                price = _num(pos.get("last_price")) or 0.0
+                missing += 1
+            market_value += int(pos.get("quantity") or 0) * price
+        return market_value, missing > 0
 
     def _stock_names(self, symbols: List[str]) -> Dict[str, str]:
         names: Dict[str, str] = {}
@@ -389,20 +430,14 @@ class PaperTradingDashboardService:
         }
 
         positions = store.positions_on(latest.get("as_of")) if latest.get("as_of") else []
-        if positions and self._phase.get("is_live"):
-            quotes = self._live_quotes([str(pos["symbol"]) for pos in positions])
-            est_mv = 0.0
-            missing = 0
-            for pos in positions:
-                symbol = str(pos["symbol"])
-                price = quotes.get(symbol)
-                if price is None:
-                    price = _num(pos.get("last_price")) or 0.0
-                    missing += 1
-                est_mv += int(pos.get("quantity") or 0) * price
+        estimate = self._estimate_positions_market_value(positions, latest.get("as_of"))
+        if estimate is not None:
+            est_mv, stale = estimate
+            is_live = bool(self._phase.get("is_live"))
             est_equity = cash + est_mv
             payload["intraday"] = {
                 "available": True,
+                "basis": "realtime" if is_live else "close",
                 "equity": round(est_equity, 2),
                 "cash": round(cash, 2),
                 "market_value": round(est_mv, 2),
@@ -411,8 +446,12 @@ class PaperTradingDashboardService:
                 "today_return": round(est_equity - day_base, 2),
                 "today_return_pct": _pct(est_equity - day_base, day_base),
                 "quote_as_of": self._phase.get("as_of"),
-                "stale": missing > 0,
-                "note": "盘中估值仅用于展示，不写入账本",
+                "stale": stale,
+                "note": (
+                    "盘中估值仅用于展示，不写入账本"
+                    if is_live
+                    else "收盘后按最新收盘价估算，仅用于展示，不写入账本"
+                ),
             }
 
         today = self._today()
@@ -486,7 +525,13 @@ class PaperTradingDashboardService:
                     "avg_price": round(avg_price, 3),
                     "last_price": round(last_price, 3),
                     "current_price": round(current_price, 3),
-                    "price_source": "realtime" if live_price is not None else "close",
+                    # Outside the session the quote is the latest close, so it
+                    # is labelled close even though it came from the quote API.
+                    "price_source": (
+                        "realtime"
+                        if live_price is not None and self._phase.get("is_live")
+                        else "close"
+                    ),
                     "market_value": market_value,
                     "settled_market_value": settled_market_value,
                     "cost": round(cost, 2),
@@ -657,11 +702,17 @@ class PaperTradingDashboardService:
                 if navs:
                     latest = navs[-1]
                     initial_cash = store.initial_cash() or self._initial_cash()
-                    equity = _num(latest.get("equity")) or 0.0
+                    as_of = latest.get("as_of")
+                    positions = store.positions_on(as_of) if as_of else []
+                    estimate = self._estimate_positions_market_value(positions, as_of)
+                    if estimate is not None:
+                        equity = (_num(latest.get("cash")) or 0.0) + estimate[0]
+                    else:
+                        equity = _num(latest.get("equity")) or 0.0
                     summary.update(
                         {
                             "available": True,
-                            "as_of": latest.get("as_of"),
+                            "as_of": as_of,
                             "equity": round(equity, 2),
                             "return_pct": _pct(equity - initial_cash, initial_cash),
                             "positions_count": int(latest.get("positions_count") or 0),
