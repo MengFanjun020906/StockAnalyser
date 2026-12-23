@@ -156,7 +156,7 @@ AGENT_PAPER_TRADING_ENABLED=true .venv/bin/python scripts/run_paper_trading.py -
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET /api/v1/paper-trading/books` | A/B 账本摘要，用于切换与对比 |
+| `GET /api/v1/paper-trading/books` | 账本摘要与累计收益，用于切换与对比；盘中及收盘后未结算时按最新行情估算 |
 | `GET /api/v1/paper-trading/overview?book=A` | 账户总览、盘中/收盘估值、结算状态、当日成交 |
 | `GET /api/v1/paper-trading/positions?book=A` | 最新结算日持仓；现价盘中取实时行情、收盘后取最新收盘报价（仅用于展示），同时返回 `settled_*` 结算口径 |
 | `GET /api/v1/paper-trading/nav?book=A&limit=500` | 收盘净值与基准净值曲线（`limit` 1–2000，取尾部） |

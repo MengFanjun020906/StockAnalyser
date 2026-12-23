@@ -335,6 +335,32 @@ class PaperTradingDashboardApiTestCase(unittest.TestCase):
         self.assertIsNone(payload["intraday"])
         self.assertEqual(payload["account"]["equity"], 210000.0)
 
+    def test_books_return_pct_uses_latest_close_estimate(self) -> None:
+        # The book tabs show cumulative return, so they must follow the same
+        # latest-price estimate as the overview instead of the settled equity.
+        self._seed_book()
+        paper_trading_dashboard_service._QUOTE_CACHE.clear()
+        self.addCleanup(paper_trading_dashboard_service._QUOTE_CACHE.clear)
+        config = SimpleNamespace(
+            enable_realtime_quote=True,
+            agent_paper_trading_enabled=True,
+            agent_paper_trading_initial_cash=200000,
+            agent_paper_trading_db_dir=str(self.paper_dir),
+        )
+
+        with patch.object(
+            paper_trading_dashboard_service,
+            "_fetch_tencent_quotes",
+            return_value={"600519": (25.0, "贵州茅台")},
+        ):
+            payload = PaperTradingDashboardService(
+                config=config, now=datetime(2026, 12, 10, 16, 30)
+            ).books()
+
+        by_book = {row["book"]: row for row in payload["books"]}
+        self.assertEqual(by_book["A"]["equity"], 215000.0)
+        self.assertEqual(by_book["A"]["return_pct"], 7.5)
+
     def test_empty_ledger_is_displayed_not_failed(self) -> None:
         response = self.client.get("/api/v1/paper-trading/overview", params={"book": "B"})
         self.assertEqual(response.status_code, 200)
