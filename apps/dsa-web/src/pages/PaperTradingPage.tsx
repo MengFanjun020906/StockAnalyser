@@ -512,6 +512,16 @@ const PaperTradingPage: React.FC = () => {
   const displayEquity = intraday?.available ? intraday.equity : account?.equity;
   const displayTodayReturn = intraday?.available ? intraday.todayReturn : account?.todayReturn;
   const displayTodayPct = intraday?.available ? intraday.todayReturnPct : account?.todayReturnPct;
+  // Keep total/excess return on the same basis as the displayed equity:
+  // intraday estimates must not lift 总资产 while 累计收益 stays at the settled value.
+  const displayTotalReturn = intraday?.available ? intraday.totalReturn : account?.totalReturn;
+  const displayTotalReturnPct = intraday?.available ? intraday.totalReturnPct : account?.totalReturnPct;
+  const displayExcessPct =
+    intraday?.available
+      ? displayTotalReturnPct != null && account?.benchmarkReturnPct != null
+        ? Math.round((displayTotalReturnPct - account.benchmarkReturnPct) * 100) / 100
+        : null
+      : account?.excessReturnPct;
   const activeIndex =
     indexDashboard?.indices.find((item) => item.code === selectedIndex) ?? indexDashboard?.indices[0] ?? null;
   const market = indexDashboard?.market ?? overview?.market ?? null;
@@ -610,15 +620,23 @@ const PaperTradingPage: React.FC = () => {
         />
         <Metric
           label="累计收益"
-          value={fmtPct(account?.totalReturnPct)}
-          hint={account ? `¥ ${fmtMoney(account.totalReturn)} / 本金 ¥ ${fmtMoney(account.initialCash)}` : '--'}
-          tone={account?.totalReturnPct}
+          value={fmtPct(displayTotalReturnPct)}
+          hint={
+            account
+              ? `¥ ${fmtMoney(displayTotalReturn)} / 本金 ¥ ${fmtMoney(account.initialCash)}${intraday?.available ? ' · 盘中估值' : ''}`
+              : '--'
+          }
+          tone={displayTotalReturnPct}
         />
         <Metric
           label="超额收益"
-          value={fmtPct(account?.excessReturnPct)}
-          hint={account?.benchmarkReturnPct != null ? `基准 ${fmtPct(account.benchmarkReturnPct)}` : '基准数据待生成'}
-          tone={account?.excessReturnPct}
+          value={fmtPct(displayExcessPct)}
+          hint={
+            account?.benchmarkReturnPct != null
+              ? `基准 ${fmtPct(account.benchmarkReturnPct)}${intraday?.available ? ' · 盘中估算' : ''}`
+              : '基准数据待生成'
+          }
+          tone={displayExcessPct}
         />
         <Metric label="最大回撤" value={fmtPct(account?.maxDrawdownPct)} hint="按收盘净值峰谷计算" />
         <Metric
