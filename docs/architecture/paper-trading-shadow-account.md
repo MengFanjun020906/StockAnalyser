@@ -158,7 +158,7 @@ AGENT_PAPER_TRADING_ENABLED=true .venv/bin/python scripts/run_paper_trading.py -
 | --- | --- |
 | `GET /api/v1/paper-trading/books` | A/B 账本摘要，用于切换与对比 |
 | `GET /api/v1/paper-trading/overview?book=A` | 账户总览、盘中估值、结算状态、当日成交 |
-| `GET /api/v1/paper-trading/positions?book=A` | 最新结算日持仓；盘中现价仅用于展示，同时返回 `settled_*` 结算口径 |
+| `GET /api/v1/paper-trading/positions?book=A` | 最新结算日持仓；现价盘中取实时行情、收盘后取最新收盘报价（仅用于展示），同时返回 `settled_*` 结算口径 |
 | `GET /api/v1/paper-trading/nav?book=A&limit=500` | 收盘净值与基准净值曲线（`limit` 1–2000，取尾部） |
 | `GET /api/v1/paper-trading/trades?book=A` | 最近成交 |
 | `GET /api/v1/paper-trading/decisions?book=A&limit=500` | 决策台账与胜率统计（`limit` 1–2000；`stats` 始终按全量计算） |
@@ -173,7 +173,7 @@ AGENT_PAPER_TRADING_ENABLED=true .venv/bin/python scripts/run_paper_trading.py -
 - 结算依赖主库 `stock_daily` 当日行情的完整性：`--schedule` 进程里的 `daily_bar_sync` 后台任务每 30 分钟补齐最近 5 个交易日的缺口，所以漏跑 `scripts/daily_run.sh` 不再会导致当晚全部 `no_bar`。
 - 选股产物有两个来源，都会被打包进账本：UI 手动触发的 `trace-*` 会话，以及每日自动选股写出的 `trace-daily-selection-YYYY-MM-DD` 会话（`stock_selection.json`），因此定时任务产生的计划无需再手工导入。
 - 官方净值仍以每日收盘结算为准；盘中「总资产」是实时行情估值，不写入账本，也不产生盘中成交。
-- 实时行情不可用时回退最近结算价并标注「收盘」；指数分时 / 日线数据源失败时页面保留骨架并显示降级提示，不会回滚账本数据。
+- 持仓现价盘中取实时行情并标注「实时」，收盘后继续取行情接口的最新收盘价并标注「收盘」，只有报价不可用时才回退最近结算价；指数分时 / 日线数据源失败时页面保留骨架并显示降级提示，不会回滚账本数据。
 - **仓位口径**：`positions[].weight_pct = 展示市值 / (现金 + 展示市值)`，与顶部「仓位」指标同分母；返回值里的 `settled_market_value` / `settled_equity` 是最近一次收盘结算的数字，两套口径同时给出，避免盘中估值与结算市值混用。
 - **区间收益**：`account.today_return` 实际是「最新结算净值 − 上一结算净值」，跨节假日会覆盖多个自然日；接口同时返回 `return_base_as_of`，页面按「较 X 结算」展示。
 - `book` 只接受 `A` / `B`，其它值返回 400，不再静默回落到 A。

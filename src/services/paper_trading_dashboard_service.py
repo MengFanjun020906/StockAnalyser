@@ -159,9 +159,14 @@ class PaperTradingDashboardService:
         return get_market_now("cn", current_time=self._now).date()
 
     def _live_quotes(self, symbols: List[str]) -> Dict[str, float]:
-        """Realtime prices for held symbols, one bounded batch quote request."""
+        """Latest available prices for held symbols, one bounded batch quote request.
 
-        if not self._phase.get("is_live") or not symbols:
+        The quote endpoint keeps returning the latest close after the session,
+        so this also runs outside trading hours; callers decide whether the
+        price counts as realtime or as a close quote.
+        """
+
+        if not symbols:
             return {}
         if not bool(getattr(self._config, "enable_realtime_quote", False)):
             return {}
@@ -486,7 +491,13 @@ class PaperTradingDashboardService:
                     "avg_price": round(avg_price, 3),
                     "last_price": round(last_price, 3),
                     "current_price": round(current_price, 3),
-                    "price_source": "realtime" if live_price is not None else "close",
+                    # Outside the session the quote is the latest close, so it
+                    # is labelled close even though it came from the quote API.
+                    "price_source": (
+                        "realtime"
+                        if live_price is not None and self._phase.get("is_live")
+                        else "close"
+                    ),
                     "market_value": market_value,
                     "settled_market_value": settled_market_value,
                     "cost": round(cost, 2),

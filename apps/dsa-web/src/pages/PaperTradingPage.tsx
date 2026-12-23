@@ -777,7 +777,7 @@ const PaperTradingPage: React.FC = () => {
         <NavChart nav={nav} />
       </SectionCard>
 
-      <SectionCard title="持仓" subtitle="Positions" description="现价在盘中取实时行情，收盘后取结算价；仓位按总资产计算。">
+      <SectionCard title="持仓" subtitle="Positions" description="现价在盘中取实时行情，收盘后取最新收盘报价；仓位按总资产计算。">
         {positions?.settledMismatch ? (
           <p className="mb-2 text-[11px] text-warning">
             持仓重算市值（{fmtMoney(positions.settledMarketValue)}）与净值行记录的市值（
