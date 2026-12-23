@@ -1430,6 +1430,8 @@ A 股主题查询可用 `research_theme_members` 按准确名称定位成分。�
 
 ### Agent 后验复盘界面
 
+同时启用 `BACKTEST_ENABLED` 和 `NEWS_SIGNAL_OUTCOME_SETTLEMENT_ENABLED` 后，收盘例程会从存档补算消息事件，单独记录 `news` 任务。只使用本地日线、复权因子和中证全指缓存。运行 `python scripts/analyze_news_outcomes.py` 查看已到期的公司信号统计。入池前提及不代表当时采纳。详见[消息复盘口径](architecture/news-event-foundation.md)。
+
 在 `python main.py --schedule` 或 Docker 的 `analyzer` 服务中启用 `BACKTEST_ENABLED` 后，无需打开网页。后台启动时检查一次，此后每 30 分钟检查一次。按北京时间 15:30 和上交所交易日历确定最近应完成的交易日，主库当日日线达到全市场同步门槛后运行。周末、节假日和重启时会检查最近一场交易，已成功的项目不会重复计算。
 
 - 全部历史报告按 7、30 个交易日重新评估。每日选股模式还会补算已到期的历史分析，按原有冷却期、窗口和每批 200 条的规则执行。

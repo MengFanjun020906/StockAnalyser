@@ -2581,7 +2581,7 @@ def _run_candidate_discovery_tool(
                         "packets": payload.get("seed_fact_packets") if isinstance(payload.get("seed_fact_packets"), list) else [],
                     },
                 )
-            _persist_seed_pool_quality_snapshot(ctx=ctx, payload=payload)
+            _persist_seed_pool_quality_snapshot(ctx=ctx, payload=payload, seeds=getattr(seed_pool_result, "seeds", ()))
             _emit(
                 ctx.progress_callback,
                 "selection_seed_gate_done",
@@ -3614,7 +3614,7 @@ def _compact_seed_gate_result(seed_result: Dict[str, Any]) -> Dict[str, Any]:
     })
 
 
-def _persist_seed_pool_quality_snapshot(*, ctx: SelectionRunContext, payload: Dict[str, Any]) -> None:
+def _persist_seed_pool_quality_snapshot(*, ctx: SelectionRunContext, payload: Dict[str, Any], seeds=()) -> None:
     """Persist seed-pool quality snapshot without breaking the selection chain."""
     try:
         from src.services.seed_pool_quality_service import (
@@ -3639,6 +3639,7 @@ def _persist_seed_pool_quality_snapshot(*, ctx: SelectionRunContext, payload: Di
             snapshot_trace_id = snapshot_run_id
         result = SeedPoolQualityService().persist_candidate_discovery_snapshot(
             candidate_discovery=payload,
+            evidence_seeds=seeds,
             run_id=snapshot_run_id,
             trace_id=snapshot_trace_id,
             seed_date=seed_date,

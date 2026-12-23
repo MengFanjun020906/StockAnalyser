@@ -94,6 +94,14 @@
 
 `dataset_version` 隔离口径：`news_event_outcome.v1` 是基准误取时期的存量（全部按大庆华科计算，原值保留可追溯）；`news_event_outcome.v2` 使用 `000985.CSI` 指数缓存重算。唯一索引包含 `dataset_version`，两版并存；幂等只针对当前版本，`--recompute` 也只重算当前版本。
 
+### 自动结算与历史核验
+
+`news_event_outcome.v3` 独立保留历史口径，按已收盘的交易日历补算。原事件缺代码或日期时在内存中复用原文和实体提取规则，不修改线上事件与候选排序。入场和退出均要求当天复权因子。正常指数缓存优先，缺失时可在该缓存下的 `news_review/` 放同格式历史补充文件。任务不请求外部行情或模型。尚未到期的窗口等下个交易日，指数或复权缺口按后台退避策略重试。
+
+候选快照保留完整消息证据。`matched_existing_seed` 表示已有候选附带了证据，不代表因消息入选。仅在原始股票列表明确提及、发布时间、入库时间和卡片创建时间均早于当日快照时补记 `prior_mention_only`，排除在采纳证据的收益投影之外。
+
+`python scripts/analyze_news_outcomes.py` 汇总第三版中默认基准和成本下已结算的有效公司映射。消息发布、入库、卡片建立与最后修改都需早于入场日 09:30。同一窗口、股票、入场日只取原始分最高的一条，按股票样本和入场日分别等权统计。受损组也按持有股票的收益计算。仅做历史观察，不能推断因果、实际成交或选股增益。
+
 ## 7. 覆盖率口径
 
 - 有标的覆盖率 = `(single + multi) / total`；`no_stock` 与 `unknown` 都不算覆盖。
@@ -144,11 +152,11 @@ python scripts/settle_news_signal_outcomes.py --horizons 1,5 --benchmark 000985.
 | 变量 | 默认 | 作用 |
 | --- | --- | --- |
 | `NEWS_EVENT_FOUNDATION_ENABLED` | `false` | 入库时补齐三个基础字段；关闭时入库行为与旧版一致 |
-| `NEWS_SIGNAL_OUTCOME_SETTLEMENT_ENABLED` | `false` | 预留自动结算开关；手工脚本不受限制 |
+| `NEWS_SIGNAL_OUTCOME_SETTLEMENT_ENABLED` | `false` | 启用定时模式的新闻复盘，需要同时开启 BACKTEST_ENABLED。手工脚本不受限制 |
 | `NEWS_SIGNAL_OUTCOME_BENCHMARK` | `000985.CSI` | 基准指数（走 `index_daily` 缓存，禁止裸码查 `stock_daily`） |
 | `INDEX_BENCHMARK_CACHE_DIR` | 空（`data/factor_eval_cache`） | 指数基准 CSV 缓存目录 |
 | `INDEX_BENCHMARK_ALLOW_FETCH` | `false` | 缓存缺口时是否允许 Tushare `index_daily` 补数（失败不阻断） |
-| `NEWS_SIGNAL_OUTCOME_COST_BPS` | `20` | 个股腿单边成本 |
+| `NEWS_SIGNAL_OUTCOME_COST_BPS` | `20` | 个股往返总成本，仅扣一次 |
 | `NEWS_SIGNAL_OUTCOME_HORIZONS` | `1,5` | 事件窗口 |
 | `NEWS_SIGNAL_OUTCOME_ADJ_DB` | `./data/adj_factors.db` | 复权因子库 |
 

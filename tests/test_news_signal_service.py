@@ -26,6 +26,16 @@ from src.storage import (
 
 
 class NewsSignalServiceTestCase(unittest.TestCase):
+    def test_replace_edges_covers_sources_beyond_top_n_and_duplicate_ids(self):
+        repo = self.service.repo
+        edge = dict(edge_id="edge-lower", source_card_id="lower", target_id="target",
+                    target_type="industry", edge_type="impacts_industry")
+        for weight in (0.3, 0.8):
+            result = repo.replace_edges_for_cards(["higher"], [edge, dict(edge, weight=weight)])
+            self.assertEqual(result["edges_upserted"], 1)
+        with repo.db.get_session() as session:
+            self.assertEqual(session.query(NewsSignalEdge).one().weight, 0.8)
+
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         self.data_dir = Path(self.temp_dir.name)

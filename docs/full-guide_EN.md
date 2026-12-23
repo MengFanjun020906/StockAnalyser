@@ -979,6 +979,8 @@ For web single-stock traces without a selection report, reviews use the archived
 
 ### Evaluation Metrics
 
+Enable both `BACKTEST_ENABLED` and `NEWS_SIGNAL_OUTCOME_SETTLEMENT_ENABLED` to include offline news settlement in the post-close worker. The `news` checkpoint tracks progress. Run `python scripts/analyze_news_outcomes.py` to summarize company signals observable before entry. Earlier mentions are audited separately from evidence used by the selection process. No selection weights change.
+
 | Metric | Description |
 |--------|-------------|
 | `direction_accuracy_pct` | Direction prediction accuracy (expected direction matches actual) |

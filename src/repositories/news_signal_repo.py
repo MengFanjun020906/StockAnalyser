@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Any, Dict, Iterable, List, Optional
 
 from sqlalchemy import delete, desc, func, or_, select
@@ -19,6 +19,8 @@ from src.storage import (
     NewsSignalSeedLink,
     RawNewsEpisode,
     SelectionSeedPoolEvaluation,
+    SelectionSeedPoolItem,
+    SelectionSeedPoolSnapshot,
 )
 
 
@@ -413,6 +415,48 @@ class NewsSignalRepository:
 
         return self.db._run_write_transaction("news_signal.save_seed_link", _write)
 
+    def link_preexisting_mentions(self, as_of: date) -> int:
+        """Audit co-occurrence, never infer a selection decision or historical score."""
+        from src.services.news_event_foundation import normalize_code
+
+        def _write(session):
+            seeds = {}
+            for item_id, code, stamp in session.execute(
+                select(SelectionSeedPoolItem.id, SelectionSeedPoolItem.code, SelectionSeedPoolSnapshot.generated_at)
+                .join(SelectionSeedPoolSnapshot, SelectionSeedPoolSnapshot.id == SelectionSeedPoolItem.snapshot_id)
+                .where(SelectionSeedPoolSnapshot.generated_at < datetime.combine(as_of + timedelta(days=1), time.min))
+            ):
+                seeds.setdefault((stamp.date(), normalize_code(code)), []).append((stamp, item_id))
+            if not seeds:
+                return 0
+            existing = set(session.execute(select(NewsSignalSeedLink.card_id, NewsSignalSeedLink.seed_item_id)).all())
+            count = 0
+            for card_id, day, created, published, ingested, stocks in session.execute(
+                select(NewsSignalCard.card_id, NewsSignalCard.signal_date, NewsSignalCard.created_at,
+                       RawNewsEpisode.published_at, RawNewsEpisode.ingested_at, RawNewsEpisode.stocks_json)
+                .join(NewsExtractedEvent, NewsExtractedEvent.card_id == NewsSignalCard.card_id)
+                .join(RawNewsEpisode, RawNewsEpisode.episode_id == NewsExtractedEvent.raw_episode_id)
+                .where(NewsSignalCard.signal_date.in_({key[0] for key in seeds}))
+            ):
+                if not all((created, published, ingested)) or published.date() != day:
+                    continue
+                for stock in _json_loads(stocks, []) or []:
+                    if not isinstance(stock, dict):
+                        continue
+                    code = normalize_code(stock.get("code") or stock.get("symbol") or stock.get("ts_code"))
+                    if not code:
+                        continue
+                    for stamp, item_id in seeds.get((day, code), ()):
+                        if max(created, published, ingested) >= stamp or (card_id, item_id) in existing:
+                            continue
+                        session.add(NewsSignalSeedLink(card_id=card_id, seed_item_id=item_id,
+                                                      source_desk="audit", gate_result="prior_mention_only"))
+                        existing.add((card_id, item_id))
+                        count += 1
+            return count
+
+        return self.db._run_write_transaction("news_signal.audit_mentions", _write)
+
     def refresh_outcomes_from_seed_evaluations(self) -> Dict[str, Any]:
         """Refresh news signal outcome projection from existing seed-pool evaluations."""
 
@@ -420,6 +464,7 @@ class NewsSignalRepository:
             rows = session.execute(
                 select(NewsSignalSeedLink, SelectionSeedPoolEvaluation)
                 .join(SelectionSeedPoolEvaluation, NewsSignalSeedLink.seed_item_id == SelectionSeedPoolEvaluation.item_id)
+                .where(NewsSignalSeedLink.gate_result != "prior_mention_only")
             ).all()
             updated = 0
             for link, evaluation in rows:
@@ -740,12 +785,23 @@ class NewsSignalRepository:
         return self.db._run_write_transaction("news_signal.merge_same_event_cluster", _write)
 
     def replace_edges_for_cards(self, card_ids: Iterable[str], edges: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
-        keys = sorted({str(card_id or "").strip() for card_id in card_ids if str(card_id or "").strip()})
-        payloads = [item for item in edges if item.get("source_card_id") and item.get("target_id") and item.get("edge_type")]
+        scope = {str(card_id or "").strip() for card_id in card_ids if str(card_id or "").strip()}
+        # Active-only and unfiltered Top-N queries can return different cards.
+        # Every outgoing edge must belong to the replacement scope.
+        unique = {}
+        for item in edges:
+            if not all(item.get(k) for k in ("source_card_id", "target_id", "edge_type", "edge_id")):
+                continue
+            scope.add(item["source_card_id"])
+            unique[item["edge_id"]] = item
+        keys = sorted(scope)
         if not keys:
             return {"cards": 0, "edges_upserted": 0}
 
         def _write(session):
+            if session.get_bind().dialect.name == "postgresql":
+                # The sentinel and a manual rebuild may replace overlapping sets.
+                session.execute(select(func.pg_advisory_xact_lock(func.hashtext("news_signal_edges"))))
             session.execute(
                 delete(NewsSignalEdge).where(
                     (NewsSignalEdge.source_card_id.in_(keys))
@@ -753,7 +809,7 @@ class NewsSignalRepository:
                 )
             )
             rows: List[NewsSignalEdge] = []
-            for item in payloads:
+            for item in unique.values():
                 row = NewsSignalEdge(edge_id=str(item.get("edge_id") or ""))
                 self._assign_edge(row, item)
                 session.add(row)

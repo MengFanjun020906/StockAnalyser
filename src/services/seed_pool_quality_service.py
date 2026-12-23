@@ -137,10 +137,21 @@ class SeedPoolQualityService:
         generated_at: Optional[datetime] = None,
         market: str = "cn",
         candidate_discovery_mode: str = "thesis_desk_committee",
+        evidence_seeds: Sequence[Any] = (),
     ) -> Dict[str, Any]:
         items = _extract_seed_items(candidate_discovery)
         if not items:
             return {"status": "skipped", "reason": "empty_seed_pool"}
+        # Persist complete news references only in the audit copy. The committee
+        # preview truncates both the seed list and each seed's signal list.
+        by_code = {_normalize_code(seed.code): seed.trigger_signals for seed in evidence_seeds or ()}
+        for item in items:
+            signals = list(item.get("trigger_signals") or [])
+            for signal in by_code.get(_normalize_code(item.get("code"))) or []:
+                if isinstance(signal, dict) and signal.get("signal_type") == "news_signal_card" and signal not in signals:
+                    signals.append(signal)
+            if signals:
+                item["trigger_signals"] = signals
         effective_generated_at = generated_at or datetime.now(CN_TZ)
         effective_seed_date = (
             seed_date
