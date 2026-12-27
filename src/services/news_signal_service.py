@@ -1023,6 +1023,8 @@ class NewsSignalService:
         horizon: str = "",
         status: str = "",
         limit: int = 100,
+        timeline: bool = False,
+        offset: int = 0,
     ) -> Dict[str, Any]:
         cards = self.repo.list_cards(
             signal_date=signal_date or None,
@@ -1031,7 +1033,12 @@ class NewsSignalService:
             horizon=horizon,
             status=status,
             limit=limit,
+            timeline=timeline,
+            offset=offset,
         )
+        if timeline:
+            return {"schema_version": NEWS_SIGNAL_SCHEMA_VERSION, "items": cards[:limit],
+                    "total": min(limit, len(cards)), "has_more": len(cards) > limit}
         return {
             "schema_version": NEWS_SIGNAL_SCHEMA_VERSION,
             "total": len(cards),

@@ -244,6 +244,8 @@ class NewsSignalRepository:
         horizon: str = "",
         status: str = "",
         limit: int = 100,
+        timeline: bool = False,
+        offset: int = 0,
     ) -> List[Dict[str, Any]]:
         target_date = _coerce_date(signal_date)
         layer_text = str(signal_layer or "").strip()
@@ -268,6 +270,25 @@ class NewsSignalRepository:
                     (NewsSignalCard.primary_industries_json.like(like))
                     | (NewsSignalCard.secondary_industries_json.like(like))
                 )
+            if timeline:
+                # Do not sort the reader by signals used internally by the committee.
+                card = NewsSignalCard
+                published = (
+                    select(func.max(RawNewsEpisode.published_at))
+                    .join(NewsExtractedEvent, NewsExtractedEvent.raw_episode_id == RawNewsEpisode.episode_id)
+                    .where(NewsExtractedEvent.card_id == card.card_id)
+                    .correlate(card).scalar_subquery()
+                ).label("published_at")
+                feed = stmt.with_only_columns(
+                    card.card_id, card.signal_date, card.signal_layer, card.summary_short, published
+                ).order_by(card.signal_date.desc(), published.desc().nulls_last(), card.id.desc())
+                return [
+                    {"card_id": key, "signal_date": _iso(day), "signal_layer": layer,
+                     "summary_short": summary, "published_at": _iso(stamp)}
+                    for key, day, layer, summary, stamp in session.execute(
+                        feed.offset(offset).limit(capped_limit + 1)
+                    )
+                ]
             rows = session.execute(
                 stmt.order_by(desc(NewsSignalCard.signal_date), desc(NewsSignalCard.signal_score), desc(NewsSignalCard.updated_at))
                 .limit(capped_limit)

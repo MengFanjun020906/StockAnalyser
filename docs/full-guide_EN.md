@@ -782,7 +782,7 @@ The research workspace keeps `/agent-trace` and existing session links. Selectin
 
 The verdict shows the action allowed by risk controls when available, separately from the original judgment and execution plan. Open the full report or select an evidence row to inspect the corresponding step. Session IDs, tool calls and token counts are in the observability tab. Check sources and diagnostics when a candidate pool is incomplete or uses fallback data. Scores only rank candidates within that pool.
 
-News Signals uses the Shanghai calendar date. Select a headline to read the summary, industry impact and sources. Expand event paths, related signals and daily diagnostics as needed. Rebuilding cards and syncing the graph are under Data Maintenance. Switching headlines reloads only the detail and graph.
+News Signals lists stories newest first in Shanghai time. Choose a date or category and open a headline for the text, source and feedback. Mentions require a name in both the source list and the story. Scores, inferred paths, graph details and maintenance controls are omitted from the reader. The list API supports `timeline=true`, `offset` and `has_more`. Existing ranking, stock selection and maintenance APIs remain available.
 
 Signal Preview displays the latest daily bar’s close and date, not a live quote. Expand the breakdown below the chart for score components and sources. Failed scans appear at the top. The candidate pool prioritizes the list and warnings; select a stock for evidence or open diagnostics for run details.
 

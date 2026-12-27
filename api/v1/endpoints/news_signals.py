@@ -32,6 +32,8 @@ def list_news_signals(
     horizon: str = Query("", description="short | medium | long"),
     status: str = Query("", description="active | suppressed | pending"),
     limit: int = Query(120, ge=1, le=500),
+    timeline: bool = Query(False, description="按发布时间返回精简列表"),
+    offset: int = Query(0, ge=0),
 ) -> dict:
     try:
         return NewsSignalService().list_cards(
@@ -41,6 +43,8 @@ def list_news_signals(
             horizon=horizon,
             status=status,
             limit=limit,
+            timeline=timeline,
+            offset=offset,
         )
     except Exception as exc:
         logger.error("查询新闻信号卡片失败: %s", exc, exc_info=True)

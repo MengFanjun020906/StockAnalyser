@@ -26,6 +26,29 @@ from src.storage import (
 
 
 class NewsSignalServiceTestCase(unittest.TestCase):
+    def test_timeline_orders_by_publication_without_changing_selection_sort(self):
+        from src.storage import NewsExtractedEvent, NewsSignalCard
+
+        day = date(2026, 7, 10)
+        with self.service.repo.db.get_session() as session:
+            for key, hour, score in (("old", 9, 93), ("new", 11, 24)):
+                session.add(RawNewsEpisode(episode_id=key, dedup_key=key, source="test", title=key,
+                                           signal_date=day, published_at=datetime(2026, 7, 10, hour)))
+                session.add(NewsExtractedEvent(event_id=key, raw_episode_id=key, card_id=key,
+                                               signal_date=day, event_type="test"))
+                session.add(NewsSignalCard(card_id=key, signal_date=day, summary_short=key,
+                                           signal_score=score, status="active"))
+            session.commit()
+        args = dict(signal_date=day.isoformat(), status="active", limit=1)
+        first = self.service.list_cards(**args, timeline=True)
+        self.assertTrue(first["has_more"])
+        self.assertEqual(first["items"][0]["card_id"], "new")
+        self.assertNotIn("signal_score", first["items"][0])
+        last = self.service.list_cards(**args, timeline=True, offset=1)
+        self.assertFalse(last["has_more"])
+        self.assertEqual(last["items"][0]["card_id"], "old")
+        self.assertEqual(self.service.list_cards(**args)["items"][0]["card_id"], "old")
+
     def test_replace_edges_covers_sources_beyond_top_n_and_duplicate_ids(self):
         repo = self.service.repo
         edge = dict(edge_id="edge-lower", source_card_id="lower", target_id="target",

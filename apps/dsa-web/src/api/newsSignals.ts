@@ -82,6 +82,7 @@ export type NewsExtractedEvent = {
 };
 
 export type NewsSignalCard = {
+  publishedAt?: string;
   id?: number;
   cardId: string;
   signalDate?: string;
@@ -130,6 +131,7 @@ export type NewsSignalSummary = {
 };
 
 export type NewsSignalListResponse = {
+  hasMore?: boolean;
   schemaVersion?: string;
   total?: number;
   items: NewsSignalCard[];
@@ -255,6 +257,8 @@ export type NewsSignalGraph = {
 };
 
 export type NewsSignalFilters = {
+  timeline?: boolean;
+  offset?: number;
   signalDate?: string;
   signalLayer?: string;
   industry?: string;
@@ -273,11 +277,14 @@ export const newsSignalsApi = {
         horizon: filters.horizon || undefined,
         status: filters.status || undefined,
         limit: filters.limit ?? 120,
+        timeline: filters.timeline || undefined,
+        offset: filters.offset || undefined,
       },
     });
     const data = toCamelCase<NewsSignalListResponse>(response.data);
     return {
       schemaVersion: data.schemaVersion,
+      hasMore: data.hasMore,
       total: data.total ?? 0,
       items: data.items ?? [],
       summary: data.summary ?? {},
