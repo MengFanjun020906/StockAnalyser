@@ -26,6 +26,84 @@ from src.storage import (
 
 
 class NewsSignalServiceTestCase(unittest.TestCase):
+    def test_timeline_orders_by_publication_without_changing_selection_sort(self):
+        from src.storage import NewsExtractedEvent, NewsSignalCard
+
+        day = date(2026, 7, 10)
+        with self.service.repo.db.get_session() as session:
+            for key, hour, score in (("old", 9, 93), ("new", 11, 24)):
+                session.add(RawNewsEpisode(episode_id=key, dedup_key=key, source="test", title=key,
+                                           signal_date=day, published_at=datetime(2026, 7, 10, hour)))
+                session.add(NewsExtractedEvent(event_id=key, raw_episode_id=key, card_id=key,
+                                               signal_date=day, event_type="test"))
+                session.add(NewsSignalCard(card_id=key, signal_date=day, summary_short=key,
+                                           signal_score=score, status="active"))
+            session.commit()
+        args = dict(signal_date=day.isoformat(), status="active", limit=1)
+        first = self.service.list_cards(**args, timeline=True)
+        self.assertTrue(first["has_more"])
+        self.assertEqual(first["items"][0]["card_id"], "new")
+        self.assertNotIn("signal_score", first["items"][0])
+        last = self.service.list_cards(**args, timeline=True, offset=1)
+        self.assertFalse(last["has_more"])
+        self.assertEqual(last["items"][0]["card_id"], "old")
+        self.assertEqual(self.service.list_cards(**args)["items"][0]["card_id"], "old")
+
+    def test_reader_context_links_across_days_only_when_original_matches(self):
+        from src.storage import NewsExtractedEvent, NewsSignalCard
+
+        with self.service.repo.db.get_session() as session:
+            for n, title in enumerate(["甲公司获得订单", "甲公司交付", "甲公司回款", "甲公司已退市",
+                                       "甲公司获得订单", "甲公司传闻", "甲公司扩产"]):
+                day = date(2026, 7, 30 if n == 6 else n + 1)
+                key = str(n)
+                session.add(RawNewsEpisode(episode_id=key, dedup_key=key, source="test", title=title,
+                                           content="无关" if n == 5 else title, signal_date=day,
+                                           published_at=datetime.combine(day, datetime.min.time())))
+                session.add(NewsExtractedEvent(event_id=key, raw_episode_id=key, card_id=key,
+                                               signal_date=day, event_type="test"))
+                session.add(NewsSignalCard(card_id=key, signal_date=day, summary_short=title,
+                                           status="suppressed" if n == 3 else "active"))
+            session.commit()
+        center = {"card_id": "1", "summary_short": "甲公司交付", "status": "active",
+                  "raw_episodes": [{"content": "甲公司交付", "published_at": "2026-07-02T00:00:00"}],
+                  "company_impacts": [{"name": "甲公司"}], "primary_industries": ["实时快讯"]}
+        context = self.service.story_context(center)
+        self.assertEqual([row["card_id"] for row in context], ["0", "2"])
+        self.assertTrue(all(row["shared"] == ["甲公司"] for row in context))
+        self.assertFalse(self.service.story_context(dict(center, company_impacts=[])))
+
+    def test_reader_links_different_milestones_by_subject_but_not_unrelated_company(self):
+        center = {"card_id": "center", "summary_short": "甲公司首批交付", "status": "active",
+                  "raw_episodes": [{"content": "甲公司首批交付", "published_at": "2026-07-02T00:00:00"}],
+                  "company_impacts": [{"name": "甲公司"}]}
+        rows = [dict(card_id=str(i), content=t, summary_short=t, published_at=datetime(2026, 7, 1, i))
+                for i, t in enumerate(["甲公司中标", "甲公司增持", "乙公司中标"])]
+        with patch.object(self.service.repo, "story_candidates", return_value=rows):
+            result = self.service.story_context(center)
+        self.assertEqual([r["related_topic"] for r in result], ["订单履约", None])
+        self.assertEqual(result[0]["stage"], "招投标")
+
+    def test_reader_separates_company_only_from_shared_action(self):
+        center = {"card_id": "center", "summary_short": "甲公司首次回购股票", "status": "active",
+                  "raw_episodes": [{"content": "甲公司首次回购股票", "published_at": "2026-07-02T00:00:00"}],
+                  "company_impacts": [{"name": "甲公司"}]}
+        rows = [dict(card_id=str(i), content=t, summary_short=t, published_at=datetime(2026, 7, 1, i))
+                for i, t in enumerate(["甲公司拟回购股票", "甲公司股票停牌", "乙公司首次回购股票"])]
+        with patch.object(self.service.repo, "story_candidates", return_value=rows):
+            context = self.service.story_context(center)
+        self.assertEqual([r["shared"] for r in context], [["甲公司", "回购"], ["甲公司"]])
+
+    def test_replace_edges_covers_sources_beyond_top_n_and_duplicate_ids(self):
+        repo = self.service.repo
+        edge = dict(edge_id="edge-lower", source_card_id="lower", target_id="target",
+                    target_type="industry", edge_type="impacts_industry")
+        for weight in (0.3, 0.8):
+            result = repo.replace_edges_for_cards(["higher"], [edge, dict(edge, weight=weight)])
+            self.assertEqual(result["edges_upserted"], 1)
+        with repo.db.get_session() as session:
+            self.assertEqual(session.query(NewsSignalEdge).one().weight, 0.8)
+
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         self.data_dir = Path(self.temp_dir.name)
@@ -94,6 +172,15 @@ class NewsSignalServiceTestCase(unittest.TestCase):
         self.service.repo.upsert_raw_episodes(raw)
         self.service.repo.upsert_cards([eligible, speculative])
 
+        # The fixture was ingested on the simulated morning, not on the test runner's date.
+        from src.storage import NewsSignalCard
+        stamp = datetime(2026, 7, 1, 10)
+        with self.service.repo.db.get_session() as db:
+            for row in db.query(RawNewsEpisode):
+                row.created_at = row.updated_at = row.ingested_at = stamp
+            for row in db.query(NewsSignalCard):
+                row.created_at = row.updated_at = stamp
+            db.commit()
         result = self.service.seed_evidence_for_codes(
             ["603019", "000001"],
             signal_date="2026-07-01",
@@ -106,6 +193,70 @@ class NewsSignalServiceTestCase(unittest.TestCase):
         self.assertEqual(evidence["card_id"], eligible["card_id"])
         self.assertEqual(evidence["gate_result"], "matched_existing_seed")
         self.assertEqual(evidence["company_direction"], "benefit")
+
+    def test_monday_decision_filters_on_publication_ingestion_and_revision_not_signal_day(self):
+        from src.storage import NewsSignalCard
+        from datetime import timedelta
+        cutoff = datetime(2026, 7, 6, 8, 12)
+        before, later = cutoff - timedelta(minutes=10), cutoff + timedelta(minutes=1)
+        friday = datetime(2026, 7, 3, 18)
+        with self.service.repo.db.get_session() as db:
+            for key in ["friday", "overnight", "late", "revision", "future", "expired", "risk", "other"]:
+                stamp = friday if key == "friday" else before
+                title = "甲公司中标项目" if key != "risk" else "甲公司澄清尚未获得订单"
+                db.add(RawNewsEpisode(episode_id=key, dedup_key=key, source="cls_telegraph", title=title,
+                                       content=title, signal_date=friday.date(), created_at=stamp, updated_at=stamp,
+                                       published_at=later if key == "future" else stamp,
+                                       ingested_at=later if key == "late" else stamp))
+                db.add(NewsSignalCard(card_id=key, signal_date=friday.date(), status="active", summary_short=title,
+                                        valid_from=stamp, valid_until=before if key == "expired" else later,
+                                        created_at=stamp, updated_at=later if key == "revision" else stamp,
+                                        signal_score=80, mapping_status="mapped", mapping_confidence=.9,
+                                        evidence_grade="confirmed", raw_episode_ids_json=json.dumps([key]),
+                                        company_impacts_json=json.dumps([{"symbol": "600002" if key == "other" else "600001",
+                                                                         "confidence": .9, "direction": "benefit"}])))
+            db.commit()
+        actual = self.service.seed_evidence_for_codes(["600001.SH"], as_of=cutoff)
+        self.assertEqual({r["card_id"] for r in actual["items_by_code"]["600001"]}, {"friday", "overnight"})
+        self.assertEqual(actual["skipped"]["interrupted"], 1)
+        counter = self.service.counter_evidence_for_codes(["600001"], as_of=cutoff)
+        self.assertEqual({r["card_id"] for r in counter["items_by_code"]["600001"]}, {"friday", "overnight", "risk"})
+
+    def test_overnight_news_reaches_committee_and_single_stock_with_same_visible_milestones(self):
+        from src.agent.candidate_experts_v2.committee import (
+            _attach_news_signal_card_evidence, _attach_news_counter_evidence, SeedItem,
+        )
+        from src.agent.candidate_experts_v2.recall import _seeds_to_rows
+        from src.services.news_decision import stock_news
+        from src.storage import NewsSignalCard
+
+        with self.service.repo.db.get_session() as db:
+            for day, hour, title in [(3, 18, "甲公司中标工程"), (6, 7, "甲公司签订工程合同"), (6, 9, "甲公司已交付设备")]:
+                stamp = datetime(2026, 7, day, hour)
+                db.add(RawNewsEpisode(episode_id=title, dedup_key=title, source="cls_telegraph", title=title,
+                                       content=title, signal_date=stamp.date(), created_at=stamp, updated_at=stamp,
+                                       published_at=stamp, ingested_at=stamp))
+                db.add(NewsSignalCard(card_id=title, signal_date=stamp.date(), status="active", summary_short=title,
+                                        valid_from=stamp, valid_until=datetime(2026, 7, 7),
+                                        created_at=stamp, updated_at=stamp, signal_score=80,
+                                        mapping_status="mapped", mapping_confidence=.9,
+                                        evidence_grade="confirmed", raw_episode_ids_json=json.dumps([title]),
+                                        company_impacts_json=json.dumps([{"symbol": "600001", "confidence": .9,
+                                                                         "direction": "benefit"}])))
+            db.commit()
+        seeds = {"user_watchlist": [SeedItem(code="600001", source="user_watchlist")]}
+        at = "2026-07-06T08:12:00+08:00"
+        with patch("src.services.news_signal_service.NewsSignalService", return_value=self.service):
+            result = _attach_news_signal_card_evidence(seeds, signal_date=at)
+            _attach_news_counter_evidence(seeds, signal_date=at)
+            single = stock_news(["600001"], at)
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(len(seeds["user_watchlist"]), 1)
+        row = _seeds_to_rows(seeds["user_watchlist"])["600001"]
+        facts = row.flags[0].metrics["news_context"]
+        self.assertEqual(facts, single["items_by_code"]["600001"])
+        self.assertEqual([f["reported_step"]["label"] for f in facts], ["招投标", "合同与订单"])
+        self.assertIn("排产交付", facts[-1]["reported_step"]["hypothesis"])
 
     def test_cjzc_builds_theme_level_raw_episode_and_actionable_chain(self) -> None:
         payload = _cjzc_payload()

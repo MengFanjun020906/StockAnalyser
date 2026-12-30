@@ -49,6 +49,7 @@ from src.agent.tools.registry import ToolRegistry
 from src.config import Config
 from src.schemas.agent_context import AgentUserContext
 from src.services.history_loader import get_frozen_target_date, load_history_df
+from src.services.news_decision import NEWS_GUIDANCE, cited_ids, stock_news
 
 logger = logging.getLogger(__name__)
 
@@ -562,6 +563,7 @@ def run_stock_selection_pipeline(
             )
             deep_dive_outputs: List[Dict[str, Any]] = []
             market_env_brief = _news_triage_market_env_brief()
+            news = stock_news(deep_targets) if ctx.market == "cn" and deep_targets else {}
             for code in deep_targets:
                 detailed_evidence = _balanced_raw_evidence_for_code(ctx, code)
                 if detailed_evidence is None:
@@ -598,6 +600,11 @@ def run_stock_selection_pipeline(
                     "evidence_ledger_summary": _compact_evidence_ledger_for_prompt(ctx),
                     "stock_evidence": prompt_evidence,
                 }
+                facts = news.get("items_by_code", {}).get(_normalize_stock_identity_code(code), [])
+                if facts:
+                    deep_dive_payload_in["news_context"] = {
+                        "as_of": news["as_of"], "guidance": NEWS_GUIDANCE, "facts": facts,
+                    }
                 if market_env_brief:
                     deep_dive_payload_in["market_env_brief"] = market_env_brief
                 if setup_router_enabled:
@@ -627,6 +634,11 @@ def run_stock_selection_pipeline(
                 if deep_dive_provenance.get(code) == "pool_fallback":
                     _mark_deep_dive_pool_fallback(deep_payload)
                 _enforce_stage_stock_identity(ctx, deep_payload, f"single_stock_deep_dive:{code}")
+                if news:
+                    deep_payload["news_audit"] = {
+                        "status": news["status"], "as_of": news.get("as_of"), "facts": facts,
+                        "deep_dive_headline_matches": cited_ids(facts, json.dumps(deep_payload, ensure_ascii=False)),
+                    }
                 deep_dive_outputs.append(deep_payload)
 
             deep_dive_stage = _combine_deep_dive_outputs(deep_dive_outputs)
@@ -2581,7 +2593,7 @@ def _run_candidate_discovery_tool(
                         "packets": payload.get("seed_fact_packets") if isinstance(payload.get("seed_fact_packets"), list) else [],
                     },
                 )
-            _persist_seed_pool_quality_snapshot(ctx=ctx, payload=payload)
+            _persist_seed_pool_quality_snapshot(ctx=ctx, payload=payload, seeds=getattr(seed_pool_result, "seeds", ()))
             _emit(
                 ctx.progress_callback,
                 "selection_seed_gate_done",
@@ -3614,7 +3626,7 @@ def _compact_seed_gate_result(seed_result: Dict[str, Any]) -> Dict[str, Any]:
     })
 
 
-def _persist_seed_pool_quality_snapshot(*, ctx: SelectionRunContext, payload: Dict[str, Any]) -> None:
+def _persist_seed_pool_quality_snapshot(*, ctx: SelectionRunContext, payload: Dict[str, Any], seeds=()) -> None:
     """Persist seed-pool quality snapshot without breaking the selection chain."""
     try:
         from src.services.seed_pool_quality_service import (
@@ -3639,6 +3651,7 @@ def _persist_seed_pool_quality_snapshot(*, ctx: SelectionRunContext, payload: Di
             snapshot_trace_id = snapshot_run_id
         result = SeedPoolQualityService().persist_candidate_discovery_snapshot(
             candidate_discovery=payload,
+            evidence_seeds=seeds,
             run_id=snapshot_run_id,
             trace_id=snapshot_trace_id,
             seed_date=seed_date,
@@ -7964,6 +7977,10 @@ def _accumulate_usage(ctx: SelectionRunContext, response: LLMResponse) -> None:
 def _finalize_result(result: StockSelectionResult) -> None:
     if not result.context:
         return
+    for row in result.context.stage_full("single_stock_deep_dive").get("results") or []:
+        audit = row.get("news_audit") if isinstance(row, dict) else None
+        if audit:
+            audit["explicit_headline_matches"] = cited_ids(audit.get("facts", []), result.final_markdown)
     result.tool_calls_log = result.context.tool_calls
     result.total_tokens = result.context.total_tokens
     result.models_used = _unique_text_items(result.context.models_used)

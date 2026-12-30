@@ -19,13 +19,14 @@ import logging
 import signal
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.config import get_config
-from src.services.news_event_sentinel import NewsEventSentinel
+from src.services.news_event_sentinel import NewsEventSentinel, _is_in_active_windows
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,16 @@ def _handle_stop(signum: int, _frame: Any) -> None:
 def _interval_seconds(config: Any) -> int:
     minutes = int(getattr(config, "news_event_sentinel_interval_minutes", 30) or 30)
     return max(5, min(minutes, 120)) * 60
+
+
+def _next_sleep(interval: int, windows: str, now: datetime) -> float:
+    """Wake on the first active minute instead of oversleeping the morning selection."""
+    start = now.replace(second=0, microsecond=0)
+    for minute in range(1, interval // 60 + 1):
+        candidate = start + timedelta(minutes=minute)
+        if _is_in_active_windows(candidate, windows):
+            return (candidate - now).total_seconds()
+    return interval
 
 
 def run(
@@ -69,7 +80,11 @@ def run(
         iterations += 1
         if once or (max_iterations is not None and iterations >= max_iterations):
             break
-        sleep(interval)
+        if status == "skipped_inactive_window":
+            windows = getattr(config, "news_event_sentinel_active_windows", "08:00-02:30")
+            sleep(_next_sleep(interval, windows, datetime.now()))
+        else:
+            sleep(interval)
     return 0
 
 

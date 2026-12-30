@@ -32,6 +32,8 @@ def list_news_signals(
     horizon: str = Query("", description="short | medium | long"),
     status: str = Query("", description="active | suppressed | pending"),
     limit: int = Query(120, ge=1, le=500),
+    timeline: bool = Query(False, description="按发布时间返回精简列表"),
+    offset: int = Query(0, ge=0),
 ) -> dict:
     try:
         return NewsSignalService().list_cards(
@@ -41,6 +43,8 @@ def list_news_signals(
             horizon=horizon,
             status=status,
             limit=limit,
+            timeline=timeline,
+            offset=offset,
         )
     except Exception as exc:
         logger.error("查询新闻信号卡片失败: %s", exc, exc_info=True)
@@ -231,11 +235,25 @@ def get_news_signal_graph(
 
 
 @router.get("/{card_id}", summary="Get one news signal card")
-def get_news_signal(card_id: str) -> dict:
+def get_news_signal(card_id: str, context: bool = False) -> dict:
     try:
-        card = NewsSignalService().get_card(card_id)
+        service = NewsSignalService()
+        card = service.get_card(card_id)
         if not card:
             raise HTTPException(status_code=404, detail={"error": "not_found", "message": f"news signal card not found: {card_id}"})
+        if context:
+            try:
+                from src.services.news_story_evidence import card_step, reader_sources
+
+                sources = reader_sources(card)
+                if card.get("raw_episodes") and not sources:
+                    card["source_mismatch"] = True
+                card["raw_episodes"] = sources
+                card["reported_step"] = card_step(card)
+                card["story_context"] = service.story_context(card)
+            except Exception:
+                logger.warning("消息脉络查询失败", exc_info=True)
+                card["story_context"] = None
         return card
     except HTTPException:
         raise

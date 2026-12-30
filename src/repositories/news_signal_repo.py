@@ -4,10 +4,10 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Any, Dict, Iterable, List, Optional
 
-from sqlalchemy import delete, desc, func, or_, select
+from sqlalchemy import case, delete, desc, func, or_, select
 
 from src.storage import (
     DatabaseManager,
@@ -19,6 +19,8 @@ from src.storage import (
     NewsSignalSeedLink,
     RawNewsEpisode,
     SelectionSeedPoolEvaluation,
+    SelectionSeedPoolItem,
+    SelectionSeedPoolSnapshot,
 )
 
 
@@ -233,6 +235,48 @@ class NewsSignalRepository:
 
         return self.db._run_write_transaction("news_signal.upsert_cards", _write)
 
+    def decision_cards(self, codes: Iterable[str], cutoff: datetime, days: int) -> List[Dict[str, Any]]:
+        """Filter by visibility and symbol before limiting. No reader graph or future revisions."""
+        from src.services.news_story_evidence import reader_sources
+
+        card, raw = NewsSignalCard, RawNewsEpisode
+        start = cutoff - timedelta(days=days)
+        matches = [card.company_impacts_json.contains(code, autoescape=True) for code in set(codes)]
+        if not matches:
+            return []
+        query = select(card).where(
+            card.status == "active", card.signal_date <= cutoff.date(),
+            card.created_at <= cutoff, card.updated_at <= cutoff,
+            card.valid_from <= cutoff, card.valid_until >= cutoff,
+            or_(*matches),
+        ).order_by(card.valid_from.desc(), card.id.desc())
+        with self.db.get_session() as session:
+            cards = [self.card_to_dict(row) for row in session.scalars(query)]
+            ids = list({key for item in cards for key in item["raw_episode_ids"]})
+            sources = {}
+            for i in range(0, len(ids), 500):
+                visible = select(raw).where(
+                    raw.episode_id.in_(ids[i:i + 500]), raw.published_at.between(start, cutoff),
+                    raw.ingested_at <= cutoff, raw.created_at <= cutoff, raw.updated_at <= cutoff,
+                )
+                sources.update((r.episode_id, self.raw_episode_to_dict(r)) for r in session.scalars(visible))
+            counts = self._feedback_counts(session, [item["card_id"] for item in cards], cutoff=cutoff)
+        result = []
+        for item in cards:
+            # Match the original cluster BEFORE filtering by time. A single surviving
+            # unrelated article cannot stand in for the hidden primary source.
+            item["raw_episodes"] = [sources.get(k, {}) for k in item["raw_episode_ids"]]
+            available = [r for r in reader_sources(item) if r]
+            if not available:
+                continue
+            latest = max(available, key=lambda r: r["published_at"])
+            item["raw_episodes"] = [latest]
+            item["published_at"] = latest["published_at"]
+            item["raw_episode_ids"] = [latest["episode_id"]]
+            item["adjusted_signal_score"] = _adjusted_score(item["signal_score"], counts.get(item["card_id"], {}))
+            result.append(item)
+        return result
+
     def list_cards(
         self,
         *,
@@ -242,6 +286,8 @@ class NewsSignalRepository:
         horizon: str = "",
         status: str = "",
         limit: int = 100,
+        timeline: bool = False,
+        offset: int = 0,
     ) -> List[Dict[str, Any]]:
         target_date = _coerce_date(signal_date)
         layer_text = str(signal_layer or "").strip()
@@ -266,6 +312,31 @@ class NewsSignalRepository:
                     (NewsSignalCard.primary_industries_json.like(like))
                     | (NewsSignalCard.secondary_industries_json.like(like))
                 )
+            if timeline:
+                # Do not sort the reader by signals used internally by the committee.
+                card = NewsSignalCard
+                published = (
+                    select(func.coalesce(
+                        func.max(case((
+                            (RawNewsEpisode.title != "") & card.summary_short.contains(RawNewsEpisode.title),
+                            RawNewsEpisode.published_at,
+                        ))),
+                        func.max(RawNewsEpisode.published_at),
+                    ))
+                    .join(NewsExtractedEvent, NewsExtractedEvent.raw_episode_id == RawNewsEpisode.episode_id)
+                    .where(NewsExtractedEvent.card_id == card.card_id)
+                    .correlate(card).scalar_subquery()
+                ).label("published_at")
+                feed = stmt.with_only_columns(
+                    card.card_id, card.signal_date, card.signal_layer, card.summary_short, published
+                ).order_by(card.signal_date.desc(), published.desc().nulls_last(), card.id.desc())
+                return [
+                    {"card_id": key, "signal_date": _iso(day), "signal_layer": layer,
+                     "summary_short": summary, "published_at": _iso(stamp)}
+                    for key, day, layer, summary, stamp in session.execute(
+                        feed.offset(offset).limit(capped_limit + 1)
+                    )
+                ]
             rows = session.execute(
                 stmt.order_by(desc(NewsSignalCard.signal_date), desc(NewsSignalCard.signal_score), desc(NewsSignalCard.updated_at))
                 .limit(capped_limit)
@@ -288,6 +359,28 @@ class NewsSignalRepository:
             ),
             reverse=True,
         )
+
+    def story_candidates(self, key: str, stamp: datetime, terms: List[str]) -> List[Dict[str, Any]]:
+        """Bound the reader search on both sides of the selected publication."""
+        if not terms:
+            return []
+        card, event, raw = NewsSignalCard, NewsExtractedEvent, RawNewsEpisode
+        query = (
+            select(card.card_id, card.summary_short, raw.published_at, raw.source, raw.title, raw.summary, raw.content)
+            .select_from(card).join(event, event.card_id == card.card_id)
+            .join(raw, raw.episode_id == event.raw_episode_id)
+            .where(card.status == "active", card.card_id != key,
+                   raw.published_at.between(stamp - timedelta(days=14), stamp + timedelta(days=14)),
+                   or_(*(card.summary_short.contains(term, autoescape=True) for term in terms)))
+        )
+        with self.db.get_session() as session:
+            rows = []
+            for condition, order in ((raw.published_at < stamp, raw.published_at.desc()),
+                                     (raw.published_at >= stamp, raw.published_at.asc())):
+                rows.extend(dict(row) for row in session.execute(
+                    query.where(condition).order_by(order, card.card_id).limit(80)
+                ).mappings())
+            return rows
 
     def get_card(self, card_id: str) -> Optional[Dict[str, Any]]:
         key = str(card_id or "").strip()
@@ -413,6 +506,48 @@ class NewsSignalRepository:
 
         return self.db._run_write_transaction("news_signal.save_seed_link", _write)
 
+    def link_preexisting_mentions(self, as_of: date) -> int:
+        """Audit co-occurrence, never infer a selection decision or historical score."""
+        from src.services.news_event_foundation import normalize_code
+
+        def _write(session):
+            seeds = {}
+            for item_id, code, stamp in session.execute(
+                select(SelectionSeedPoolItem.id, SelectionSeedPoolItem.code, SelectionSeedPoolSnapshot.generated_at)
+                .join(SelectionSeedPoolSnapshot, SelectionSeedPoolSnapshot.id == SelectionSeedPoolItem.snapshot_id)
+                .where(SelectionSeedPoolSnapshot.generated_at < datetime.combine(as_of + timedelta(days=1), time.min))
+            ):
+                seeds.setdefault((stamp.date(), normalize_code(code)), []).append((stamp, item_id))
+            if not seeds:
+                return 0
+            existing = set(session.execute(select(NewsSignalSeedLink.card_id, NewsSignalSeedLink.seed_item_id)).all())
+            count = 0
+            for card_id, day, created, published, ingested, stocks in session.execute(
+                select(NewsSignalCard.card_id, NewsSignalCard.signal_date, NewsSignalCard.created_at,
+                       RawNewsEpisode.published_at, RawNewsEpisode.ingested_at, RawNewsEpisode.stocks_json)
+                .join(NewsExtractedEvent, NewsExtractedEvent.card_id == NewsSignalCard.card_id)
+                .join(RawNewsEpisode, RawNewsEpisode.episode_id == NewsExtractedEvent.raw_episode_id)
+                .where(NewsSignalCard.signal_date.in_({key[0] for key in seeds}))
+            ):
+                if not all((created, published, ingested)) or published.date() != day:
+                    continue
+                for stock in _json_loads(stocks, []) or []:
+                    if not isinstance(stock, dict):
+                        continue
+                    code = normalize_code(stock.get("code") or stock.get("symbol") or stock.get("ts_code"))
+                    if not code:
+                        continue
+                    for stamp, item_id in seeds.get((day, code), ()):
+                        if max(created, published, ingested) >= stamp or (card_id, item_id) in existing:
+                            continue
+                        session.add(NewsSignalSeedLink(card_id=card_id, seed_item_id=item_id,
+                                                      source_desk="audit", gate_result="prior_mention_only"))
+                        existing.add((card_id, item_id))
+                        count += 1
+            return count
+
+        return self.db._run_write_transaction("news_signal.audit_mentions", _write)
+
     def refresh_outcomes_from_seed_evaluations(self) -> Dict[str, Any]:
         """Refresh news signal outcome projection from existing seed-pool evaluations."""
 
@@ -420,6 +555,7 @@ class NewsSignalRepository:
             rows = session.execute(
                 select(NewsSignalSeedLink, SelectionSeedPoolEvaluation)
                 .join(SelectionSeedPoolEvaluation, NewsSignalSeedLink.seed_item_id == SelectionSeedPoolEvaluation.item_id)
+                .where(NewsSignalSeedLink.gate_result != "prior_mention_only")
             ).all()
             updated = 0
             for link, evaluation in rows:
@@ -740,12 +876,23 @@ class NewsSignalRepository:
         return self.db._run_write_transaction("news_signal.merge_same_event_cluster", _write)
 
     def replace_edges_for_cards(self, card_ids: Iterable[str], edges: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
-        keys = sorted({str(card_id or "").strip() for card_id in card_ids if str(card_id or "").strip()})
-        payloads = [item for item in edges if item.get("source_card_id") and item.get("target_id") and item.get("edge_type")]
+        scope = {str(card_id or "").strip() for card_id in card_ids if str(card_id or "").strip()}
+        # Active-only and unfiltered Top-N queries can return different cards.
+        # Every outgoing edge must belong to the replacement scope.
+        unique = {}
+        for item in edges:
+            if not all(item.get(k) for k in ("source_card_id", "target_id", "edge_type", "edge_id")):
+                continue
+            scope.add(item["source_card_id"])
+            unique[item["edge_id"]] = item
+        keys = sorted(scope)
         if not keys:
             return {"cards": 0, "edges_upserted": 0}
 
         def _write(session):
+            if session.get_bind().dialect.name == "postgresql":
+                # The sentinel and a manual rebuild may replace overlapping sets.
+                session.execute(select(func.pg_advisory_xact_lock(func.hashtext("news_signal_edges"))))
             session.execute(
                 delete(NewsSignalEdge).where(
                     (NewsSignalEdge.source_card_id.in_(keys))
@@ -753,7 +900,7 @@ class NewsSignalRepository:
                 )
             )
             rows: List[NewsSignalEdge] = []
-            for item in payloads:
+            for item in unique.values():
                 row = NewsSignalEdge(edge_id=str(item.get("edge_id") or ""))
                 self._assign_edge(row, item)
                 session.add(row)
@@ -1120,12 +1267,12 @@ class NewsSignalRepository:
         row.updated_at = datetime.now()
 
     @staticmethod
-    def _feedback_counts(session, card_ids: List[str]) -> Dict[str, Dict[str, int]]:
+    def _feedback_counts(session, card_ids: List[str], *, cutoff: Optional[datetime] = None) -> Dict[str, Dict[str, int]]:
         if not card_ids:
             return {}
         rows = session.execute(
             select(NewsSignalFeedback.card_id, NewsSignalFeedback.feedback_type, func.count(NewsSignalFeedback.id))
-            .where(NewsSignalFeedback.card_id.in_(card_ids))
+            .where(NewsSignalFeedback.card_id.in_(card_ids), NewsSignalFeedback.created_at <= cutoff if cutoff else True)
             .group_by(NewsSignalFeedback.card_id, NewsSignalFeedback.feedback_type)
         ).all()
         counts: Dict[str, Dict[str, int]] = {}

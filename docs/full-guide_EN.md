@@ -782,7 +782,11 @@ The research workspace keeps `/agent-trace` and existing session links. Selectin
 
 The verdict shows the action allowed by risk controls when available, separately from the original judgment and execution plan. Open the full report or select an evidence row to inspect the corresponding step. Session IDs, tool calls and token counts are in the observability tab. Check sources and diagnostics when a candidate pool is incomplete or uses fallback data. Scores only rank candidates within that pool.
 
-News Signals uses the Shanghai calendar date. Select a headline to read the summary, industry impact and sources. Expand event paths, related signals and daily diagnostics as needed. Rebuilding cards and syncing the graph are under Data Maintenance. Switching headlines reloads only the detail and graph.
+**Decision-time evidence**. A-share selection and single-stock analysis read active, unexpired reports published and ingested in the last seven days as of the Shanghai decision time. Date-only historical cutoffs end at local midnight before the next day. Use an explicit timestamp for intraday replay. Later revisions are excluded when earlier versions cannot be reconstructed. The standalone sentinel wakes when its active window opens.
+
+Positive news must pass existing gates and can only supplement existing candidates. Review material and counter-evidence cannot create candidates. Desk and deep-dive inputs and single-stock analysis include reported stages, hypothetical paths and verification questions. Denials and cancellations stop projections. See `news_audit` for deep dives and `local_news_evidence` for single-stock prefetch. The `explicit_headline_matches` field records verbatim matches of at least six characters, not inferred model adoption or impact.
+
+News Signals lists stories newest first in Shanghai time. Choose a date or category and open a headline for the text, source and feedback. High association confidence requires a CLS stock tag and a matching name or code in the story. Name-only matches are medium. Topic mentions alone imply no beneficiary. These labels measure neither truth nor price direction. With `context=true`, details show up to four related stories within 14 days either side of publication, with shared terms and back navigation. Source-backed milestones can link different stages for the same subject without asserting a single transaction. Merged stories use matching originals. Company-only matches and hypothetical transmission paths are collapsed separately. Denials and cancellations prompt a review instead of showing a projection. These links do not establish causation or affect stock selection. The list API supports `timeline=true`, `offset` and `has_more`. Existing ranking, stock selection and maintenance APIs remain available.
 
 Signal Preview displays the latest daily bar’s close and date, not a live quote. Expand the breakdown below the chart for score components and sources. Failed scans appear at the top. The candidate pool prioritizes the list and warnings; select a stock for evidence or open diagnostics for run details.
 
@@ -978,6 +982,8 @@ The worker evaluates archived selection and single-stock decisions over 7 and 30
 For web single-stock traces without a selection report, reviews use the archived risk gate action. Entry, position and risk reviews require a completed report, passing or repaired quality, a matching symbol and a recognized action. No trade direction is inferred from Q&A or fallback text.
 
 ### Evaluation Metrics
+
+Enable both `BACKTEST_ENABLED` and `NEWS_SIGNAL_OUTCOME_SETTLEMENT_ENABLED` to include offline news settlement in the post-close worker. The `news` checkpoint tracks progress. Run `python scripts/analyze_news_outcomes.py` to summarize company signals observable before entry. Earlier mentions are audited separately from evidence used by the selection process. No selection weights change.
 
 | Metric | Description |
 |--------|-------------|

@@ -32,6 +32,7 @@ from src.agent.report_presentation import (
     planning_report_quality_issues as _present_planning_report_quality_issues,
 )
 from src.agent.stock_selection import run_stock_selection_pipeline, should_run_stock_selection
+from src.services.news_decision import NEWS_GUIDANCE, cited_ids, stock_news
 from src.agent.theme_momentum import build_single_stock_theme_profile
 from src.agent.tools.registry import ToolRegistry
 from src.schemas.agent_context import AgentUserContext
@@ -863,6 +864,9 @@ class AgentExecutor:
             if debate.success:
                 final_content = f"{final_content.rstrip()}\n\n{format_debate_appendix(debate)}".rstrip()
                 debate.debug_outputs["final_report_with_debate"] = final_content
+        for call in loop_result.tool_calls_log or []:
+            if call.get("tool") == "local_news_evidence" and call.get("prefetch"):
+                call["explicit_headline_matches"] = cited_ids(call["result_json"]["facts"], final_content)
         model_str = loop_result.model
 
         if parse_dashboard and loop_result.success:
@@ -1047,6 +1051,9 @@ class AgentExecutor:
                 parts.append(f"\n[系统已获取的筹码分布]\n{json.dumps(context['chip_distribution'], ensure_ascii=False)}")
             if context.get("news_context"):
                 parts.append(f"\n[系统已获取的新闻与舆情情报]\n{context['news_context']}")
+            if prefetch_context and prefetch_context.get("news_context"):
+                parts.append("\n[本股已入库消息，按发布时间排列]\n" + NEWS_GUIDANCE + "\n"
+                             + json.dumps(prefetch_context["news_context"], ensure_ascii=False))
             if prefetch_context and prefetch_context.get("symbol_regime_probability"):
                 parts.append(
                     "\n[系统已获取的单股 Regime 概率证据]\n"
@@ -1079,6 +1086,21 @@ class AgentExecutor:
         if not symbol:
             return {}
         prefetch_context: Dict[str, Any] = {"tool_calls_log": []}
+
+        if _should_prefetch_single_symbol_theme(context, symbol):
+            code = _normalize_prefetch_symbol(symbol)
+            started = time.time()
+            news = stock_news([code], (context or {}).get("as_of"))
+            facts = news["items_by_code"].get(code, [])
+            if facts or news["status"] == "unavailable":
+                payload = {"as_of": news.get("as_of"), "status": news["status"], "facts": facts}
+                prefetch_context["news_context"] = payload
+                prefetch_context["tool_calls_log"].append({
+                    "step": 0, "tool": "local_news_evidence", "arguments": {"stock_code": code},
+                    "success": news["status"] == "ok", "prefetch": True, "result_json": payload,
+                    "result_preview": json.dumps(payload, ensure_ascii=False)[:1200],
+                    "duration": round(time.time() - started, 3), "selection_stage": False,
+                })
 
         if self.tool_registry.get("get_symbol_regime_probability") is not None:
             arguments = {"stock_code": symbol, "market": "cn", "lookback_days": 900, "windows": [7, 30, 60, 90]}

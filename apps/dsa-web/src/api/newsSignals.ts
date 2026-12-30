@@ -82,6 +82,7 @@ export type NewsExtractedEvent = {
 };
 
 export type NewsSignalCard = {
+  publishedAt?: string;
   id?: number;
   cardId: string;
   signalDate?: string;
@@ -117,6 +118,17 @@ export type NewsSignalCard = {
   feedbackCounts?: Record<string, number>;
   rawEpisodes?: RawNewsEpisode[];
   extractedEvents?: NewsExtractedEvent[];
+  sourceMismatch?: boolean;
+  reportedStep?: { topic: string; label: string; question: string; hypothesis?: string } | null;
+  storyContext?: Array<{
+    cardId: string;
+    headline: string;
+    publishedAt: string;
+    kind: 'company' | 'theme';
+    shared: string[];
+    relatedTopic?: string | null;
+    stage?: string | null;
+  }> | null;
 };
 
 export type NewsSignalSummary = {
@@ -130,6 +142,7 @@ export type NewsSignalSummary = {
 };
 
 export type NewsSignalListResponse = {
+  hasMore?: boolean;
   schemaVersion?: string;
   total?: number;
   items: NewsSignalCard[];
@@ -255,6 +268,8 @@ export type NewsSignalGraph = {
 };
 
 export type NewsSignalFilters = {
+  timeline?: boolean;
+  offset?: number;
   signalDate?: string;
   signalLayer?: string;
   industry?: string;
@@ -273,11 +288,14 @@ export const newsSignalsApi = {
         horizon: filters.horizon || undefined,
         status: filters.status || undefined,
         limit: filters.limit ?? 120,
+        timeline: filters.timeline || undefined,
+        offset: filters.offset || undefined,
       },
     });
     const data = toCamelCase<NewsSignalListResponse>(response.data);
     return {
       schemaVersion: data.schemaVersion,
+      hasMore: data.hasMore,
       total: data.total ?? 0,
       items: data.items ?? [],
       summary: data.summary ?? {},
@@ -285,7 +303,7 @@ export const newsSignalsApi = {
   },
 
   get: async (cardId: string): Promise<NewsSignalCard> => {
-    const response = await apiClient.get<Record<string, unknown>>(`/api/v1/news-signals/${encodeURIComponent(cardId)}`);
+    const response = await apiClient.get<Record<string, unknown>>(`/api/v1/news-signals/${encodeURIComponent(cardId)}`, { params: { context: true } });
     return toCamelCase<NewsSignalCard>(response.data);
   },
 

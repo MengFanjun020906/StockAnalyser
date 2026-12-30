@@ -3,249 +3,140 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import NewsSignalsPage from '../NewsSignalsPage';
 
 const mocks = vi.hoisted(() => ({
-  list: vi.fn(),
-  metrics: vi.fn(),
-  get: vi.fn(),
-  graph: vi.fn(),
-  rebuild: vi.fn(),
-  graphSync: vi.fn(),
-  feedback: vi.fn(),
+  list: vi.fn(), get: vi.fn(), feedback: vi.fn(), graph: vi.fn(), metrics: vi.fn(),
 }));
+vi.mock('../../api/newsSignals', () => ({ newsSignalsApi: mocks }));
 
-vi.mock('../../api/newsSignals', () => ({
-  newsSignalsApi: {
-    list: mocks.list,
-    metrics: mocks.metrics,
-    get: mocks.get,
-    graph: mocks.graph,
-    rebuild: mocks.rebuild,
-    graphSync: mocks.graphSync,
-    feedback: mocks.feedback,
-  },
-}));
+const row = { cardId: 'one', summaryShort: '【甲公司公告】摘要', publishedAt: '2026-12-23T02:05:00Z', signalScore: 91 };
+const second = { cardId: 'two', summaryShort: '【央行开展逆回购】维护流动性合理充裕。' };
+const detail = {
+  ...row,
+  rawEpisodes: [{ source: 'cls_telegraph', content: '【甲公司公告】甲公司签署采购合同，交付时间尚未确定。',
+    stocks: [{ name: '甲公司', code: '600001' }, { name: '乙公司', code: '600002' }],
+    url: 'https://example.org/news' }],
+  transmissionPaths: [{ conclusion: '对实时快讯形成中强催化。', eventScore: 72.5 }],
+  extractedEvents: [{ verificationStatus: 'source_verified' }],
+  companyImpacts: [{ name: '乙公司', direction: 'benefit' }],
+};
 
-describe('NewsSignalsPage', () => {
+describe('消息时间线', () => {
   beforeEach(() => {
-    mocks.list.mockReset();
-    mocks.metrics.mockReset();
-    mocks.get.mockReset();
-    mocks.graph.mockReset();
-    mocks.rebuild.mockReset();
-    mocks.graphSync.mockReset();
-    mocks.feedback.mockReset();
-    mocks.list.mockResolvedValue(makeListResponse());
-    mocks.metrics.mockResolvedValue({
-      totalCards: 1,
-      activeCards: 1,
-      suppressedCards: 0,
-      graphSyncCounts: { pending: 1 },
-      feedbackCounts: {},
-    });
-    mocks.get.mockResolvedValue(makeListResponse().items[0]);
-    mocks.graph.mockResolvedValue({
-      centerCardId: 'card:test',
-      nodes: [
-        { id: 'card:test', type: 'card', label: '央行开展逆回购操作' },
-        {
-          id: 'card:xueqiu:419faede45061977d632dd49',
-          type: 'card',
-          label: '机器人核心零部件涨价，产业链订单等待验证',
-          signalDate: '2026-07-03',
-          transmissionPaths: [
-            {
-              eventCategory: '价格/供需',
-              mechanism: '核心零部件涨价传导',
-              conclusion: '需要订单与利润率继续验证',
-            },
-          ],
-        },
-      ],
-      edges: [
-        {
-          edgeId: 'edge:test',
-          sourceCardId: 'card:test',
-          targetType: 'macro_theme',
-          targetId: 'macro_theme:国内流动性',
-          edgeClass: 'typed_relation',
-          edgeType: 'affects_macro_theme',
-          weight: 0.82,
-          edgeQuality: 91,
-          qualityGrade: 'high',
-          qualityFlags: [],
-          method: 'rule',
-          rationale: '新闻卡片主主题指向国内流动性。',
-        },
-        {
-          edgeId: 'edge:related-card',
-          sourceCardId: 'card:test',
-          targetCardId: 'card:xueqiu:419faede45061977d632dd49',
-          targetType: 'card',
-          targetId: 'card:xueqiu:419faede45061977d632dd49',
-          targetLabel: '机器人核心零部件涨价，产业链订单等待验证',
-          targetSignalDate: '2026-07-03',
-          targetTransmissionPaths: [
-            {
-              eventCategory: '价格/供需',
-              mechanism: '核心零部件涨价传导',
-              conclusion: '需要订单与利润率继续验证',
-            },
-          ],
-          edgeClass: 'event_clue',
-          edgeType: 'same_theme',
-          weight: 0.74,
-          edgeQuality: 72,
-          qualityGrade: 'medium',
-          qualityFlags: [],
-          method: 'rule',
-          rationale: '两条新闻处于同一产业主题，仍需核验是否为同一事件。',
-        },
-      ],
-      summary: { edgeCount: 2 },
-    });
-    mocks.rebuild.mockResolvedValue({
-      status: 'ok',
-      rawEpisodesUpserted: 2,
-      cardsUpserted: 1,
-    });
-    mocks.graphSync.mockResolvedValue({
-      status: 'ok',
-      synced: 1,
-      failed: 0,
-    });
+    vi.resetAllMocks();
+    mocks.list.mockResolvedValue({ items: [row, second] });
+    mocks.get.mockImplementation(async id => id === 'one' ? detail : second);
   });
 
-  it('changes the selected story without reloading the feed or metrics', async () => {
-    const feed = makeListResponse();
-    const next = { ...feed.items[0], cardId: 'second', summaryShort: '【第二条消息】正文内容' };
-    mocks.list.mockResolvedValue({ ...feed, items: [...feed.items, next] });
-    mocks.get.mockResolvedValueOnce(feed.items[0]).mockResolvedValueOnce(next);
+  it('只按需读取原文，移除推测、重复标题和技术评分', async () => {
     render(<NewsSignalsPage />);
-    await screen.findByRole('heading', { name: '央行开展逆回购操作' });
-    fireEvent.click(screen.getByRole('button', { name: /第二条消息/ }));
-    expect(await screen.findByText('正文内容')).toBeInTheDocument();
+    const button = await screen.findByRole('button', { name: /甲公司公告/ });
+    expect(button).toHaveTextContent('10:05');
+    expect(mocks.get).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(await screen.findByText('甲公司签署采购合同，交付时间尚未确定。')).toBeInTheDocument();
+    expect(screen.getByText('600001')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '财联社电报' })).toHaveAttribute('href', 'https://example.org/news');
+    expect(screen.queryByText(/乙公司|600002|分数|91|中强催化|source_verified|信号分|数据维护|传导路径/)).toBeNull();
+    expect(mocks.graph).not.toHaveBeenCalled();
+    expect(mocks.metrics).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /央行开展/ }));
+    expect(await screen.findByText('维护流动性合理充裕。')).toBeInTheDocument();
+    expect(screen.queryByText('文中提及')).toBeNull();
     expect(mocks.list).toHaveBeenCalledTimes(1);
-    expect(mocks.metrics).toHaveBeenCalledTimes(1);
-    expect(screen.getByText('当日数据质量与反馈').closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(screen.getByRole('button', { name: /央行开展/ }));
+    expect(screen.queryByText('维护流动性合理充裕。')).toBeNull();
   });
 
-  it('keeps the story readable when the graph fails', async () => {
-    mocks.graph.mockRejectedValue(new Error('graph unavailable'));
+  it('按原文和来源区分关联，不把规则分当作概率', async () => {
+    mocks.get.mockResolvedValue({ ...detail,
+      rawEpisodes: [{ source: 'cls_telegraph', content: '益方生物与甲公司签订合作协议，首付款为600002元。',
+        stocks: [{ name: '益方生物-U', code: '688382.SH' }, { name: '乙公司', code: '600002' }] }],
+      companyImpacts: [
+        { name: '益方生物-U', symbol: '688382', mappingStatus: 'mapped' },
+        { name: '甲公司', symbol: '600001', mappingStatus: 'mapped', confidence: 0.9 },
+        { name: '乙公司', symbol: '600002', mappingStatus: 'mapped' },
+      ],
+    });
     render(<NewsSignalsPage />);
-    expect(await screen.findByRole('heading', { name: '央行开展逆回购操作' })).toBeInTheDocument();
-    expect(screen.getByText('关联图谱暂不可用')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
+    fireEvent.click(await screen.findByText('甲公司公告'));
+    const section = await screen.findByRole('region', { name: '关联依据' });
+    expect(section).toHaveTextContent(/关联置信度 · 高.*益方生物-U.*关联置信度 · 中.*甲公司/);
+    expect(section).not.toHaveTextContent(/乙公司|90%|0.9/);
+    expect(screen.getAllByText('688382')).toHaveLength(1);
   });
 
-  it('rebuilds cards without Graphiti sync and exposes a separate graph sync button', async () => {
+  it('主题不推导个股，摘要不冒充原文', async () => {
+    mocks.get.mockResolvedValue({ ...detail, primaryIndustries: ['光伏', '实时快讯', '煤炭'],
+      rawEpisodes: [{ source: 'news_theme_daily', summary: '光伏行业协会召开会议', content: '关键词：甲公司', stocks: [{ name: '甲公司', code: '600001' }] }] });
     render(<NewsSignalsPage />);
+    fireEvent.click(await screen.findByText('甲公司公告'));
+    expect(await screen.findByText('涉及主题 · 光伏')).toBeInTheDocument();
+    expect(screen.getByText(/个股关联待确认/)).toBeInTheDocument();
+    expect(screen.queryByText('600001')).toBeNull();
+  });
 
-    expect(await screen.findByText('消息面')).toBeInTheDocument();
-    fireEvent.click(screen.getByText('数据维护'));
+  it('按时间串联前后消息，可读关联原文、返回，并分开显示待验证的传导路径', async () => {
+    const first = { ...detail,
+      rawEpisodes: [{ content: '甲公司收到订单', publishedAt: '2026-12-23T09:30:00' }],
+      reportedStep: { topic: '订单履约', label: '合同与订单', question: '是否验收？', hypothesis: '中标或签约 → 排产交付 → 验收 → 收入和回款' },
+      storyContext: [
+        { cardId: 'later', headline: '甲公司完成交付', relatedTopic: '订单履约', stage: '交付验收', publishedAt: '2026-12-24T11:00:00', kind: 'company', shared: ['甲公司'] },
+        { cardId: 'prior', headline: '甲公司入围订单', publishedAt: '2026-12-22T11:00:00', kind: 'company', shared: ['甲公司', '订单'] },
+        { cardId: 'other', headline: '甲公司股东变更', publishedAt: '2026-12-21T11:00:00', kind: 'company', shared: ['甲公司'] },
+      ] };
+    mocks.get.mockImplementation(async id => id === 'one' ? first : { cardId: id, rawEpisodes: [{ content: '中标候选名单公布' }] });
+    render(<NewsSignalsPage />);
+    fireEvent.click(await screen.findByText('甲公司公告'));
+    const section = await screen.findByRole('region', { name: '消息脉络' });
+    expect(section).toHaveTextContent(/甲公司入围.*当前消息.*交付验收.*甲公司完成交付/);
+    fireEvent.click(screen.getByText(/可能的传导路径/));
+    expect(screen.getByText(/排产交付/)).toBeVisible();
+    expect(screen.getByText(/是否验收/)).toBeVisible();
+    expect(screen.getByText('甲公司股东变更')).not.toBeVisible();
+    fireEvent.click(screen.getByText('甲公司入围订单'));
+    expect(await screen.findByText('中标候选名单公布')).toBeInTheDocument();
+    fireEvent.click(screen.getByText(/返回上一条/));
+    expect(await screen.findByText('甲公司收到订单')).toBeInTheDocument();
+    expect(mocks.list).toHaveBeenCalledTimes(1);
+  });
 
-    fireEvent.click(screen.getByRole('button', { name: '重建卡片' }));
-    await waitFor(() => {
-      expect(mocks.rebuild).toHaveBeenCalledWith(
-        expect.objectContaining({
-          syncGraphiti: false,
-        }),
-      );
-    });
+  it('澄清消息不继续推演，提示重新核对', async () => {
+    mocks.get.mockResolvedValue({ ...detail,
+      reportedStep: { topic: '订单履约', label: '澄清或尚未确认', question: '合同是否存在？' } });
+    render(<NewsSignalsPage />);
+    fireEvent.click(await screen.findByText('甲公司公告'));
+    fireEvent.click(await screen.findByText(/原有判断需复核/));
+    expect(screen.getByText(/合同是否存在/)).toBeVisible();
+    expect(screen.queryByText(/排产交付/)).toBeNull();
+  });
 
-    fireEvent.click(screen.getByRole('button', { name: '同步图谱' }));
-    await waitFor(() => {
-      expect(mocks.graphSync).toHaveBeenCalledWith({
-        signalDate: expect.any(String),
-        limit: 100,
-        includeSemanticEdges: false,
-      });
-    });
-    expect(await screen.findByText(/图谱同步 ok/)).toBeInTheDocument();
-    expect((await screen.findAllByText('事件线索')).length).toBeGreaterThan(0);
-    expect(await screen.findByText('机器人核心零部件涨价，产业链订单等待验证')).toBeInTheDocument();
-    expect(await screen.findByText(/核心零部件涨价传导/)).toBeInTheDocument();
-    expect(screen.queryByText('card:xueqiu:419faede45061977d632dd49')).not.toBeInTheDocument();
-    expect(await screen.findByText('强边')).toBeInTheDocument();
-    expect(await screen.findByText(/质量 91/)).toBeInTheDocument();
-    expect(await screen.findByText('事件事实')).toBeInTheDocument();
-    expect(await screen.findByText('source_verified')).toBeInTheDocument();
-    expect((await screen.findAllByText('央行开展逆回购操作，维护流动性合理充裕。')).length).toBeGreaterThan(0);
-    expect(await screen.findByText('事件得分 72.5')).toBeInTheDocument();
-    expect((await screen.findAllByText(/\[政策\/宏观\]/)).length).toBeGreaterThan(0);
-    expect((await screen.findAllByText('入库质量')).length).toBeGreaterThan(0);
-    expect(await screen.findByText('medium')).toBeInTheDocument();
+  it('翻页去重，切换分类从头读取', async () => {
+    mocks.list.mockResolvedValueOnce({ items: [row], hasMore: true });
+    render(<NewsSignalsPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '查看更早的消息' }));
+    await screen.findByText('央行开展逆回购');
+    expect(screen.getAllByText('甲公司公告')).toHaveLength(1);
+    expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 80, timeline: true }));
+    fireEvent.click(screen.getByRole('button', { name: '宏观' }));
+    await waitFor(() => expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ signalLayer: 'macro', offset: 0 })));
+  });
+
+  it('忽略不安全链接，反馈不重新拉取列表', async () => {
+    mocks.get.mockResolvedValue({ ...detail, rawEpisodes: [{ url: 'javascript:alert(1)' }] });
+    render(<NewsSignalsPage />);
+    fireEvent.click(await screen.findByText('甲公司公告'));
+    fireEvent.click(await screen.findByText('有用'));
+    expect(await screen.findByText('已反馈 · 有用')).toBeInTheDocument();
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(mocks.feedback).toHaveBeenCalledWith('one', 'useful');
+    expect(mocks.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('详情失败可重试，不清空列表', async () => {
+    mocks.get.mockRejectedValueOnce(new Error('not available'));
+    render(<NewsSignalsPage />);
+    fireEvent.click(await screen.findByText('甲公司公告'));
+    fireEvent.click(await screen.findByRole('button', { name: '重试' }));
+    await screen.findByText('600001');
+    expect(mocks.list).toHaveBeenCalledTimes(1);
   });
 });
-
-function makeListResponse() {
-  return {
-    total: 1,
-    items: [
-      {
-        cardId: 'card:test',
-        signalDate: '2026-07-04',
-        signalLayer: 'macro',
-        summaryShort: '央行开展逆回购操作',
-        newsTone: 'neutral',
-        marketImpact: 'positive',
-        impactHorizon: 'short',
-        signalScore: 72,
-        adjustedSignalScore: 72,
-        mappingStatus: 'industry_only',
-        status: 'active',
-        primaryIndustries: ['国内流动性'],
-        companyImpacts: [],
-        transmissionPaths: [
-          {
-            source: '国内流动性',
-            target: '银行间资金面',
-            eventCategory: '政策/宏观',
-            eventScore: 72.5,
-            chainSteps: [
-              { label: '政策/宏观', text: '央行开展逆回购操作', score: 22.5 },
-              { label: '传导机制', text: '流动性投放影响风险偏好', score: 18 },
-              { label: '映射落点', text: '产业级线索', score: 14 },
-            ],
-            conclusion: '政策/宏观对国内流动性形成中强催化。',
-          },
-        ],
-        feedbackCounts: {},
-        extractedEvents: [
-          {
-            eventId: 'event:test',
-            rawEpisodeId: 'raw:test',
-            cardId: 'card:test',
-            eventType: '政策/宏观',
-            trigger: '逆回购',
-            subject: '国内流动性',
-            object: '银行间资金面',
-            direction: 'benefit',
-            evidenceSentence: '央行开展逆回购操作，维护流动性合理充裕。',
-            source: 'macro_finance',
-            extractor: 'rule_fallback',
-            confidence: 0.76,
-            verificationStatus: 'source_verified',
-            entityLinks: [{ entityType: 'industry', name: '国内流动性', confidence: 0.72 }],
-          },
-        ],
-        rawEpisodes: [
-          {
-            episodeId: 'raw:test',
-            title: '央行开展逆回购操作',
-            source: 'macro_finance',
-            publishedAt: '2026-07-04T09:05:00',
-            normalizedContent: '央行开展逆回购操作，维护流动性合理充裕。',
-            qualityScore: 68,
-            qualityGrade: 'medium',
-            qualityFlags: ['thin_content'],
-          },
-        ],
-      },
-    ],
-    summary: {
-      total: 1,
-      active: 1,
-      suppressed: 0,
-      layerCounts: { macro: 1 },
-    },
-  };
-}

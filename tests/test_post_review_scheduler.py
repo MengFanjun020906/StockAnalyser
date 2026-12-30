@@ -93,6 +93,21 @@ def test_retries_only_failed_stages_and_refreshes_entry_after_sync(tmp_path, mon
     assert history.call_count == 2 and build.call_count == 5
 
 
+def test_news_enabled_after_close_only_retries_pending_job(tmp_path, monkeypatch):
+    path = tmp_path / "automatic_reviews.json"
+    steps = {name: {"status": "ok"} for name in ("entry", "minute", "verdict", "history", "seed")}
+    write_review_rows(path, [{"session": DAY.isoformat(), "steps": steps, "verdict_version": 2}])
+    monkeypatch.setattr(jobs, "_ready_session", lambda *_: DAY)
+    news = Mock(side_effect=[{"status": "pending"}, {"status": "ok"}])
+    monkeypatch.setattr(jobs, "_news_reviews", news)
+    jobs.run_post_reviews(CONFIG, now=BEFORE_CLOSE, path=path)
+    news.assert_not_called()
+    cfg = SimpleNamespace(news_signal_outcome_settlement_enabled=True)
+    for mins in (0, 10, 30, 90):
+        jobs.run_post_reviews(cfg, now=BEFORE_CLOSE + timedelta(minutes=mins), path=path)
+    assert news.call_count == 2 and read_state(path)["steps"]["news"]["status"] == "ok"
+
+
 def test_upgrade_rebuilds_only_outdated_verdict_once(tmp_path, monkeypatch):
     path = tmp_path / "automatic_reviews.json"
     steps = {name: {"status": "ok"} for name in ("entry", "minute", "verdict", "history", "seed")}

@@ -243,6 +243,53 @@ def test_settlement_computes_adjusted_excess_and_is_idempotent(db, tmp_path):
     assert again["settled"] == 0
 
 
+def test_legacy_event_is_resolved_offline_without_editing_selection_inputs(db, tmp_path):
+    adj_path = tmp_path / "adj.db"
+    _write_adj_db(adj_path, "600519", {DATES[1]: 1.0})
+    with db.get_session() as session:
+        _add_event(session, event_id="legacy", code="600519", trade_date=DATES[0])
+        session.flush()
+        event = session.query(NewsExtractedEvent).one()
+        event.stock_scope, event.trade_date = "unknown", None
+        event.primary_stock_code, event.stock_codes_json = None, "[]"
+        event.entity_links_json = '[{"entity_type":"company","symbol":"600519"}]'
+        _add_bar(session, "600519", DATES[1], open_=10, close=11)
+        session.commit()
+    args = dict(db=db, adj_path=str(adj_path), as_of=DATES[1], horizons=(1, 5),
+                benchmark_bars={DATES[1]: {"open": 100, "close": 101}})
+    assert settle_news_event_outcomes(**args, dry_run=True)["settled"] == 1
+    with db.get_session() as session:
+        assert session.query(NewsSignalOutcome).count() == 0
+    result = settle_news_event_outcomes(**args)
+    assert result["settled"] == 1 and result["unavailable_reasons"] == {"exit_not_reached": 1}
+    assert settle_news_event_outcomes(**args)["skipped_existing"] == 1
+    with db.get_session() as session:
+        event = session.query(NewsExtractedEvent).one()
+        assert event.trade_date is None and event.stock_scope == "unknown"
+        assert session.query(NewsSignalOutcome).count() == 2
+        assert session.query(NewsSignalOutcome).filter_by(horizon="1").one().excess_return_pct == 8.8
+
+
+def test_news_study_excludes_late_revisions_and_deduplicates_before_returns():
+    from datetime import datetime
+    from types import SimpleNamespace
+    from scripts.analyze_news_outcomes import summarize
+
+    stamp = datetime(2024, 1, 2, 16)
+    item = dict(entry_date=DATES[1], horizon="1", stock_code="600519", created_at=stamp,
+                ingested_at=stamp, published_at=stamp, updated_at=stamp, mapping_status="mapped",
+                evidence_grade="confirmed", mapping_confidence=0.8,
+                status="active", company_impacts_json='[{"symbol":"600519.SH","direction":"benefit","confidence":0.8}]')
+    rows = [SimpleNamespace(**item, card_id="first", signal_score=60, excess_return_pct=9),
+            SimpleNamespace(**item, card_id="second", signal_score=80, excess_return_pct=-1),
+            SimpleNamespace(**dict(item, updated_at=datetime(2024, 1, 3, 10)),
+                            card_id="future", signal_score=90, excess_return_pct=20)]
+    result = summarize(rows)
+    assert result["1d_all"]["n"] == 1
+    assert result["1d_benefit70+"]["mean_pct"] == -1
+    assert result["1d_benefit_quality"]["n"] == 1
+
+
 def test_settlement_marks_limit_locked_entry_unavailable(db, tmp_path):
     adj_path = tmp_path / "adj.db"
     _write_adj_db(adj_path, "600519", {day: 1.0 for day in DATES})

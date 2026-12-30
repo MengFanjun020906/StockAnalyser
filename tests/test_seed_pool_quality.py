@@ -300,6 +300,44 @@ class SeedPoolQualityTestCase(unittest.TestCase):
         self.assertEqual(detail["seed_links"][0]["source_desk"], "daily_screener")
         self.assertEqual(detail["seed_links"][0]["gate_result"], "matched_existing_seed")
 
+    def test_full_news_evidence_survives_truncated_preview_without_mutating_payload(self):
+        from types import SimpleNamespace
+        signal = {"signal_type": "news_signal_card", "value": {"card_id": "late-news"}}
+        seeds = [SimpleNamespace(code="600001", trigger_signals=[{}] * 5 + [signal, signal])]
+        payload = {"seed_fact_packets": [{"code": "600001"}], "candidates": []}
+        saved = SeedPoolQualityService().persist_candidate_discovery_snapshot(
+            candidate_discovery=payload, run_id="audit-only", trace_id="trace-audit",
+            seed_date=date(2026, 7, 10), evidence_seeds=seeds,
+        )
+        self.assertEqual(saved["seed_link_count"], 1)
+        self.assertEqual(payload, {"seed_fact_packets": [{"code": "600001"}], "candidates": []})
+
+    def test_prior_mentions_require_ingestion_before_snapshot_and_are_not_adopted(self):
+        from src.storage import NewsExtractedEvent, NewsSignalCard, NewsSignalSeedLink, RawNewsEpisode
+
+        day = date(2026, 7, 10)
+        start = datetime(2026, 7, 10, 9)
+        with self.db.get_session() as session:
+            for key, hour in (("early", 10), ("late", 15)):
+                session.add(RawNewsEpisode(episode_id=key, dedup_key=key, source="test", title=key,
+                                           signal_date=day, published_at=start, ingested_at=start.replace(hour=hour),
+                                           stocks_json='[{"code":"600001.SH"}]'))
+                session.add(NewsExtractedEvent(event_id=key, raw_episode_id=key, card_id=key,
+                                               signal_date=day, event_type="test"))
+                session.add(NewsSignalCard(card_id=key, signal_date=day, summary_short=key, created_at=start))
+            session.commit()
+        SeedPoolQualityService().persist_candidate_discovery_snapshot(
+            candidate_discovery={"seed_fact_packets": [{"code": "600001"}]},
+            run_id="snapshot", trace_id="trace-prior", seed_date=day, generated_at=start.replace(hour=12),
+        )
+        repo = NewsSignalRepository(self.db)
+        self.assertEqual(repo.link_preexisting_mentions(day), 1)
+        self.assertEqual(repo.link_preexisting_mentions(day), 0)
+        with self.db.get_session() as session:
+            link = session.query(NewsSignalSeedLink).one()
+            self.assertEqual((link.card_id, link.gate_result), ("early", "prior_mention_only"))
+            self.assertIsNone(link.signal_score_snapshot)
+
     def test_snapshot_persists_full_seed_fact_packets_beyond_preview(self):
         seed_date = date(2026, 6, 5)
         payload = {

@@ -943,7 +943,11 @@ def test_stock_selection_pipeline_runs_all_stages_with_summaries():
             "exit_warning": {"level": 0, "items": []},
         },
     }
-    with patch("src.agent.stock_selection.score_symbol_composite", return_value=composite_payload):
+    news = {"as_of": "2026-03-03T08:12:00", "status": "ok", "items_by_code": {
+        "600001": [{"card_id": "test-news", "headline": "测试一签署采购订单", "published_at": "2026-03-02T18:00:00"}]
+    }}
+    with patch("src.agent.stock_selection.score_symbol_composite", return_value=composite_payload), \
+            patch("src.agent.stock_selection.stock_news", return_value=news):
         result = run_stock_selection_pipeline(
             task="我现在有5w元，帮我选股",
             agent_user_context=_context(),
@@ -954,6 +958,10 @@ def test_stock_selection_pipeline_runs_all_stages_with_summaries():
         )
 
     assert result.success is True
+    assert any("测试一签署采购订单" in str(call) for call in adapter.call_text.call_args_list)
+    audit = result.final_report_json["single_stock_deep_dive"]["full"]["results"][0]["news_audit"]
+    assert audit["facts"][0]["card_id"] == "test-news"
+    assert audit["explicit_headline_matches"] == []
     assert "选股分析报告" in result.final_markdown
     assert "核心推荐结论" in result.final_markdown
     assert "深挖结果与等待/排除决策" in result.final_markdown

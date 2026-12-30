@@ -21,23 +21,25 @@ import json
 import os
 import sqlite3
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import select, func
 
-from src.backtest.factor_eval.data import load_benchmark_series, normalize_benchmark_code
+from src.backtest.factor_eval.data import default_benchmark_cache_dir, load_benchmark_series, normalize_benchmark_code
 from src.services.news_event_foundation import (
     SCOPE_NO_STOCK,
     TradingCalendar,
     _coerce_date,
+    build_event_foundation_fields,
+    build_raw_foundation_fields,
     load_trading_calendar,
     parse_codes_from_refs,
 )
-from src.storage import DatabaseManager, NewsExtractedEvent, NewsSignalOutcome, StockDaily
+from src.storage import DatabaseManager, NewsExtractedEvent, NewsSignalOutcome, StockDaily, RawNewsEpisode
 
-DATASET_VERSION = "news_event_outcome.v2"
+DATASET_VERSION = "news_event_outcome.v3"
 DEFAULT_BENCHMARK = "000985.CSI"
 STATUS_SETTLED = "settled"
 STATUS_UNAVAILABLE = "unavailable"
@@ -116,7 +118,7 @@ def adj_db_path(value: Optional[str] = None) -> Path:
     return _DEFAULT_ADJ_DB
 
 
-def _load_adj_factors(path: Path, codes: Sequence[str]) -> Dict[str, Dict[date, float]]:
+def _load_adj_factors(path: Path, codes: Sequence[str], start: date, end: date) -> Dict[str, Dict[date, float]]:
     if not codes or not path.exists():
         return {}
     factors: Dict[str, Dict[date, float]] = {}
@@ -128,8 +130,9 @@ def _load_adj_factors(path: Path, codes: Sequence[str]) -> Dict[str, Dict[date, 
         for chunk in _chunks(list(codes), 500):
             placeholders = ",".join("?" for _ in chunk)
             rows = conn.execute(
-                f"SELECT code, date, adj_factor FROM stock_adj_factors WHERE code IN ({placeholders})",
-                tuple(chunk),
+                f"SELECT code, date, adj_factor FROM stock_adj_factors WHERE code IN ({placeholders}) "
+                "AND date BETWEEN ? AND ?",
+                (*chunk, start.isoformat(), end.isoformat()),
             ).fetchall()
             for code, day, factor in rows:
                 parsed = _coerce_date(day)
@@ -149,17 +152,6 @@ def _load_adj_factors(path: Path, codes: Sequence[str]) -> Dict[str, Dict[date, 
 def _chunks(items: List[Any], size: int) -> Iterable[List[Any]]:
     for index in range(0, len(items), size):
         yield items[index : index + size]
-
-
-def _factor_on_or_before(factors: Dict[date, float], target: date) -> Optional[float]:
-    if not factors:
-        return None
-    if target in factors:
-        return factors[target]
-    candidates = [day for day in factors if day <= target]
-    if not candidates:
-        return None
-    return factors[max(candidates)]
 
 
 def _load_bars(
@@ -210,13 +202,43 @@ def _load_events(
     *,
     limit: Optional[int],
     event_ids: Optional[Sequence[str]],
+    calendar: TradingCalendar,
 ) -> List[NewsExtractedEvent]:
     stmt = select(NewsExtractedEvent).order_by(NewsExtractedEvent.trade_date, NewsExtractedEvent.event_id)
+    stmt = stmt.where(NewsExtractedEvent.signal_date <= calendar.dates[-1])
     if event_ids:
         stmt = stmt.where(NewsExtractedEvent.event_id.in_(list(event_ids)))
     if limit:
         stmt = stmt.limit(int(limit))
     events = session.execute(stmt).scalars().all()
+    # Resolve legacy traces in memory. Never change live event fields, raw
+    # classifications, or the data consumed by the selection committee.
+    pending = [e for e in events if not e.trade_date or e.stock_scope in (None, "", "unknown")]
+    for batch in _chunks(pending, 300):
+        raw = {row.episode_id: row for row in session.scalars(select(RawNewsEpisode).where(
+            RawNewsEpisode.episode_id.in_([e.raw_episode_id for e in batch])
+        ))}
+        for event in batch:
+            session.expunge(event)
+            row = raw.get(event.raw_episode_id)
+            fields = {}
+            if row:
+                fields = build_raw_foundation_fields({
+                    "title": row.title, "summary": row.summary, "content": row.content,
+                    "normalized_content": row.normalized_content, "subjects": _json_list(row.subjects_json),
+                    "stocks": _json_list(row.stocks_json), "published_at": row.published_at,
+                    "signal_date": row.signal_date,
+                }, calendar=calendar)
+            info = build_event_foundation_fields({
+                "event_time": event.event_time, "signal_date": event.signal_date,
+                "entity_links": _json_list(event.entity_links_json), "event_type": event.event_type,
+                "trigger": event.trigger, "subject": event.subject, "object": event.object,
+                "evidence_sentence": event.evidence_sentence,
+            }, raw=fields, calendar=calendar)
+            event.trade_date = event.trade_date or info["trade_date"]
+            if not parse_codes_from_refs(_json_list(event.stock_codes_json)):
+                event.stock_scope = info["stock_scope"]
+                event.stock_codes_json = json.dumps(info["stock_codes"])
     return [event for event in events if event.stock_scope != SCOPE_NO_STOCK]
 
 
@@ -292,14 +314,14 @@ def settle_news_event_outcomes(
     cache_dir: Optional[str] = None,
     benchmark_bars: Optional[Dict[date, Dict[str, float]]] = None,
     dry_run: bool = False,
+    as_of: Optional[date] = None,
 ) -> Dict[str, Any]:
     """Settle news events into ``news_signal_outcomes``.
 
     Rows already ``settled`` are skipped unless ``recompute=True``; rows marked
     ``unavailable`` are retried so later bar/adj data can complete them.  The
     benchmark always comes from the ``index_daily`` cache (qualified index code),
-    never from ``stock_daily``.  ``dataset_version`` isolates the corrected v2
-    rows from the legacy v1 rows.
+    never from ``stock_daily``. Version 3 isolates resolved archives from v1/v2.
     """
 
     manager = db or DatabaseManager.get_instance()
@@ -310,13 +332,26 @@ def settle_news_event_outcomes(
     summary = SettlementSummary(unavailable_reasons={}, benchmark_code=benchmark_code)
 
     with manager.get_session() as session:
-        calendar_dates = session.execute(select(StockDaily.date).distinct()).scalars().all()
+        if session.get_bind().dialect.name == "postgresql" and not dry_run:
+            session.execute(select(func.pg_advisory_xact_lock(func.hashtext(DATASET_VERSION))))
+        if as_of:
+            from src.backtest.calendar import CnTradingCalendar
+
+            first = session.scalar(select(func.min(NewsExtractedEvent.signal_date)))
+            if not first or first > as_of:
+                return summary.as_dict()
+            exchange = CnTradingCalendar(allow_fallback=False)
+            if exchange.fallback_used:
+                raise RuntimeError("交易日历不可用")
+            calendar_dates = exchange.sessions(first - timedelta(days=7), as_of)
+        else:
+            calendar_dates = session.execute(select(StockDaily.date).distinct()).scalars().all()
         calendar = load_trading_calendar(calendar_dates)
         if not calendar.dates:
             summary.unavailable_reasons[REASON_CALENDAR_UNAVAILABLE] = 1
             return summary.as_dict()
 
-        events = _load_events(session, limit=limit, event_ids=event_ids)
+        events = _load_events(session, limit=limit, event_ids=event_ids, calendar=calendar)
         summary.events_scanned = len(events)
 
         codes: List[str] = []
@@ -350,8 +385,17 @@ def settle_news_event_outcomes(
                 start,
                 end,
                 cache_dir=cache_dir,
+                allow_fetch=False,
             ).bars
-        factors = _load_adj_factors(adj_db_path(adj_path), unique_codes)
+            # Historical supplements are private to this study. Never populate
+            # or replace the benchmark cache used by live selection.
+            supplement = Path(cache_dir or default_benchmark_cache_dir()) / "news_review"
+            if supplement.is_dir():
+                extra = load_benchmark_series(
+                    benchmark_code, start, end, cache_dir=supplement, allow_fetch=False,
+                )
+                bench_bars = {**extra.bars, **bench_bars}
+        factors = _load_adj_factors(adj_db_path(adj_path), unique_codes, start, end)
         calendar_index = {day: index for index, day in enumerate(calendar.dates)}
 
         existing = _existing_outcomes(
@@ -367,7 +411,8 @@ def settle_news_event_outcomes(
                 for horizon in horizon_values:
                     key = (str(event.event_id), stock_code, str(horizon))
                     row = existing.get(key)
-                    if row is not None and row.data_status == STATUS_SETTLED and not recompute:
+                    if (row is not None and row.data_status == STATUS_SETTLED and not recompute
+                            and row.benchmark_code == benchmark_code and row.cost_bps == cost_bps):
                         summary.skipped_existing += 1
                         continue
                     if row is None:
@@ -453,7 +498,7 @@ def _settle_one(
         }
     stock_open = _float(entry_bar.get("open"))
     stock_close = _float(exit_bar.get("close"))
-    if not stock_open or stock_close is None:
+    if not stock_open or not stock_close or stock_open <= 0 or stock_close <= 0:
         return {
             **base,
             "entry_date": entry_date,
@@ -471,9 +516,9 @@ def _settle_one(
         }
 
     code_factors = factors.get(stock_code) or {}
-    entry_factor = _factor_on_or_before(code_factors, entry_date)
-    exit_factor = _factor_on_or_before(code_factors, exit_date)
-    if not entry_factor or not exit_factor:
+    entry_factor = code_factors.get(entry_date)
+    exit_factor = code_factors.get(exit_date)
+    if not entry_factor or not exit_factor or entry_factor <= 0 or exit_factor <= 0:
         return {
             **base,
             "entry_date": entry_date,
@@ -499,7 +544,7 @@ def _settle_one(
         }
     benchmark_open = _float(benchmark_entry.get("open"))
     benchmark_close = _float(benchmark_exit.get("close"))
-    if not benchmark_open or benchmark_close is None:
+    if not benchmark_open or not benchmark_close or benchmark_open <= 0 or benchmark_close <= 0:
         return {
             **base,
             "entry_date": entry_date,

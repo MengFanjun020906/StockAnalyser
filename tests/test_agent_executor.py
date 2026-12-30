@@ -2080,6 +2080,21 @@ class TestBuildUserMessage(unittest.TestCase):
         self.assertTrue(result.success)
         self.assertFalse(any(call.get("tool") == "get_symbol_regime_probability" for call in result.tool_calls_log))
 
+    def test_local_news_in_prompt_and_trace_is_scoped_to_one_stock(self):
+        from unittest.mock import patch
+        executor = AgentExecutor(_make_registry_with_echo(), _make_mock_adapter(), max_steps=2)
+        news = {"as_of": "2026-07-06T08:12:00", "status": "ok", "items_by_code": {
+            "600001": [{"card_id": "one", "headline": "甲公司拟投建新项目"}],
+            "600002": [{"card_id": "two", "headline": "乙公司投产"}],
+        }}
+        ctx = {"stock_code": "600001.SH"}
+        with patch("src.agent.executor.stock_news", return_value=news):
+            pre = executor._prefetch_single_symbol_regime_context(ctx)
+            message = executor._build_user_message("分析", ctx, prefetch_context=pre)
+        self.assertIn("甲公司拟投建新项目", message)
+        self.assertNotIn("乙公司投产", message)
+        self.assertEqual(pre["tool_calls_log"][0]["result_json"]["facts"][0]["card_id"], "one")
+
     def test_watchlist_scan_does_not_prefetch_single_stock_theme_profile(self):
         registry = _make_registry_with_theme_prefetch_tools()
         executor = AgentExecutor(registry, _make_mock_adapter(), max_steps=2)

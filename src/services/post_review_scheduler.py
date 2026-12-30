@@ -98,6 +98,28 @@ def _history(session: date) -> dict:
     return {**result, "status": "pending" if result["errors"] else "ok"}
 
 
+def _news_reviews(config, session: date) -> dict:
+    from src.repositories.news_signal_repo import NewsSignalRepository
+    from src.services.news_signal_outcome_service import settle_news_event_outcomes
+
+    result = settle_news_event_outcomes(
+        as_of=session,
+        benchmark=config.news_signal_outcome_benchmark,
+        horizons=config.news_signal_outcome_horizons,
+        cost_bps=config.news_signal_outcome_cost_bps,
+    )
+    reasons = result["unavailable_reasons"]
+    # A horizon that has not elapsed yet is expected. Missing market data
+    # may arrive later today, so retry those rows with the normal backoff.
+    retry = any(reasons.get(k) for k in (
+        "calendar_unavailable", "benchmark_bar_missing", "benchmark_unavailable", "adj_factor_missing",
+    ))
+    repo = NewsSignalRepository()
+    result["prior_mentions_added"] = repo.link_preexisting_mentions(session)
+    result["seed_projection"] = repo.refresh_outcomes_from_seed_evaluations()
+    return {**result, "status": "pending" if retry else "ok"}
+
+
 def _sync_minutes(session: date) -> dict:
     # Isolate the vendor's process-global socket and put a deadline on the entire sync.
     proc = subprocess.run(
@@ -172,6 +194,8 @@ def run_post_reviews(config, *, now: datetime | None = None, path: Path | None =
 
     run("verdict", lambda: _rebuild("verdict", session))
     run("seed", lambda: _seed_reviews(session, calendar))
+    if getattr(config, "news_signal_outcome_settlement_enabled", False):
+        run("news", lambda: _news_reviews(config, session))
     # The daily selection branch bypasses run_full_analysis and its legacy auto-backtest.
     if getattr(config, "agent_daily_selection_enabled", False):
         run("history", lambda: _history(session))

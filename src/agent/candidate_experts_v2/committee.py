@@ -270,6 +270,10 @@ def _attach_news_signal_card_evidence(
                 "signal_date": _format_stockapi_date(signal_date),
                 "requested_codes": len(codes),
                 "matched_seed_codes": len(matched_seeds),
+                "as_of": evidence_result.get("as_of"),
+                "visible_cards": evidence_result.get("visible_cards"),
+                "matched_card_ids": sorted({str(item.get("card_id")) for values in items_by_code.values()
+                                            for item in values if isinstance(item, dict) and item.get("card_id")}),
                 "skipped": evidence_result.get("skipped") if isinstance(evidence_result, dict) else {},
                 "mode": "evidence_only_no_direct_seed",
             },
@@ -344,13 +348,16 @@ def _attach_news_counter_evidence(
                 metrics["positive_score"] = max(float(item.get("positive_score") or 0.0) for item in items)
                 metrics["neutral_score"] = max(float(item.get("neutral_score") or 0.0) for item in items)
                 metrics["news_counter_evidence"] = items[:3]
+                recent = (result.get("recent_facts") or {}).get(lookup_code)
+                if recent:
+                    seed.extras["recent_news_facts"] = recent
                 metrics["news_sentiment_as_of"] = max(
                     str(item.get("signal_date") or reference_date) for item in items
                 )
                 matched_codes.add(lookup_code)
                 attached += 1
 
-        final_status = "ok" if status != "ok" else ("ok" if attached else "queried_no_match")
+        final_status = "unavailable" if status != "ok" else ("ok" if attached else "queried_no_match")
         return _source_diagnostic(
             "news_counter_evidence",
             final_status,
