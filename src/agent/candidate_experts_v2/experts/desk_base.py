@@ -508,6 +508,17 @@ class BaseDeskExpert(BaseExpert):
 
         packet.elapsed_ms = int((time.time() - started) * 1000)
         self._enforce_single_row_scope(packet, row)
+        news = _row_news(row)
+        if news:
+            from src.services.news_decision import cited_ids
+
+            response = json.dumps([candidate.model_dump(mode="json") for candidate in packet.candidates]
+                                  + packet.rejected, ensure_ascii=False, default=str)
+            packet.diagnostics.append({
+                "source": "local_news_evidence", "code": row.code,
+                "input_card_ids": [entry["card_id"] for entry in news],
+                "explicit_headline_matches": cited_ids(news, response),
+            })
         self._persist_single_row_packet(packet, row=row, market=market, regime=regime)
         return packet
 
@@ -680,6 +691,8 @@ class BaseDeskExpert(BaseExpert):
         rows = self._desk_rows
         regime = self._desk_regime
 
+        from src.services.news_decision import NEWS_GUIDANCE
+
         candidates_payload = []
         for row in rows[:30]:
             fs = row.fact_sheet
@@ -689,8 +702,10 @@ class BaseDeskExpert(BaseExpert):
                 limit=1,
             ) if getattr(row, "seed_fact", None) is not None else []
             seed_fact_dict = seed_fact_packets[0] if seed_fact_packets else {}
+            news = _row_news(row)
             candidates_payload.append(
                 {
+                    **({"news_context": news} if news else {}),
                     "code": row.code,
                     "name": row.name,
                     "market": row.market,
@@ -700,7 +715,9 @@ class BaseDeskExpert(BaseExpert):
                             "detector": f.detector,
                             "kind": f.kind,
                             "summary": f.summary,
-                            "metrics": f.metrics,
+                            "metrics": {k: v for k, v in (f.metrics or {}).items()
+                                        if k not in {"news_context", "news_signal_card", "news_counter_evidence"}}
+                            if news else f.metrics,
                         }
                         for f in row.flags
                     ],
@@ -710,7 +727,7 @@ class BaseDeskExpert(BaseExpert):
             )
 
         return (
-            f"市场: {market}\n"
+            f"市场: {market}\n{NEWS_GUIDANCE}\n"
             f"市场状态(regime): {regime}\n"
             f"席位: {self.expert_name}\n"
             f"候选池（最多 30 只，每只附带 FactSheet + SeedFactPacket + FeatureFlags）:\n"
@@ -754,6 +771,10 @@ def _seed_source_from_row(row: FeatureRow) -> str:
         if source_text:
             return source_text
     return "fallback"
+
+
+def _row_news(row: FeatureRow) -> List[Dict[str, Any]]:
+    return next((flag.metrics["news_context"] for flag in row.flags if flag.metrics.get("news_context")), [])
 
 
 def _seed_from_row(row: FeatureRow) -> SeedItem:

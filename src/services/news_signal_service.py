@@ -19,6 +19,7 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from src.services.news_decision import decision_time, fact
 from src.config import (
     extra_litellm_params,
     get_api_keys_for_model,
@@ -1049,11 +1050,105 @@ class NewsSignalService:
     def get_card(self, card_id: str) -> Optional[Dict[str, Any]]:
         return self.repo.get_card(card_id)
 
+    def story_context(self, card: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Reader-only, cross-day co-mentions. Never infer causality or feed these into selection."""
+        from src.services.news_story_evidence import headline_of, reader_sources, reported_step, source_text
+
+        raw = max(reader_sources(card) or [{}], key=lambda r: r.get("published_at") or "")
+        stamp = _parse_datetime(raw.get("published_at"))
+        if not stamp or card.get("status") != "active":
+            return []
+        text = source_text(raw)
+        companies = [re.sub(r"-(?:U|W|UW|WD|B)$", "", str(c.get("name") or ""))
+                     for c in (card.get("company_impacts") or []) + (raw.get("stocks") or [])
+                     if isinstance(c, dict)]
+        center = headline_of(card.get("summary_short"))
+        if not center:
+            return []
+        current_step = reported_step(center, text)
+        ignored = GENERIC_RELATION_THEMES | set(
+            "中国 美国 公司 市场 财联社 港股 A股 美股 新闻联播 要闻 消息 表示 相关 记者 今天 明天 目前 "
+            "发布 计划 宣布 报道 据悉 最新 预计 已经 可能 进行 开展 方面 主要 工作 进一步 有关 此前 "
+            "ST st 股票 第一 第二 第三 主动 高于 低于 服务 股东 控股 总统 总理 资本 上市 药业 发生 事件 主导 有限公司 收盘价 首次 IPO 首都 传出 全球 经济 国际 今年 明年 集团 股份 周一 周二 周三 周四 周五 周六 周日 同比 增长 亿元".split()
+        )
+        try:
+            import jieba
+            words = list(jieba.cut(center, HMM=False))
+        except ImportError:
+            words = []
+        actions = ("回购", "增持", "减持", "要约收购", "合同", "终止上市", "停牌", "复牌", "退市", "重组",
+                   "算力", "量产", "中标", "交付", "收购", "业绩预告", "净利润", "涨价", "订单", "扩产")
+        terms = {}
+        for kind, values in (("company", companies), ("theme", card.get("primary_industries")),
+                             ("action", actions),
+                             ("entity", card.get("explicit_entities")), ("keyword", words)):
+            for term in _unique_strings(values or []):
+                if (2 <= len(term) <= 30 and term in text and term in center and term not in ignored
+                        and re.search(r"[a-zA-Z\u4e00-\u9fff]{2}", term)
+                        and not any(term in t or t in term for t in terms)):
+                    terms[term] = kind
+        terms = dict(list(terms.items())[:12])
+        # Require a common subject, not just two verbs or similar announcement boilerplate.
+        anchors = [t for t in terms if terms[t] == "company"] or [
+            t for t in terms if terms[t] in {"theme", "entity"} or (
+                terms[t] == "keyword" and (center.index(t) < 2 or (len(t) >= 3 and center.index(t) < 6))
+            )
+        ]
+        ranked = []
+        for row in self.repo.story_candidates(card["card_id"], stamp, anchors):
+            title = headline_of(row["summary_short"])
+            if not title or title == center:
+                continue
+            source = source_text(row)
+            if title not in source:
+                continue
+            matches = [t for t in terms if t in title and t in source]
+            subject = next((t for t in anchors if t in matches and (
+                terms[t] != "keyword" or title.index(t) < (3 if len(t) == 2 else 10)
+            )), None)
+            if not subject:
+                continue
+            matches = [subject] + sorted(
+                (t for t in matches if t != subject and terms[t] != "company"),
+                key=lambda t: (terms[t] == "action", len(t)), reverse=True
+            )
+            similarity = _character_shingle_similarity(center, title)
+            if similarity > 0.88:
+                continue
+            step = reported_step(title, source)
+            # A bid and its delivery may share no verbs. Require an explicit subject on both sides.
+            same_topic = bool(
+                current_step and step and step["topic"] == current_step["topic"]
+                and (terms[subject] == "company" or (terms[subject] in {"theme", "entity"} and len(subject) >= 3))
+            )
+            if not same_topic and terms[subject] != "company":
+                if len(matches) < 2 or sum(map(len, matches[:2])) < 5 or similarity < 0.08:
+                    continue
+            rank = (same_topic, terms[subject] == "company", len(matches), similarity,
+                    -abs((row["published_at"] - stamp).total_seconds()))
+            ranked.append((rank, {
+                "card_id": row["card_id"], "headline": title, "published_at": row["published_at"].isoformat(),
+                "kind": "company" if terms[subject] == "company" else "theme", "shared": matches[:2],
+                "related_topic": step["topic"] if same_topic else None,
+                "stage": step["label"] if step else None,
+            }))
+        selected = {}
+        seen = set()
+        for _, item in sorted(ranked, key=lambda pair: pair[0], reverse=True):
+            if item["headline"] in seen or item["card_id"] in selected:
+                continue
+            selected[item["card_id"]] = item
+            seen.add(item["headline"])
+            if len(selected) == 4:
+                break
+        return sorted(selected.values(), key=lambda item: item["published_at"])
+
     def seed_evidence_for_codes(
         self,
         codes: Iterable[str],
         *,
         signal_date: str = "",
+        as_of: Optional[datetime] = None,
         limit: int = 200,
     ) -> Dict[str, Any]:
         """Return actionable news evidence only for stocks already in the seed pool."""
@@ -1072,11 +1167,8 @@ class NewsSignalService:
                 "skipped": {},
             }
 
-        cards = self.repo.list_cards(
-            signal_date=signal_date or None,
-            status="active",
-            limit=max(1, min(int(limit or 200), 500)),
-        )
+        cutoff = decision_time(as_of or signal_date)
+        cards = self.repo.decision_cards(codes=requested_codes, cutoff=cutoff, days=7)
         items_by_code: Dict[str, List[Dict[str, Any]]] = {}
         skipped: Dict[str, int] = {}
 
@@ -1100,12 +1192,10 @@ class NewsSignalService:
             if signal_score < 50.0:
                 _skip("low_signal_score")
                 continue
-            valid_until = _parse_datetime(card.get("valid_until"))
-            if valid_until is not None:
-                now = datetime.now(valid_until.tzinfo) if valid_until.tzinfo else datetime.now()
-                if valid_until < now:
-                    _skip("expired")
-                    continue
+            evidence = fact(card)
+            if (evidence.get("reported_step") or {}).get("label") in {"澄清或尚未确认", "变更或中止"}:
+                _skip("interrupted")
+                continue
 
             for company in card.get("company_impacts") or []:
                 if not isinstance(company, dict):
@@ -1138,6 +1228,7 @@ class NewsSignalService:
                         "primary_industries": card.get("primary_industries") or [],
                         "raw_episode_ids": card.get("raw_episode_ids") or [],
                         "gate_result": "matched_existing_seed",
+                        "fact": evidence,
                     }
                 )
 
@@ -1149,10 +1240,12 @@ class NewsSignalService:
                 ),
                 reverse=True,
             )
-            del evidence_items[3:]
+            del evidence_items[max(1, min(limit, 3)):]
 
         return {
             "requested_codes": len(requested_codes),
+            "as_of": cutoff.isoformat(),
+            "visible_cards": len(cards),
             "matched_codes": len(items_by_code),
             "attached_cards": sum(len(items) for items in items_by_code.values()),
             "items_by_code": items_by_code,
@@ -1164,6 +1257,7 @@ class NewsSignalService:
         codes: Iterable[str],
         *,
         signal_date: str = "",
+        as_of: Optional[datetime] = None,
         lookback_days: int = 7,
         limit: int = 300,
     ) -> Dict[str, Any]:
@@ -1190,16 +1284,10 @@ class NewsSignalService:
             }
 
         try:
-            target_date = _parse_datetime(signal_date).date() if _parse_datetime(signal_date) else date.today()
-        except Exception:
-            target_date = date.today()
-        cutoff_date = target_date - timedelta(days=max(1, int(lookback_days or 1)))
-
-        try:
-            cards = self.repo.list_cards(
-                signal_date=None,
-                status="active",
-                limit=max(1, min(int(limit or 300), 1000)),
+            cutoff = decision_time(as_of or signal_date)
+            target_date = cutoff.date()
+            cards = self.repo.decision_cards(
+                codes=requested_codes, cutoff=cutoff, days=max(1, int(lookback_days or 1)),
             )
         except Exception as exc:
             logger.warning("news counter-evidence query failed: %s", exc)
@@ -1219,13 +1307,6 @@ class NewsSignalService:
             skipped[reason] = skipped.get(reason, 0) + 1
 
         for card in cards:
-            signal_day = _parse_datetime(card.get("signal_date"))
-            if signal_day is None:
-                _skip("missing_signal_date")
-                continue
-            if signal_day.date() < cutoff_date or signal_day.date() > target_date:
-                _skip("outside_lookback")
-                continue
             if str(card.get("status") or "").strip().lower() != "active":
                 _skip("inactive")
                 continue
@@ -1270,10 +1351,16 @@ class NewsSignalService:
                         "positive_score": positive,
                         "neutral_score": neutral,
                         "usage": "counter_evidence_only",
+                        "fact": fact(card),
                     }
                 )
 
-        for items in items_by_code.values():
+        recent_facts = {}
+        for code, items in items_by_code.items():
+            # Keep recency separate from the existing counter-evidence ranking.
+            recent_facts[code] = sorted(
+                (item["fact"] for item in items), key=lambda row: row.get("published_at") or "", reverse=True,
+            )[:2]
             items.sort(
                 key=lambda item: (
                     float(item.get("negative_score") or 0.0),
@@ -1281,7 +1368,7 @@ class NewsSignalService:
                 ),
                 reverse=True,
             )
-            del items[3:]
+            del items[max(1, min(limit, 3)):]
 
         return {
             "status": "ok",
@@ -1291,6 +1378,7 @@ class NewsSignalService:
             "matched_codes": len(items_by_code),
             "attached_cards": sum(len(items) for items in items_by_code.values()),
             "items_by_code": items_by_code,
+            "recent_facts": recent_facts,
             "skipped": skipped,
         }
 

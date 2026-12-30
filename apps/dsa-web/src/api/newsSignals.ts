@@ -118,6 +118,17 @@ export type NewsSignalCard = {
   feedbackCounts?: Record<string, number>;
   rawEpisodes?: RawNewsEpisode[];
   extractedEvents?: NewsExtractedEvent[];
+  sourceMismatch?: boolean;
+  reportedStep?: { topic: string; label: string; question: string; hypothesis?: string } | null;
+  storyContext?: Array<{
+    cardId: string;
+    headline: string;
+    publishedAt: string;
+    kind: 'company' | 'theme';
+    shared: string[];
+    relatedTopic?: string | null;
+    stage?: string | null;
+  }> | null;
 };
 
 export type NewsSignalSummary = {
@@ -292,7 +303,7 @@ export const newsSignalsApi = {
   },
 
   get: async (cardId: string): Promise<NewsSignalCard> => {
-    const response = await apiClient.get<Record<string, unknown>>(`/api/v1/news-signals/${encodeURIComponent(cardId)}`);
+    const response = await apiClient.get<Record<string, unknown>>(`/api/v1/news-signals/${encodeURIComponent(cardId)}`, { params: { context: true } });
     return toCamelCase<NewsSignalCard>(response.data);
   },
 

@@ -497,7 +497,7 @@ def test_news_counter_evidence_service_ignores_entry_gates():
     from src.services.news_signal_service import NewsSignalService
 
     class _Repo:
-        def list_cards(self, **kwargs):
+        def decision_cards(self, **kwargs):
             return [
                 {
                     "card_id": "neg-1",
@@ -527,7 +527,7 @@ def test_news_counter_evidence_service_marks_no_match_after_successful_query():
     from src.services.news_signal_service import NewsSignalService
 
     class _Repo:
-        def list_cards(self, **kwargs):
+        def decision_cards(self, **kwargs):
             return []
 
     service = object.__new__(NewsSignalService)

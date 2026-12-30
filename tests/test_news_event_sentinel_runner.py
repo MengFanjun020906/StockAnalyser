@@ -46,3 +46,10 @@ def test_interval_is_clamped_to_5_120_minutes(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(runner, "_STOP", False)
     assert runner._interval_seconds(_config(1)) == 5 * 60
     assert runner._interval_seconds(_config(999)) == 120 * 60
+
+
+def test_first_poll_at_open_even_when_last_skip_was_at_0758():
+    from datetime import datetime
+    now = datetime(2026, 12, 29, 7, 58, 30)
+    assert runner._next_sleep(1800, "08:00-02:30", now) == 90
+    assert runner._next_sleep(1800, "09:00-17:00", now) == 1800

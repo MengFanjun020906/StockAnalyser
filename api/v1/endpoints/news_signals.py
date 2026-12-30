@@ -235,11 +235,25 @@ def get_news_signal_graph(
 
 
 @router.get("/{card_id}", summary="Get one news signal card")
-def get_news_signal(card_id: str) -> dict:
+def get_news_signal(card_id: str, context: bool = False) -> dict:
     try:
-        card = NewsSignalService().get_card(card_id)
+        service = NewsSignalService()
+        card = service.get_card(card_id)
         if not card:
             raise HTTPException(status_code=404, detail={"error": "not_found", "message": f"news signal card not found: {card_id}"})
+        if context:
+            try:
+                from src.services.news_story_evidence import card_step, reader_sources
+
+                sources = reader_sources(card)
+                if card.get("raw_episodes") and not sources:
+                    card["source_mismatch"] = True
+                card["raw_episodes"] = sources
+                card["reported_step"] = card_step(card)
+                card["story_context"] = service.story_context(card)
+            except Exception:
+                logger.warning("消息脉络查询失败", exc_info=True)
+                card["story_context"] = None
         return card
     except HTTPException:
         raise

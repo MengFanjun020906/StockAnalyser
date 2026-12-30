@@ -7,7 +7,7 @@ import json
 from datetime import date, datetime, time, timedelta
 from typing import Any, Dict, Iterable, List, Optional
 
-from sqlalchemy import delete, desc, func, or_, select
+from sqlalchemy import case, delete, desc, func, or_, select
 
 from src.storage import (
     DatabaseManager,
@@ -235,6 +235,48 @@ class NewsSignalRepository:
 
         return self.db._run_write_transaction("news_signal.upsert_cards", _write)
 
+    def decision_cards(self, codes: Iterable[str], cutoff: datetime, days: int) -> List[Dict[str, Any]]:
+        """Filter by visibility and symbol before limiting. No reader graph or future revisions."""
+        from src.services.news_story_evidence import reader_sources
+
+        card, raw = NewsSignalCard, RawNewsEpisode
+        start = cutoff - timedelta(days=days)
+        matches = [card.company_impacts_json.contains(code, autoescape=True) for code in set(codes)]
+        if not matches:
+            return []
+        query = select(card).where(
+            card.status == "active", card.signal_date <= cutoff.date(),
+            card.created_at <= cutoff, card.updated_at <= cutoff,
+            card.valid_from <= cutoff, card.valid_until >= cutoff,
+            or_(*matches),
+        ).order_by(card.valid_from.desc(), card.id.desc())
+        with self.db.get_session() as session:
+            cards = [self.card_to_dict(row) for row in session.scalars(query)]
+            ids = list({key for item in cards for key in item["raw_episode_ids"]})
+            sources = {}
+            for i in range(0, len(ids), 500):
+                visible = select(raw).where(
+                    raw.episode_id.in_(ids[i:i + 500]), raw.published_at.between(start, cutoff),
+                    raw.ingested_at <= cutoff, raw.created_at <= cutoff, raw.updated_at <= cutoff,
+                )
+                sources.update((r.episode_id, self.raw_episode_to_dict(r)) for r in session.scalars(visible))
+            counts = self._feedback_counts(session, [item["card_id"] for item in cards], cutoff=cutoff)
+        result = []
+        for item in cards:
+            # Match the original cluster BEFORE filtering by time. A single surviving
+            # unrelated article cannot stand in for the hidden primary source.
+            item["raw_episodes"] = [sources.get(k, {}) for k in item["raw_episode_ids"]]
+            available = [r for r in reader_sources(item) if r]
+            if not available:
+                continue
+            latest = max(available, key=lambda r: r["published_at"])
+            item["raw_episodes"] = [latest]
+            item["published_at"] = latest["published_at"]
+            item["raw_episode_ids"] = [latest["episode_id"]]
+            item["adjusted_signal_score"] = _adjusted_score(item["signal_score"], counts.get(item["card_id"], {}))
+            result.append(item)
+        return result
+
     def list_cards(
         self,
         *,
@@ -274,7 +316,13 @@ class NewsSignalRepository:
                 # Do not sort the reader by signals used internally by the committee.
                 card = NewsSignalCard
                 published = (
-                    select(func.max(RawNewsEpisode.published_at))
+                    select(func.coalesce(
+                        func.max(case((
+                            (RawNewsEpisode.title != "") & card.summary_short.contains(RawNewsEpisode.title),
+                            RawNewsEpisode.published_at,
+                        ))),
+                        func.max(RawNewsEpisode.published_at),
+                    ))
                     .join(NewsExtractedEvent, NewsExtractedEvent.raw_episode_id == RawNewsEpisode.episode_id)
                     .where(NewsExtractedEvent.card_id == card.card_id)
                     .correlate(card).scalar_subquery()
@@ -311,6 +359,28 @@ class NewsSignalRepository:
             ),
             reverse=True,
         )
+
+    def story_candidates(self, key: str, stamp: datetime, terms: List[str]) -> List[Dict[str, Any]]:
+        """Bound the reader search on both sides of the selected publication."""
+        if not terms:
+            return []
+        card, event, raw = NewsSignalCard, NewsExtractedEvent, RawNewsEpisode
+        query = (
+            select(card.card_id, card.summary_short, raw.published_at, raw.source, raw.title, raw.summary, raw.content)
+            .select_from(card).join(event, event.card_id == card.card_id)
+            .join(raw, raw.episode_id == event.raw_episode_id)
+            .where(card.status == "active", card.card_id != key,
+                   raw.published_at.between(stamp - timedelta(days=14), stamp + timedelta(days=14)),
+                   or_(*(card.summary_short.contains(term, autoescape=True) for term in terms)))
+        )
+        with self.db.get_session() as session:
+            rows = []
+            for condition, order in ((raw.published_at < stamp, raw.published_at.desc()),
+                                     (raw.published_at >= stamp, raw.published_at.asc())):
+                rows.extend(dict(row) for row in session.execute(
+                    query.where(condition).order_by(order, card.card_id).limit(80)
+                ).mappings())
+            return rows
 
     def get_card(self, card_id: str) -> Optional[Dict[str, Any]]:
         key = str(card_id or "").strip()
@@ -1197,12 +1267,12 @@ class NewsSignalRepository:
         row.updated_at = datetime.now()
 
     @staticmethod
-    def _feedback_counts(session, card_ids: List[str]) -> Dict[str, Dict[str, int]]:
+    def _feedback_counts(session, card_ids: List[str], *, cutoff: Optional[datetime] = None) -> Dict[str, Dict[str, int]]:
         if not card_ids:
             return {}
         rows = session.execute(
             select(NewsSignalFeedback.card_id, NewsSignalFeedback.feedback_type, func.count(NewsSignalFeedback.id))
-            .where(NewsSignalFeedback.card_id.in_(card_ids))
+            .where(NewsSignalFeedback.card_id.in_(card_ids), NewsSignalFeedback.created_at <= cutoff if cutoff else True)
             .group_by(NewsSignalFeedback.card_id, NewsSignalFeedback.feedback_type)
         ).all()
         counts: Dict[str, Dict[str, int]] = {}

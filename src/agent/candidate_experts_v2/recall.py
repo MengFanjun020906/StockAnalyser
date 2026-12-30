@@ -110,6 +110,16 @@ def _seed_to_flags(seed: SeedItem) -> List[FeatureFlag]:
         if isinstance(m, dict):
             raw_metrics = dict(m)
 
+    facts = [signal["value"]["fact"] for signal in seed.trigger_signals or []
+             if isinstance(signal, dict) and signal.get("signal_type") == "news_signal_card"
+             and isinstance(signal.get("value"), dict) and signal["value"].get("fact")]
+    facts.extend(item["fact"] for item in raw_metrics.get("news_counter_evidence") or []
+                 if isinstance(item, dict) and item.get("fact"))
+    facts.extend(seed.extras.get("recent_news_facts") or [])
+    if facts:
+        from src.services.news_decision import timeline
+        raw_metrics["news_context"] = timeline(facts)
+
     # Enrich metrics with top-level trigger_signal values (signal_type → value).
     for sig in seed.trigger_signals or []:
         if not isinstance(sig, dict):
